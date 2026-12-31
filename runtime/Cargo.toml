@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 fontdue = "0.9"
 png = "0.17"
-zip = { version = "=2.4.2", default-features = false }
+zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 strip = true

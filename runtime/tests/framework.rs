@@ -24,6 +24,7 @@ fn real_framework() {
         "Landroid/widget/TextView;",
         "Landroid/widget/Button;",
         "Landroid/widget/LinearLayout;",
+        "Landroid/view/LayoutInflater;->inflate",
     ] {
         assert!(text.contains(s), "{text}");
     }

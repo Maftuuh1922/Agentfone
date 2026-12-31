@@ -37,7 +37,7 @@ for trial in range(3):
             read_frame(child, 'Ready to explore')
             time.sleep(1)
             sample(child, 'idle', trial)
-            send(child, 'click 180 400', 'Hello, Android 17!')
+            send(child, 'click 180 240', 'Hello, Android 17!')
             sample(child, 'after', trial)
         finally:
             child.stdin.close()
@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(dir='.') as folder:
             read_frame(child, 'Ready to explore')
             send(child, f'save {folder}/before.png', 'saved')
             send(child, 'click 10 10', 'Ready to explore')
-            send(child, 'click 180 400', 'Hello, Android 17!')
+            send(child, 'click 180 240', 'Hello, Android 17!')
             send(child, f'save {folder}/after.png', 'saved')
         finally:
             child.stdin.close()

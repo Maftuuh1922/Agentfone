@@ -17,7 +17,7 @@ fn click_dispatch() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"click 10 10\nclick 180 400\n")
+        .write_all(b"click 10 10\nclick 180 180\nedit sample\nclick 180 240\n")
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
@@ -26,6 +26,12 @@ fn click_dispatch() {
             .unwrap()
             .lines()
             .collect::<Vec<_>>(),
-        ["Ready to explore", "Ready to explore", "Hello, Android 17!"]
+        [
+            "Ready to explore",
+            "Ready to explore",
+            "Ready to explore",
+            "Ready to explore | sample",
+            "Hello, Android 17! | sample"
+        ]
     );
 }

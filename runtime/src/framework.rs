@@ -83,7 +83,7 @@ impl Framework {
     pub fn resolve(&self, name: &str, method: &str, arg: &str) -> Option<(&str, &Dex, usize)> {
         self.lookup(name, method, arg, "V")
     }
-    fn lookup(
+    pub fn lookup(
         &self,
         name: &str,
         method: &str,
@@ -174,7 +174,17 @@ impl Framework {
         }
         None
     }
+    pub fn inflater(&self) -> Option<(&str, &Dex, usize)> {
+        self.lookup(
+            "Landroid/view/LayoutInflater;",
+            "inflate",
+            "ILandroid/view/ViewGroup;",
+            "Landroid/view/View;",
+        )
+    }
     pub fn inspect(&self) -> Option<()> {
+        let (owner, _, code) = self.inflater()?;
+        println!("{owner}->inflate(int,ViewGroup) code={code:#x} (host binding)");
         println!(
             "{} DEX files, {} class definitions",
             self.images.len(),

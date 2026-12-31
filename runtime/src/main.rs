@@ -7,6 +7,8 @@ use std::{
 use zip::{CompressionMethod, ZipArchive};
 
 mod framework;
+mod layout;
+mod resources;
 mod screen;
 mod ui;
 const MAIN: &str = "Ldev/lab/hello/Main;";
@@ -85,7 +87,7 @@ impl Dex {
     fn ty(&self, i: usize) -> Option<&str> {
         self.string(self.u32(self.row(64, 4, i)?)?)
     }
-    // Only void methods taking zero or one explicit reference argument.
+    // The app interpreter accepts at most one explicit argument.
     fn method(&self, i: usize) -> Option<(&str, &str, &str)> {
         self.signature(i, "V")
     }
@@ -100,6 +102,11 @@ impl Dex {
             ""
         } else if self.u32(list)? == 1 {
             self.ty(self.u16(list + 4)?)?
+        } else if self.u32(list)? == 2
+            && self.ty(self.u16(list + 4)?)? == "I"
+            && self.ty(self.u16(list + 6)?)? == "Landroid/view/ViewGroup;"
+        {
+            "ILandroid/view/ViewGroup;"
         } else {
             return None;
         };
