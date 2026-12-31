@@ -4,6 +4,8 @@
 !/.gitattributes
 !/.gitignore
 !/README.md
+!/docs/collab/
+!/docs/collab/*.md
 !/native/lineage24/enforcing/candidate.py
 !/native/lineage24/enforcing/check.py
 !/native/lineage24/enforcing/devfix/apk_disk.rs
