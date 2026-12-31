@@ -48,18 +48,23 @@ int main(int argc, const char *argv[]) {
             }
             NSError *err = nil;
             VZVirtualMachineConfiguration *c = [VZVirtualMachineConfiguration new];
-            VZEFIBootLoader *boot = [VZEFIBootLoader new];
-            VZEFIVariableStore *vars = [[VZEFIVariableStore alloc]
-                initWithURL:varsURL
-                options:VZEFIVariableStoreOptionAllowNvramWrites
-                error:&err];
+            VZEFIBootLoader *boot = [[VZEFIBootLoader alloc] init];
+            // Prepared efi_vars.fd may be an AAVMF blob. Open it when it is a
+            // VZ store; otherwise create a VZ store at the same path.
+            VZEFIVariableStore *vars = [[VZEFIVariableStore alloc] initWithURL:varsURL];
+            if (!vars) {
+                vars = [[VZEFIVariableStore alloc]
+                    initCreatingVariableStoreAtURL:varsURL
+                    options:VZEFIVariableStoreInitializationOptionAllowOverwrite
+                    error:&err];
+            }
             if (!vars) {
                 fprintf(stderr, "EFI variable store: %s\n", err.localizedDescription.UTF8String);
                 return 1;
             }
             boot.variableStore = vars;
             c.bootLoader = boot;
-            c.platform = [VZGenericPlatformConfiguration new];
+            c.platform = [[VZGenericPlatformConfiguration alloc] init];
             c.CPUCount = 2;
             c.memorySize = 1536ULL << 20;
             const char *mem = getenv("GW_MEMORY_MIB");
@@ -85,7 +90,7 @@ int main(int argc, const char *argv[]) {
                 [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:sys],
                 [[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:data],
             ];
-            VZVirtioGraphicsDeviceConfiguration *gpu = [VZVirtioGraphicsDeviceConfiguration new];
+            VZVirtioGraphicsDeviceConfiguration *gpu = [[VZVirtioGraphicsDeviceConfiguration alloc] init];
             gpu.scanouts = @[[[VZVirtioGraphicsScanoutConfiguration alloc]
                 initWithWidthInPixels:1280 heightInPixels:800]];
             c.graphicsDevices = @[gpu];
