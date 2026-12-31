@@ -15,7 +15,8 @@ HERE = Path(__file__).resolve().parent
 OUT = HERE/'out'
 MAGIC = bytes.fromhex('02214c18')
 KERNEL = '4a34545b753ed120acbcbedf3004aa8939512856cc3c1f1f0cf52de01f1aea1b'
-LIB = c.CDLL('/usr/lib/libcompression.dylib')
+def compression_lib():
+    return c.CDLL('/usr/lib/libcompression.dylib')
 
 
 def digest(data):
@@ -29,7 +30,8 @@ def original():
 
 
 def codec(data,encode=False):
-    fn = LIB.compression_encode_buffer if encode else LIB.compression_decode_buffer
+    lib = compression_lib()
+    fn = lib.compression_encode_buffer if encode else lib.compression_decode_buffer
     fn.argtypes = [c.c_void_p,c.c_size_t,c.c_char_p,c.c_size_t,c.c_void_p,c.c_int]
     fn.restype = c.c_size_t
     buf = c.create_string_buffer(8388608)
