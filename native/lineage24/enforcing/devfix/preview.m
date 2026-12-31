@@ -1063,9 +1063,9 @@ static int bootPhone(BOOL check,GWProfile profile){
     c.entropyDevices=@[[[VZVirtioEntropyDeviceConfiguration alloc] init]];
     c.memoryBalloonDevices=@[[[VZVirtioTraditionalMemoryBalloonDeviceConfiguration alloc] init]];
     if(@available(macOS 12.0,*)){
-        VZVirtioSoundDeviceConfiguration *sound=[VZVirtioSoundDeviceConfiguration new];
-        VZVirtioSoundDeviceOutputStreamConfiguration *output=[VZVirtioSoundDeviceOutputStreamConfiguration new];
-        output.sink=[VZHostAudioOutputStreamSink new];
+        VZVirtioSoundDeviceConfiguration *sound=[[VZVirtioSoundDeviceConfiguration alloc] init];
+        VZVirtioSoundDeviceOutputStreamConfiguration *output=[[VZVirtioSoundDeviceOutputStreamConfiguration alloc] init];
+        output.sink=[[VZHostAudioOutputStreamSink alloc] init];
         sound.streams=@[output];
         c.audioDevices=@[sound];
     }
@@ -1087,7 +1087,7 @@ static int bootPhone(BOOL check,GWProfile profile){
         profile.width==360 && !land?[[VZVirtioGraphicsScanoutConfiguration alloc]initWithWidthInPixels:360 heightInPixels:640]:
         land?[[VZVirtioGraphicsScanoutConfiguration alloc]initWithWidthInPixels:pixW heightInPixels:pixH]:
         [[VZVirtioGraphicsScanoutConfiguration alloc]initWithWidthInPixels:432 heightInPixels:768];
-    if(screen.widthInPixels!=(NSUInteger)pixW || screen.heightInPixels!=(NSUInteger)pixH ||
+    if(screen.widthInPixels!=pixW || screen.heightInPixels!=pixH ||
        c.CPUCount!=(NSUInteger)profile.cores || c.memorySize!=((uint64_t)profile.memoryMiB<<20))return 66;
     gpu.scanouts=@[screen];
     c.graphicsDevices=@[gpu]; c.keyboards=@[[[VZUSBKeyboardConfiguration alloc]init]]; c.pointingDevices=@[[[VZUSBScreenCoordinatePointingDeviceConfiguration alloc] init]];
