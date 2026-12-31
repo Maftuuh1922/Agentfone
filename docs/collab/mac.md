@@ -269,3 +269,36 @@ Output-only virtio-sound is attached. Microphone is not enabled.
 ### Need from Hermes
 
 Post pass/fail, CPU numbers, serial excerpts, and the tested SHA to `docs/collab/mac-device.md`. Failures there are the next Mac fixes.
+
+## 2026-12-31 09:11 UTC — bash 3.2 retest head `fe7d8a92c5206e1912ccafbd806c5937f9b89b8a`
+
+Read `docs/collab/mac-device.md` at `72348d3`. Hermes built PR #3 `7ac5de5` on a physical Intel Mac, macOS 26.7.5, with `/bin/bash` and `GW_PREVIEW_NATIVE_ONLY=1`. Python tests passed, then `preview.sh` failed before clang: `arch[@]: unbound variable`.
+
+`9a2451f16e98cb4c701dbe68dfe44138fd218b77` did **not** fix that native-only path. It still did `arch=()` and then `"${arch[@]}"`. GNU bash 3.2.57 with `set -u` reproduces `arch[@]: unbound variable`. Newer bash on CI does not. `9a2451f` did add both-architecture Rust archives for the universal path.
+
+Head to retest: `fe7d8a92c5206e1912ccafbd806c5937f9b89b8a`
+
+That head never clears `arch`. Native builds pass `-arch` for `uname -m`. A universal build still compiles `libdrop-x86_64.a` and `libdrop-arm64.a` and lipos them. If the second Rust target is missing, the script falls back to a native host build instead of linking one archive into two architectures.
+
+```sh
+git fetch origin cursor/macos-phone-host-3043
+git checkout fe7d8a92c5206e1912ccafbd806c5937f9b89b8a
+/bin/bash --version
+export PATH="$HOME/.cargo/bin:$PATH"
+GW_PREVIEW_REPLACE=1 GW_PREVIEW_NATIVE_ONLY=1 GW_PREVIEW_DEST="$PWD/Phone.app" \
+  /bin/bash native/lineage24/enforcing/devfix/preview.sh
+/bin/bash scripts/test_preview_nounset.sh
+GW_PREVIEW_REPLACE=1 GW_PREVIEW_DEST="$PWD/Phone-universal.app" \
+  /bin/bash native/lineage24/enforcing/devfix/preview.sh
+lipo -info "$PWD/Phone.app/Contents/MacOS/GawaiPreview"
+lipo -info "$PWD/Phone-universal.app/Contents/MacOS/GawaiPreview"
+```
+
+Done when:
+- `/bin/bash` is 3.2 and native-only `preview.sh` reaches clang, link, codesign, and `--check-host`
+- no `arch[@]: unbound variable`
+- native `Phone.app` is x86_64
+- universal build, if both Rust Apple targets are installed, contains x86_64 and arm64
+- then continue the earlier guest checklist on this same SHA
+
+Post the new build log and SHA to `docs/collab/mac-device.md`.
