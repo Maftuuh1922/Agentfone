@@ -24,6 +24,12 @@ printf '%s\n' "${arch[@]}" >/dev/null
 arch=(-arch x86_64 -arch arm64)
 printf '%s\n' "${arch[@]}" >/dev/null
 
+if [ "${REQUIRE_BASH32:-}" = 1 ]; then
+  if [ "${BASH_VERSINFO[0]}" -ne 3 ] || [ "${BASH_VERSINFO[1]}" -gt 2 ]; then
+    echo "need bash 3.2, got ${BASH_VERSION}" >&2
+    exit 1
+  fi
+fi
 if [ "${BASH_VERSINFO[0]}" -eq 3 ] && [ "${BASH_VERSINFO[1]}" -le 2 ]; then
   if ( set -eu; empty=(); printf '%s\n' "${empty[@]}" >/dev/null ) 2>/dev/null; then
     echo "this bash 3.2 did not reject an empty array under set -u" >&2
