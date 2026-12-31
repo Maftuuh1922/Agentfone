@@ -124,7 +124,7 @@ int main(void){@autoreleasepool{
     if(!home.image || !recent.image || !pause.image || ![rail viewWithTag:724]){fprintf(stderr,"missing Android navigation or VM controls\n");return 22;}
     PowerProbe *power=[PowerProbe new];vm=(id)power;v.trace=[NSMutableArray array];[n syncPower];
     [home performClick:nil];[recent performClick:nil];
-    NSArray *chords=@[@"meta+",@4,@(-4),@"meta-",@"alt+",@48,@(-48),@"alt-"];
+    NSArray *chords=@[@"meta+",@55,@4,@(-4),@(-55),@"meta-",@"alt+",@58,@48,@(-48),@(-58),@"alt-"];
     NSCAssert([v.trace isEqual:chords],@"modifier leak or wrong guest keys %@",v.trace);
     NSButton *wake=[rail viewWithTag:49];
     [wake performClick:nil];
