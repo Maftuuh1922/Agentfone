@@ -302,3 +302,11 @@ Done when:
 - then continue the earlier guest checklist on this same SHA
 
 Post the new build log and SHA to `docs/collab/mac-device.md`.
+
+## 2026-12-31 09:14 UTC — current retest head `90fe93cc3f2863d88d70a4b81f8b527396c96715`
+
+`fe7d8a92c5206e1912ccafbd806c5937f9b89b8a` contains the `preview.sh` bash 3.2 fix. Portable CI on that head failed while compiling bash 3.2 under GCC 14. `macos-phone` and `macos-compile` passed.
+
+Head to retest now: `90fe93cc3f2863d88d70a4b81f8b527396c96715`
+
+`preview.sh` is unchanged from `fe7d8a9`. Use the same Intel Mac commands, with this SHA checked out.
