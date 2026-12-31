@@ -79,3 +79,20 @@ Status: BARU. Jendela native Mac diterima (commit a026793, CI hijau): CourtCount
 - Identitas commit Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com> untuk author dan committer, tanpa trailer, tanpa menyebut AI/agent, tanpa force-push, maksimal 3 sub-agent.
 - CI macOS dan Ubuntu harus tetap hijau. Semua angka harus hasil ukur nyata, metode ditulis.
 - Laporan di `docs/collab/lite-runtime.md`.
+
+## 2027-01-01 06:30 WIB — Tahap 4: kompatibilitas APK, jendela Linux/Windows, VM, rancangan MCP
+
+Status: BARU. Tahap 3b diterima (commit f3f54e1, CI hijau): CourtCounter dengan jendela native Mac 48,82 MiB RSS / 13,66 MiB physical footprint setelah klik (skala 1×, 180 sampel). Batas yang diakui: baru satu aplikasi sederhana. Fokus sekarang kompatibilitas, dengan RAM tetap terjaga.
+
+### Target (urut)
+1. **Kompatibilitas APK**: pilih 3–5 APK open-source berlisensi bebas yang lebih kompleks dari CourtCounter. Variasikan fiturnya: daftar yang bisa di-scroll (RecyclerView/ListView), gambar (ImageView dari resource), input teks (EditText + keyboard host), pindah layar (Activity kedua / Intent), dan dialog atau menu. Catat nama, versi, lisensi, hash APK. Untuk tiap APK: screenshot sebelum dan sesudah interaksi, daftar kelas/JNI/Binder/stub yang belum didukung, dan RSS + physical footprint dengan jendela terbuka. Buat tabel kompatibilitas di laporan (lulus / sebagian / gagal + alasan).
+2. **Jendela native Linux dan Windows**: Linux (X11 dulu, Wayland kalau mudah) dan Windows (Win32) memakai pola yang sama dengan Mac: satu surface langsung dari framebuffer Rust, gambar ulang hanya saat berubah. CI Ubuntu dan Windows harus build dan menjalankan tes headless. Kalau tidak ada mesin Windows fisik, cukup build + tes headless di CI dan tulis bahwa uji interaktif belum dilakukan.
+3. **Perbandingan VM**: saat Mac idle (CPU idle > 90%), ukur Agentfone mode VM vs runtime ringan dengan aplikasi yang sama atau setara, RAM host total, metode ditulis.
+4. **Rancangan MCP** (rancangan dulu, implementasi minimal boleh): server MCP lokal di runtime dengan tool dasar: `list_apps`, `launch_app`, `screenshot`, `tap(x,y)`, `type_text`, `press_key(back/home)`, `dump_ui` (pohon View: kelas, teks, posisi). Tulis rancangan di `docs/collab/mcp-design.md` (branch `collab/notes`). Kalau sempat, implementasikan `screenshot`, `tap`, dan `dump_ui` untuk CourtCounter dengan tes.
+
+### Aturan
+- Lanjut di `lite/runtime` (PR #8 tetap draft, jangan merge ke `main`). Data Android utama jangan disentuh. Jangan merge PR #7 atau #9.
+- Clean-room: tidak ada kode, aset, atau teks dari tinydroid. APK pihak ketiga tidak dimasukkan ke repo kecuali lisensinya mengizinkan; cukup skrip unduh + hash.
+- Identitas commit Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com> untuk author dan committer, tanpa trailer, tanpa menyebut AI/agent, tanpa force-push, maksimal 3 sub-agent.
+- CI harus tetap hijau. Semua angka harus hasil ukur nyata, metode ditulis. Laporkan juga regresi RAM kalau ada.
+- Laporan di `docs/collab/lite-runtime.md`.
