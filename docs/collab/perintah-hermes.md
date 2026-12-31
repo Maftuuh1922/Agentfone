@@ -96,3 +96,9 @@ Status: BARU. Tahap 3b diterima (commit f3f54e1, CI hijau): CourtCounter dengan 
 - Identitas commit Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com> untuk author dan committer, tanpa trailer, tanpa menyebut AI/agent, tanpa force-push, maksimal 3 sub-agent.
 - CI harus tetap hijau. Semua angka harus hasil ukur nyata, metode ditulis. Laporkan juga regresi RAM kalau ada.
 - Laporan di `docs/collab/lite-runtime.md`.
+
+### Pembagian tugas tahap 4 (2027-01-01 06:32 WIB)
+Tahap 4 dibagi dua agar paralel:
+- **Hermes**: target 1 (kompatibilitas APK) dan target 3 (perbandingan VM). Keduanya butuh Mac pemilik.
+- **StepFun / Step Code**: target 2 (jendela native Linux dan Windows) dan target 4 (rancangan MCP + implementasi minimal), lihat `docs/collab/perintah-stepfun.md`.
+StepFun bekerja di branch `lite/window-mcp` (dari `lite/runtime`) dan membuka PR ke `lite/runtime`. Hermes yang me-review lalu merge PR itu ke `lite/runtime` setelah CI hijau (merge biasa, tanpa force-push). Kalau ada perubahan bersama di kode inti runtime, koordinasi lewat `docs/collab/lite-runtime.md`.
