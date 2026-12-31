@@ -1,0 +1,215 @@
+mod detect;
+mod qemu;
+
+use detect::{detect, media_root, qemu_version, recommended_guest, vz_can_boot};
+use qemu::{plan, Launch};
+use std::env;
+use std::path::Path;
+use std::process::{self, Command};
+
+fn usage() -> ! {
+    eprintln!(
+        "gawai detect [--guest x86_64|aarch64]
+gawai doctor [--guest x86_64|aarch64]
+gawai qemu-args [--guest ARCH] [--display] [--adb]
+gawai print-args [--guest ARCH] [--display] [--adb]
+gawai run [--guest ARCH] [--display] [--adb]
+gawai write-usb SRC.apk DEST.img [MONITOR.apk]
+gawai smoke"
+    );
+    process::exit(64);
+}
+
+fn guest_flag(args: &[String]) -> String {
+    args.windows(2)
+        .find(|w| w[0] == "--guest")
+        .map(|w| w[1].clone())
+        .unwrap_or_else(|| recommended_guest(&detect::host_arch()).to_string())
+}
+
+fn launch_from(args: &[String]) -> Launch {
+    Launch {
+        display: args.iter().any(|a| a == "--display"),
+        adb: args.iter().any(|a| a == "--adb"),
+        memory_mib: env::var("GW_MEMORY_MIB")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1536),
+        cpus: env::var("GW_CPUS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2),
+        iso_boot: env::var("GW_ISO_BOOT").ok().as_deref() == Some("1"),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        usage();
+    }
+    let guest = guest_flag(&args);
+    match args[0].as_str() {
+        "detect" => {
+            let host = detect(&guest);
+            println!("os={}", host.os);
+            println!("arch={}", host.arch);
+            println!("guest={guest}");
+            println!("accel={}", host.accel);
+            println!("vz={}", host.vz);
+            println!(
+                "qemu={}",
+                host.qemu
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "missing".into())
+            );
+            println!("media={}", media_root().display());
+            println!("vz_boot={}", host.vz && vz_can_boot(&host.arch, &guest));
+            if let Some(warning) = host.warning {
+                println!("warning={warning}");
+            }
+        }
+        "doctor" => {
+            let host = detect(&guest);
+            let mut fail = false;
+            println!("Gawai host doctor");
+            println!("host {} {}", host.os, host.arch);
+            if host.os == "macos" && !vz_can_boot(&host.arch, "x86_64") && guest == "x86_64" {
+                println!("note  Apple Silicon Virtualization.framework cannot boot the x86_64 Phone image");
+                println!("note  use an aarch64 Android 17 guest, or QEMU TCG which will be slow");
+            }
+            match &host.qemu {
+                Some(bin) => println!(
+                    "ok  qemu {}",
+                    qemu_version(bin).unwrap_or_else(|| bin.display().to_string())
+                ),
+                None => {
+                    println!("missing  qemu-system for {guest}");
+                    if !(host.os == "macos" && vz_can_boot(&host.arch, &guest)) {
+                        fail = true;
+                    }
+                }
+            }
+            let media = media_root();
+            if media.is_dir() {
+                println!("ok  media root {}", media.display());
+            } else {
+                println!("missing  media root {}", media.display());
+            }
+            if let Some(warning) = host.warning {
+                println!("warning  {warning}");
+            }
+            if fail {
+                process::exit(1);
+            }
+        }
+        "qemu-args" | "print-args" => match plan(&guest, &launch_from(&args)) {
+            Ok((host, qemu_args)) => {
+                if args[0] == "print-args" {
+                    println!("{}", host.qemu.unwrap().display());
+                    for arg in qemu_args {
+                        println!("{arg}");
+                    }
+                } else {
+                    print!("{}", host.qemu.unwrap().display());
+                    for arg in qemu_args {
+                        print!(" {arg}");
+                    }
+                    println!();
+                }
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                process::exit(1);
+            }
+        },
+        "run" => {
+            let host = detect(&guest);
+            if host.os == "macos"
+                && vz_can_boot(&host.arch, &guest)
+                && env::var("GW_FORCE_QEMU").ok().as_deref() != Some("1")
+            {
+                eprintln!("On this Mac the supported interactive path is Gawai Phone.app (Virtualization.framework).");
+                eprintln!("Set GW_FORCE_QEMU=1 to launch the shared QEMU backend instead.");
+                process::exit(3);
+            }
+            match plan(&guest, &launch_from(&args)) {
+                Ok((host, qemu_args)) => {
+                    let bin = host.qemu.expect("qemu");
+                    let status = Command::new(bin).args(qemu_args).status();
+                    match status {
+                        Ok(code) => process::exit(code.code().unwrap_or(1)),
+                        Err(err) => {
+                            eprintln!("failed to start QEMU: {err}");
+                            process::exit(1);
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    process::exit(1);
+                }
+            }
+        }
+        "write-usb" => {
+            if args.len() < 3 {
+                usage();
+            }
+            let monitor = args.get(3).map(Path::new);
+            if let Err(err) = gawai_apk::write_usb(Path::new(&args[1]), Path::new(&args[2]), monitor)
+            {
+                eprintln!("{err}");
+                process::exit(1);
+            }
+        }
+        "smoke" => {
+            let host = detect(&guest);
+            if let Some(warning) = &host.warning {
+                eprintln!("warning: {warning}");
+            }
+            let Some(bin) = host.qemu else {
+                eprintln!("qemu missing");
+                process::exit(1);
+            };
+            let mut child = Command::new(&bin)
+                .args([
+                    "-machine",
+                    if guest == "aarch64" {
+                        "virt,accel=tcg"
+                    } else {
+                        "q35,accel=tcg"
+                    },
+                    "-cpu",
+                    "max",
+                    "-nodefaults",
+                    "-display",
+                    "none",
+                    "-nic",
+                    "none",
+                    "-serial",
+                    "none",
+                    "-monitor",
+                    "none",
+                    "-S",
+                ])
+                .stdin(process::Stdio::null())
+                .stdout(process::Stdio::null())
+                .stderr(process::Stdio::piped())
+                .spawn();
+            match child {
+                Ok(ref mut proc) => {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    let _ = proc.kill();
+                    let _ = proc.wait();
+                    println!("qemu smoke started and stopped ({})", bin.display());
+                }
+                Err(err) => {
+                    eprintln!("qemu smoke failed: {err}");
+                    process::exit(1);
+                }
+            }
+        }
+        _ => usage(),
+    }
+}
