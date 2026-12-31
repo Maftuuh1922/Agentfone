@@ -4,16 +4,16 @@
 
 - Integration worktree: `~/Gawai-integration-merge`.
 - Branch: `integration/preview-1`.
-- Local head: `dbce2411c7acb54348e603e43de0398cd3cd4a4c`.
+- Local head: `747f0245a26ec8bdea4836632cbebff302030c28`.
 - Base: `main` at `d838c94a8da911a2f9c0cfc31c8c105ec3446895`.
-- Reviewed PR heads: #1 `0e35c9eb8b7c3d3207bc36baa4f3a162d323ee97`, #2 `8b1eeb813128c6ed5f1900a93b39c86c5c593fff`, #3 `02ed11776a83122edd62b16c54fa81a6634fbb90`, #4 `b2f5aa8257e5b44749d3e427764322bc9fa872c5`.
-- New candidate outside the original #1–#4 scope: PR #5 `92ed1e8630eb0009e1436dc941a59778817d529a` (x86_64 virtio smoke). It is documented below but not merged into `integration/preview-1` without owner approval.
+- Reviewed PR heads: #1 `0e35c9eb8b7c3d3207bc36baa4f3a162d323ee97`, #2 `8b1eeb813128c6ed5f1900a93b39c86c5c593fff`, #3 `02ed11776a83122edd62b16c54fa81a6634fbb90`, #4 `b2f5aa8257e5b44749d3e427764322bc9fa872c5`, #5 `92ed1e8630eb0009e1436dc941a59778817d529a`.
+- PR #5 was approved by the owner and merged into `integration/preview-1` at `747f024`.
 - All 15 collaboration files were read before delegation. `mac-device.md` was re-read after `collab/notes` advanced from `2e0e885` to `374f9a506ba90739de5053229f16d3430bfe8c28`.
 - No VM, QEMU boot, image download, or heavy local build was run. Local validation was limited to Git, static parsing, and lightweight checks; CI evidence is remote GitHub Actions metadata.
 
 ## Merge result
 
-Recommended and applied order: **PR #1 → PR #2 → PR #3 → PR #4**.
+Recommended and applied order: **PR #1 → PR #2 → PR #3 → PR #4 → PR #5**, with the PR #3 update `02ed117` merged before PR #5.
 
 | Step | Source head | Merge commit |
 | --- | --- | --- |
@@ -22,6 +22,7 @@ Recommended and applied order: **PR #1 → PR #2 → PR #3 → PR #4**.
 | PR #3 macOS | `980473fa300af62df1442475d5fb3178d7a20ad6` | `3a7841fb80b2ce9d6e71b7b5a01e083b0f8ea660` |
 | PR #4 ARM64 | `b2f5aa8257e5b44749d3e427764322bc9fa872c5` | `7de043218b2039d1044840d7d1ba28087f9870f2` |
 | PR #3 update | `02ed11776a83122edd62b16c54fa81a6634fbb90` | `dbce2411c7acb54348e603e43de0398cd3cd4a4c` |
+| PR #5 x86_64 virtio | `92ed1e8630eb0009e1436dc941a59778817d529a` | `747f0245a26ec8bdea4836632cbebff302030c28` |
 
 All merges used `--no-ff`. Nothing was merged into `main`.
 
@@ -35,6 +36,11 @@ All merges used `--no-ff`. Nothing was merged into `main`.
 - PR #4: `crates/gawai-host/src/qemu.rs` — retained both the Windows path-escaping test and the ARM64 offline-default test; the auto-merged implementation was preserved.
 - PR #4: `docs/SUPPORT.md` — combined Apple Silicon, Linux ARM64, Windows, guest ABI, and enforcing-SELinux rows.
 - PR #4: `scripts/test.sh` — retained both `test_mac_host` and `test_prepare_arm64`.
+- PR #5: `.gitignore` — retained Windows, macOS, ARM64, and x86_64 virtio entries.
+- PR #5: `crates/gawai-host/src/qemu.rs` — retained ARM64 and Windows behavior, added x86_64 virtio/OVMF dispatch, and kept Windows path escaping for the new drive arguments.
+- PR #5: `docs/SMOKE.md` — separated the Linux x86_64 virtio gate from the Windows live-ISO gate.
+- PR #5: `scripts/install-linux.sh` — kept architecture-specific QEMU selection, added `qemu-img`, and selected the x86_64 or ARM64 media recipe.
+- PR #5: `scripts/test.sh` — retained macOS/ARM64 tests and added `test_prepare_virtio_x86`.
 
 No integration-only feature change was added. Review findings below remain open; the integration branch is a draft candidate, not release approval.
 
@@ -45,30 +51,30 @@ No integration-only feature change was added. Review findings below remain open;
 - Conflict-marker scan: none.
 - Merged workflow YAML parse and duplicate-key check: passed.
 - Merged workflow retains all eight jobs: `portable`, `linux-qemu`, `linux-arm64`, `linux-arm64-tcg`, `windows-build`, `windows-tcg-boot`, `macos-compile`, `macos-phone`.
-- Changed paths are within the union of PRs #1–#4; `docs/collab` is unchanged on the integration branch.
-- All 29 commits in `origin/main..HEAD` have author and committer `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`.
+- Changed paths are within the union of PRs #1–#5; `docs/collab` is unchanged on the integration branch.
+- All 31 commits in `origin/main..HEAD` have author and committer `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`.
 - No attribution trailers or automated-assistant text was found in those commit messages.
 
 ## Publication and integration CI
 
 The earlier push was blocked because the GitHub token lacked `workflow` scope. After the owner refreshed authorization, `gh auth status` showed `gist`, `read:org`, `repo`, and `workflow`.
 
-- Identity/message audit: all 29 commits passed; author/committer are exactly `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`, with no forbidden trailers or automated-assistant references.
-- Push: `git push -u origin integration/preview-1` succeeded without force.
-- Draft PR: [#6](https://github.com/Maftuuh1922/Gawai/pull/6), base `main`, head `dbce2411c7acb54348e603e43de0398cd3cd4a4c`.
-- PR #5 remains excluded pending owner approval.
-- Integration CI completed at 2026-12-31 11:14 UTC. `gh pr checks 6` exited 0: all eight unique checks passed in both the push run and the pull_request run; no failed, cancelled, or pending checks remained.
+- Identity/message audit: all 31 commits passed; author/committer are exactly `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`, with no forbidden trailers or automated-assistant references.
+- Push: `git push origin integration/preview-1` succeeded without force for head `747f024`.
+- Draft PR: [#6](https://github.com/Maftuuh1922/Gawai/pull/6), base `main`, head `747f0245a26ec8bdea4836632cbebff302030c28`.
+- PR #5 is included; the PR body lists the five resolved conflicts.
+- Integration CI completed at 2026-12-31 11:45 UTC. `gh pr checks 6` exited 0: all eight unique checks passed in both the push run and the pull_request run; no failed, cancelled, or pending checks remained.
 
-| Check | Push run [52953572530](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530) | PR run [52953626815](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815) |
+| Check | Push run [52957327770](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770) | PR run [52957336519](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519) |
 | --- | --- | --- |
-| `portable` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873253) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051303) |
-| `linux-qemu` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873206) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051430) |
-| `linux-arm64` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873350) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051241) |
-| `linux-arm64-tcg` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873194) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051404) |
-| `windows-build` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873209) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051393) |
-| `windows-tcg-boot` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948872785) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051413) |
-| `macos-compile` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873093) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051395) |
-| `macos-phone` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873046) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949050993) |
+| `portable` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414532) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440450) |
+| `linux-qemu` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414647) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440735) |
+| `linux-arm64` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414459) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440509) |
+| `linux-arm64-tcg` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414621) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440570) |
+| `windows-build` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414095) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440525) |
+| `windows-tcg-boot` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414623) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440512) |
+| `macos-compile` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414416) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440537) |
+| `macos-phone` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414641) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440119) |
 
 ## Device evidence update after delegation
 
@@ -82,11 +88,11 @@ The earlier push was blocked because the GitHub token lacked `workflow` scope. A
 
 PR #3 then advanced to `369c56f` and `02ed117`. Those commits fix the observed Recents modifier delivery, ASCII paste key codes, small-file FAT/MBR layout and 32 MiB cap, Command-B/1/2 handling, and unattended close polling. The merged integration branch includes them. CI is green, but Hermes has not yet posted a device retest for `02ed117`; these are source/CI fixes, not a verified device pass. Review finding M8 is addressed in source but still needs the Mac retest. H1 and the QEMU security findings remain open.
 
-## New PR #5 evidence — not yet integrated
+## PR #5 evidence — integrated at `747f024`
 
 PR [#5](https://github.com/Maftuuh1922/Gawai/pull/5), head `92ed1e8630eb0009e1436dc941a59778817d529a`, targets PR #1's branch and switches Linux x86_64 smoke from the Generic live ISO to the pinned LineageOS 24 `virtio_x86_64` disk. Its recorded Linux x86_64 TCG run reports `SMOKE PASS`: `sys.boot_completed=1`, `enforcing=1`, no zygote SIGKILL, resumed/focused QuickstepLauncher, localhost ADB, and sample APK install. CI is green (PR run `52951074578`).
 
-This is material release evidence, but it is **not** part of `integration/preview-1` because the original integration scope was PR #1–#4. Owner approval is needed before adding PR #5 to the preview branch. The release matrix below records the evidence with that distinction.
+The owner approved PR #5 and it is now part of `integration/preview-1` at `747f024`. The full smoke evidence remains tied to PR #5 head `92ed1e8`; the merged head has green CI but has not been re-booted locally on this Mac.
 
 ---
 
@@ -354,9 +360,9 @@ The read-only merge-worktree `.github/workflows/ci.yml` is present and contains 
 ### Scope and release status
 
 - Release-check branch: `integration/release-check-preview-1`, based on `collab/notes` at `2e0e88599906064f746ac671ed65eec0ccb756f7`.
-- Reviewed every `docs/collab/*.md`, the actual files at PR #1–#4 heads, and fresh GitHub PR/check/artifact metadata. No VM, boot, image download, or heavy build was run for this check.
+- Reviewed every `docs/collab/*.md`, the actual files at PR #1–#5 heads, and fresh GitHub PR/check/artifact metadata. No VM, boot, image download, or heavy build was run for this check.
 - This is a **source/developer preview**, not a signed public release. The only binary artifact observed is an unsigned Windows CI ZIP. Mac Developer ID signing/notarization is pending; Windows has no MSI or Authenticode signature; Linux native install/package lifecycle is unverified; Apple Silicon VZ ARM guest unverified.
-- The four PRs are open and mergeable, with no review decision returned by GitHub. Green CI is build evidence, not release approval.
+- The five PRs are open and mergeable, with no review decision returned by GitHub. Green CI is build evidence, not release approval.
 
 Evidence labels used below:
 
@@ -372,7 +378,7 @@ Evidence labels used below:
 | [#2](https://github.com/Maftuuh1922/Gawai/pull/2) | `8b1eeb813128c6ed5f1900a93b39c86c5c593fff` | PR #1 branch | [Run 52940394260](https://github.com/Maftuuh1922/Gawai/actions/runs/52940394260): all 5 unique jobs green | Adds Windows tests/build/portable ZIP and a real Windows-runner TCG guest-serial start. The boot job stops after kernel serial, before Home/ADB/APK. |
 | [#3](https://github.com/Maftuuh1922/Gawai/pull/3) | `02ed11776a83122edd62b16c54fa81a6634fbb90` | PR #1 branch | [Run 52951169210](https://github.com/Maftuuh1922/Gawai/actions/runs/52951169210): all 5 unique jobs green | Universal Mac compile, host UI tests, bash 3.2 nounset check; no Virtualization.framework guest boot. Source fixes for Recents, paste, USB file layout, shortcuts, and close still need a device retest. |
 | [#4](https://github.com/Maftuuh1922/Gawai/pull/4) | `b2f5aa8257e5b44749d3e427764322bc9fa872c5` | PR #1 branch | [Run 52947195506](https://github.com/Maftuuh1922/Gawai/actions/runs/52947195506): all 6 unique jobs green | Adds native ARM64 runner and x86_64 TCG jobs, but both use short `gawai smoke`; macOS job compiles the VZ helper only. |
-| [#5](https://github.com/Maftuuh1922/Gawai/pull/5) | `92ed1e8630eb0009e1436dc941a59778817d529a` | PR #1 branch | [Run 52951074578](https://github.com/Maftuuh1922/Gawai/actions/runs/52951074578): all 4 unique jobs green | CI retains short QEMU gates; the separate recorded Linux x86_64 TCG smoke run reports full Home/ADB/APK success. Not merged into the integration branch. |
+| [#5](https://github.com/Maftuuh1922/Gawai/pull/5) | `92ed1e8630eb0009e1436dc941a59778817d529a` | PR #1 branch | [Run 52951074578](https://github.com/Maftuuh1922/Gawai/actions/runs/52951074578): all 4 unique jobs green | CI retains short QEMU gates; the separate recorded Linux x86_64 TCG smoke run reports full Home/ADB/APK success. Included in integration head `747f024`. |
 
 The Windows CI artifact `gawai-windows-x86_64` has GitHub artifact digest `sha256:559d8102984dab33b9aa46649816bae7df0650d405bd1654a47215ffde7fc1d5` and size 259140 bytes. This is an artifact-archive digest, **not** an Authenticode signature or a published checksum for the inner ZIP.
 
@@ -382,17 +388,17 @@ The Windows CI artifact `gawai-windows-x86_64` has GitHub artifact digest `sha25
 | --- | --- | --- | --- |
 | Mac Intel | Physical Intel Mac/macOS 26.7.5 at `fe7d8a9`: native/universal builds and strict codesign passed; two boots reached Home with enforcing SELinux; lock, APK USB transport, diagnostics, screenshot, wake/typing passed. Recents, paste, small-file transfer, and unattended close failed; Files CPU stayed high. Current `02ed117` contains source fixes but has no device retest. | PR #3 `02ed11776a83122edd62b16c54fa81a6634fbb90`: `macos-compile` and `macos-phone` green, universal binary and host UI tests. | Rebuild/boot `02ed117` on Intel; verify Recents, paste, small/large file, close, shortcuts, Files CPU, Home, GPS, audio, USB, clean-account install; Developer ID/notarization. |
 | Apple Silicon Mac | None for an ARM64 VZ guest. | PR #3 `02ed117` universal Mac build; PR #4 `b2f5aa8` `macos-compile` compiles `native/lineage24/arm64/vz_boot.m`. | M-series VZ ARM boot, Home, graphics, shutdown, and install smoke. The x86_64 Phone guest is correctly unsupported on Apple Silicon. |
-| Linux x86_64 | PR #5 `92ed1e8630eb0009e1436dc941a59778817d529a` on Linux x86_64 TCG: `SMOKE PASS`, `sys.boot_completed=1`, `enforcing=1`, QuickstepLauncher resumed/focused, localhost ADB, and `dev.gawai.smoke` installed. This evidence is on PR #5, not the #1–#4 integration branch. | PR #1–#4 `linux-qemu` jobs are green but only prove build/detect/short QEMU start. PR #5 CI is also green but retains the short gate. | Owner decision to include PR #5; same-SHA integrated run; KVM path; native `install-linux.sh` smoke; `.deb`/`.tar.gz` install, upgrade, and removal lifecycle. |
+| Linux x86_64 | PR #5 `92ed1e8630eb0009e1436dc941a59778817d529a` on Linux x86_64 TCG: `SMOKE PASS`, `sys.boot_completed=1`, `enforcing=1`, QuickstepLauncher resumed/focused, localhost ADB, and `dev.gawai.smoke` installed. PR #5 is included in integration head `747f024`; the full smoke was not rerun at the merge commit. | Integrated `linux-qemu` CI is green but only proves build/detect/short QEMU start. | Same-SHA integrated full smoke and shutdown; KVM path; native `install-linux.sh` smoke; `.deb`/`.tar.gz` install, upgrade, and removal lifecycle. |
 | Linux ARM64 | Guest evidence only: `scripts/smoke_arm64.sh` SMOKE PASS at `0972b6a465191deb1b730f9cc880a70a4e1b8d5e` on **Linux x86_64 TCG**, with enforcing SELinux, QuickstepLauncher Home, localhost ADB, and `dev.gawai.smoke` installed. Current `b2f5aa8` notes also record the stricter Home gate and a watchdog-clean reboot through guest 443s. | PR #4 `b2f5aa8`: all 12 check runs green, including `linux-arm64` on `ubuntu-24.04-arm` and `linux-arm64-tcg`; those jobs run short QEMU smoke, not full Home/ADB/APK. | Native Linux aarch64 Home/ADB/APK, KVM, install/package lifecycle. Do not relabel x86_64 TCG evidence as native aarch64. |
 | Windows x86_64 | Guest serial only at current head `8b1eeb813128c6ed5f1900a93b39c86c5c593fff` on `windows-latest` TCG: SeaBIOS and Linux kernel start. CI log artifact digest: `sha256:99b96b1c7d673e7ced3230d6659bf542773e60a39a92d522cf0faedc1f44d93e`. | PR #2 all 5 unique jobs green; portable ZIP built. QEMU 11.2.0 TCG detect/start passed. | Real Windows PC; WHPX; Home/ADB/APK; full `scripts/smoke.ps1`; ZIP install smoke. ZIP is unsigned, no MSI exists. |
 
 ### Release blockers
 
 1. **Security policy is not closed.** PR #1/#2/#4 `crates/gawai-host/src/qemu.rs` still emits `audit=0` and `mitigations=off`; `--adb` adds `androidboot.insecure_adb=true`. PR #4 also enables insecure ADB on the writable ARM64 smoke copy. Loopback-only forwarding limits exposure but does **not** authenticate adbd and is not release evidence for an authenticated ADB policy. `GW_ISO_BOOT=1` also exposes the upstream ISO GRUB path whose default is permissive; the enforcing guard is bypassed on that branch. Remove/reject these overrides and obtain security-owner sign-off before any public preview.
-2. **The x86_64 guest is only partially release-ready.** PR #5 records a full Linux x86_64 TCG Home/ADB/APK pass, but it is not integrated and lacks a same-SHA shutdown/package result. Windows CI reaches only kernel serial; the current Mac head has no fresh Android boot. A full same-SHA Home → ADB → sample-APK → shutdown pass is still missing on the integrated candidate and on Windows/macOS.
+2. **The x86_64 guest is only partially release-ready.** PR #5 records a full Linux x86_64 TCG Home/ADB/APK pass and is now integrated, but the merge commit lacks a same-SHA full smoke/shutdown/package result. Windows CI reaches only kernel serial; the current Mac head has no fresh Android boot. A full same-SHA Home → ADB → sample-APK → shutdown pass is still missing on the integrated candidate and on Windows/macOS.
 3. **The physical device matrix is incomplete.** Current Intel Mac, real Windows/WHPX, native Linux aarch64/KVM, and M-series VZ ARM runs are all outstanding. ARM64 Home/ADB/APK evidence remains Linux x86_64 TCG only.
 4. **Distribution gates are open.** Mac Developer ID/notarization pending; Windows ZIP unsigned and no MSI; Linux native install/package lifecycle unverified; no signed/public v0.1 artifact or release tag exists.
-5. **Release and QA documentation handoffs are not integrated.** No `gawai/release` or `gawai/qa-docs` branch and no PR beyond #1–#4 were visible in the fresh remote snapshot. `release.md` and `qa-docs.md` contain work-in-progress checkpoints, not completed packaging or user-doc deliverables.
+5. **Release and QA documentation handoffs are not integrated.** No `gawai/release` or `gawai/qa-docs` branch was visible in the fresh remote snapshot. `release.md` and `qa-docs.md` contain work-in-progress checkpoints, not completed packaging or user-doc deliverables.
 6. **The support docs need reconciliation.** PR #2/#3 `docs/SUPPORT.md` say no pinned ARM64 image exists; PR #4 fixes that. The support matrix says ADB is unavailable while smoke explicitly opens localhost insecure ADB. QA docs must state the difference between default offline use and disposable smoke, and must not call smoke ADB authenticated.
 7. **Licenses and provenance need final intake.** Gawai source is Apache-2.0 and `NOTICE` identifies downloaded third-party media. QEMU is GPL-2.0 and intentionally not bundled. Release must preserve `LICENSE`/`NOTICE`, record upstream media licenses and hashes, and decide whether any dependency inventory is required. Do not redistribute Android images without the appropriate rights.
 
@@ -700,11 +706,13 @@ A GO requires all of the following on one integrated candidate:
 | 2026-12-31 10:56 | `5ee8e3b68fbace22fbbe338b8a270bdf000252a3` | #1 `0e35c9e` / #2 `8b1eeb8` / #3 `02ed117` / #4 `b2f5aa8`; new #5 `92ed1e8` | Merged PR #3 update into local integration head `dbce241`; recorded PR #5 x86_64 smoke evidence without merging it outside the approved #1–#4 scope. |
 | 2026-12-31 11:01 | `6eb65fd1019e096b9494c368f80287f6ef8b6e2a` | unchanged | Confirmed `workflow` scope, audited 29 commits, pushed `integration/preview-1`, and opened draft PR #6. CI running. |
 | 2026-12-31 11:14 | `6eb65fd1019e096b9494c368f80287f6ef8b6e2a` | unchanged | PR #6 CI completed: all eight checks passed in push run `52953572530` and PR run `52953626815`. |
+| 2026-12-31 11:32 | `0e6d2d0012cd78a40093c9183f255cb3dcb14e3d` | unchanged; PR #5 approved | Read owner instruction to include PR #5; merged `92ed1e8` with five conflict resolutions and created merge commit `747f024`. |
+| 2026-12-31 11:45 | `0e6d2d0012cd78a40093c9183f255cb3dcb14e3d` | unchanged | Pushed `747f024`, updated PR #6 body, and confirmed all eight CI checks passed in push run `52957327770` and PR run `52957336519`. |
 
 Next actions, in order:
 
-1. Keep PR #6 in draft until the owner reviews the open findings and decides whether to include PR #5.
+1. Keep PR #6 in draft until the owner reviews the open findings and decides whether to merge.
 2. Do not treat green integrated CI as device/Home verification; the platform evidence limits below still apply.
 3. Address review findings H1–H5 before any merge/release decision; keep the integration PR draft until the owner decides.
-4. Owner decides whether PR #5 should be added to the preview integration; Hermes retests the current Mac head `02ed117`.
+4. Hermes retests the current Mac head `02ed117` and, when available, runs the same-SHA integrated Linux x86_64 full smoke at `747f024`.
 5. Release/qa-docs owners complete the handoffs listed above; re-check `collab/notes` every 20–30 minutes while this session is active.
