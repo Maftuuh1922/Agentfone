@@ -70,6 +70,7 @@
 !/native/lineage24/vz.plist
 !/scripts/lineage_metrics.py
 !/scripts/test_lineage_metrics.py
+!/assets/logo.jpg
 
 # Do not walk generated content.
 run-*/

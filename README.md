@@ -1,4 +1,8 @@
-# Agentfone
+<p align="center">
+  <img src="assets/logo.jpg" alt="Agentfone logo" width="220">
+</p>
+
+<h1 align="center">Agentfone</h1>
 
 A lightweight Android 17 phone for AI agents and Android developers, built with Rust.
 
