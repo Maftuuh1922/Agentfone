@@ -188,18 +188,37 @@ static BOOL writeTransferImage(NSURL *source, NSURL *image){
     while(ext.length<3)ext=[ext stringByAppendingString:@" "];
     char name[11]={'T','R','A','N','S','F','E','R',(char)[ext characterAtIndex:0],(char)[ext characterAtIndex:1],(char)[ext characterAtIndex:2]};
     const uint32_t bytes=(uint32_t)st.st_size;
-    const uint16_t spc=8, fatSectors=32, rootSectors=32, reserved=1, fats=2;
+    const uint16_t spc=8, fatSectors=64, rootSectors=32, reserved=1, fats=2;
     const uint32_t clusters=(bytes+spc*512-1)/(spc*512);
-    if(clusters<1 || clusters>4000){close(in);return NO;}
+    // 8192 clusters * 8 sectors * 512 bytes covers the 32 MiB prompt.
+    if(clusters<1 || clusters>8192){close(in);return NO;}
     const uint32_t dataSectors=clusters*spc;
     const uint32_t total=reserved+fats*fatSectors+rootSectors+dataSectors;
+    const uint32_t lba=2048;
     int out=open(image.fileSystemRepresentation,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
     if(out<0){close(in);return NO;}
-    if(ftruncate(out,(off_t)total*512)){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+    if(ftruncate(out,(off_t)(lba+total)*512)){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
     unsigned char sector[512]; memset(sector,0,sizeof sector);
+    // Same partitioned layout as the APK USB disk. Android mounts sda1, not a bare superfloppy.
+    sector[450]=0x0e;
+    sector[454]=(unsigned char)(lba&0xff); sector[455]=(unsigned char)((lba>>8)&0xff);
+    sector[456]=(unsigned char)((lba>>16)&0xff); sector[457]=(unsigned char)((lba>>24)&0xff);
+    sector[458]=(unsigned char)(total&0xff); sector[459]=(unsigned char)((total>>8)&0xff);
+    sector[460]=(unsigned char)((total>>16)&0xff); sector[461]=(unsigned char)((total>>24)&0xff);
+    sector[510]=0x55; sector[511]=0xaa;
+    if(write(out,sector,512)!=512){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+    memset(sector,0,sizeof sector);
+    if(lseek(out,(off_t)lba*512,SEEK_SET)<0){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
     sector[0]=0xeb;sector[1]=0x3c;sector[2]=0x90; memcpy(sector+3,"MSDOS5.0",8);
     sector[11]=0;sector[12]=2; sector[13]=(unsigned char)spc; sector[14]=1; sector[16]=2;
     sector[17]=0;sector[18]=2; sector[21]=0xf8; sector[22]=(unsigned char)fatSectors; sector[24]=63; sector[26]=255;
+    sector[19]=(unsigned char)(total&0xff); sector[20]=(unsigned char)((total>>8)&0xff);
+    if(total>65535){
+        sector[32]=(unsigned char)(total&0xff); sector[33]=(unsigned char)((total>>8)&0xff);
+        sector[34]=(unsigned char)((total>>16)&0xff); sector[35]=(unsigned char)((total>>24)&0xff);
+    }
+    sector[28]=(unsigned char)(lba&0xff); sector[29]=(unsigned char)((lba>>8)&0xff);
+    sector[30]=(unsigned char)((lba>>16)&0xff); sector[31]=(unsigned char)((lba>>24)&0xff);
     memcpy(sector+43,"GAWAI      ",11); memcpy(sector+54,"FAT16   ",8); sector[510]=0x55;sector[511]=0xaa;
     if(write(out,sector,512)!=512){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
     unsigned char *fat=calloc(fatSectors,512); if(!fat){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
@@ -255,6 +274,15 @@ static BOOL writeTransferImage(NSURL *source, NSURL *image){
     [super mouseDown:event];
 }
 - (void)mouseEntered:(NSEvent *)event {(void)event;[self.window makeFirstResponder:self];}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    // The guest view otherwise swallows Command shortcuts before the menu sees them.
+    if((event.modifierFlags & NSEventModifierFlagCommand) && event.type==NSEventTypeKeyDown){
+        NSString *chars=event.charactersIgnoringModifiers.lowercaseString;
+        if([chars isEqualToString:@"b"] || [chars isEqualToString:@"1"] || [chars isEqualToString:@"2"])
+            return NO;
+    }
+    return [super performKeyEquivalent:event];
+}
 @end
 
 // Forward only fixed navigation keys to this VM, never to other Mac apps.
@@ -532,12 +560,68 @@ static NSString *describeProfile(GWProfile p){
                 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
                 context:nil characters:value charactersIgnoringModifiers:value isARepeat:NO keyCode:code];
         };
-    if(meta)[view flagsChanged:event(NSEventTypeFlagsChanged,55,flags,@"")];
-    if(option)[view flagsChanged:event(NSEventTypeFlagsChanged,58,flags,@"")];
+    // VZ delivers USB HID from key codes. Modifier flagsChanged alone left Option-Tab as a plain Tab.
+    if(meta){
+        [view flagsChanged:event(NSEventTypeFlagsChanged,55,flags,@"")];
+        [view keyDown:event(NSEventTypeKeyDown,55,flags,@"")];
+    }
+    if(option){
+        [view flagsChanged:event(NSEventTypeFlagsChanged,58,flags,@"")];
+        [view keyDown:event(NSEventTypeKeyDown,58,flags,@"")];
+    }
+    BOOL shift=(flags & NSEventModifierFlagShift)!=0;
+    if(shift && key!=56){
+        [view flagsChanged:event(NSEventTypeFlagsChanged,56,flags,@"")];
+        [view keyDown:event(NSEventTypeKeyDown,56,flags,@"")];
+    }
     [view keyDown:event(NSEventTypeKeyDown,key,flags,chars)];
     [view keyUp:event(NSEventTypeKeyUp,key,flags,chars)];
-    if(option)[view flagsChanged:event(NSEventTypeFlagsChanged,58,0,@"")];
-    if(meta)[view flagsChanged:event(NSEventTypeFlagsChanged,55,0,@"")];
+    if(shift && key!=56){
+        [view keyUp:event(NSEventTypeKeyUp,56,0,@"")];
+        [view flagsChanged:event(NSEventTypeFlagsChanged,56,0,@"")];
+    }
+    if(option){
+        [view keyUp:event(NSEventTypeKeyUp,58,0,@"")];
+        [view flagsChanged:event(NSEventTypeFlagsChanged,58,0,@"")];
+    }
+    if(meta){
+        [view keyUp:event(NSEventTypeKeyUp,55,0,@"")];
+        [view flagsChanged:event(NSEventTypeFlagsChanged,55,0,@"")];
+    }
+}
+static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
+    *shift=NO;
+    if(ch>='A' && ch<='Z'){ch=(unichar)(ch-'A'+'a');*shift=YES;}
+    switch(ch){
+        case 'a':*code=0;return YES; case 's':*code=1;return YES; case 'd':*code=2;return YES;
+        case 'f':*code=3;return YES; case 'h':*code=4;return YES; case 'g':*code=5;return YES;
+        case 'z':*code=6;return YES; case 'x':*code=7;return YES; case 'c':*code=8;return YES;
+        case 'v':*code=9;return YES; case 'b':*code=11;return YES; case 'q':*code=12;return YES;
+        case 'w':*code=13;return YES; case 'e':*code=14;return YES; case 'r':*code=15;return YES;
+        case 'y':*code=16;return YES; case 't':*code=17;return YES; case '1':*code=18;return YES;
+        case '2':*code=19;return YES; case '3':*code=20;return YES; case '4':*code=21;return YES;
+        case '6':*code=22;return YES; case '5':*code=23;return YES; case '=':*code=24;return YES;
+        case '9':*code=25;return YES; case '7':*code=26;return YES; case '-':*code=27;return YES;
+        case '8':*code=28;return YES; case '0':*code=29;return YES; case ']':*code=30;return YES;
+        case 'o':*code=31;return YES; case 'u':*code=32;return YES; case '[':*code=33;return YES;
+        case 'i':*code=34;return YES; case 'p':*code=35;return YES; case 'l':*code=37;return YES;
+        case 'j':*code=38;return YES; case '\'':*code=39;return YES; case 'k':*code=40;return YES;
+        case ';':*code=41;return YES; case '\\':*code=42;return YES; case ',':*code=43;return YES;
+        case '/':*code=44;return YES; case 'n':*code=45;return YES; case 'm':*code=46;return YES;
+        case '.':*code=47;return YES; case ' ':*code=49;return YES;
+        case '!':*code=18;*shift=YES;return YES; case '@':*code=19;*shift=YES;return YES;
+        case '#':*code=20;*shift=YES;return YES; case '$':*code=21;*shift=YES;return YES;
+        case '%':*code=23;*shift=YES;return YES; case '^':*code=22;*shift=YES;return YES;
+        case '&':*code=26;*shift=YES;return YES; case '*':*code=28;*shift=YES;return YES;
+        case '(':*code=25;*shift=YES;return YES; case ')':*code=29;*shift=YES;return YES;
+        case '_':*code=27;*shift=YES;return YES; case '+':*code=24;*shift=YES;return YES;
+        case '{':*code=33;*shift=YES;return YES; case '}':*code=30;*shift=YES;return YES;
+        case '|':*code=42;*shift=YES;return YES; case ':':*code=41;*shift=YES;return YES;
+        case '"':*code=39;*shift=YES;return YES; case '<':*code=43;*shift=YES;return YES;
+        case '>':*code=47;*shift=YES;return YES; case '?':*code=44;*shift=YES;return YES;
+        case '~':*code=50;*shift=YES;return YES; case '`':*code=50;return YES;
+        default:return NO;
+    }
 }
 - (void)send:(NSButton *)button {[self emit:(unsigned short)button.tag text:button.identifier meta:NO];}
 - (void)home:(id)sender {(void)sender;[self emit:4 text:@"h" meta:YES];}
@@ -570,7 +654,7 @@ static NSString *describeProfile(GWProfile p){
     }
     NSString *state=paused?@"Dijeda":(androidReady?@"Siap":@"Menyalakan");
     if(self.usbStatus.length)state=[state stringByAppendingFormat:@"  ·  %@",self.usbStatus];
-    self.display.window.title=[@"Gawai  ·  Phone  ·  " stringByAppendingString:state];
+    if(!shuttingDown)self.display.window.title=[@"Gawai  ·  Phone  ·  " stringByAppendingString:state];
     if(paused || self.changing)self.aim.hidden=YES;
 }
 - (void)togglePause:(id)sender {
@@ -776,8 +860,10 @@ static NSString *describeProfile(GWProfile p){
         if(ch=='\n' || ch=='\r'){[self emit:36 text:@"\r" meta:NO];continue;}
         if(ch=='\t'){[self emit:48 text:@"\t" meta:NO];continue;}
         if(ch<32 || ch>126)continue;
+        unsigned short code=0; BOOL shift=NO;
+        if(!keyForASCII(ch,&code,&shift))continue;
         NSString *one=[NSString stringWithCharacters:&ch length:1];
-        [self emit:0 text:one meta:NO];
+        [self emit:code text:one flags:shift?NSEventModifierFlagShift:0];
     }
 }
 - (void)sendFile:(id)sender {
@@ -910,8 +996,13 @@ static NSString *describeProfile(GWProfile p){
     if(!vm || vm.state==VZVirtualMachineStateStopped){finish();return;}
     NSError *error=nil;
     if(vm.canRequestStop && [vm requestStopWithError:&error]){
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            if(vm.state==VZVirtualMachineStateStopped){finish();return;}
+        // Poll instead of a single 20 s timer. refreshPower used to rewrite the title while the guest was still stopping.
+        __block NSInteger waits=0;
+        [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer){
+            waits++;
+            if(vm.state==VZVirtualMachineStateStopped){[timer invalidate];finish();return;}
+            if(waits<60)return;
+            [timer invalidate];
             NSAlert *alert=[NSAlert new];alert.messageText=@"Android belum selesai mati";
             alert.informativeText=@"Menunggu lebih lama melindungi data. Paksa berhenti hanya jika tamu tidak merespons.";
             [alert addButtonWithTitle:@"Tunggu"];[alert addButtonWithTitle:@"Paksa berhenti"];[alert addButtonWithTitle:@"Batal"];
@@ -925,7 +1016,7 @@ static NSString *describeProfile(GWProfile p){
                     else {shuttingDown=NO;[self tell:@"Masih berjalan" detail:@"Android belum berhenti. Jendela tetap terbuka."];}
                 });
             }
-        });
+        }];
         return;
     }
     NSAlert *alert=[NSAlert new];alert.messageText=@"Tidak bisa meminta Android mati";
@@ -998,6 +1089,10 @@ static NSString *describeProfile(GWProfile p){
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
     (void)sender;
     if(!self.nav || self.nav.closeApproved || !vm)return NSTerminateNow;
+    if(self.nav.busy){
+        [self.nav tell:@"Transfer masih berjalan" detail:@"Batalkan atau selesaikan USB sebelum menutup. Data sesi tidak dihapus."];
+        return NSTerminateCancel;
+    }
     [self.nav requestGuestStop:YES];
     return NSTerminateCancel;
 }
