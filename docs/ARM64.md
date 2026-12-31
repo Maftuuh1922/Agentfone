@@ -41,7 +41,9 @@ the host warns and uses TCG.
 ```
 
 Headless smoke forwards ADB only on `127.0.0.1:5555`. The default
-interactive launch stays offline.
+interactive launch stays offline. After `sys.boot_completed=1`, smoke
+finishes the first-boot setup wizard on the session copy and requires the
+Home launcher before installing the sample APK.
 
 ## Apple Silicon
 

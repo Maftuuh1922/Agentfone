@@ -153,11 +153,17 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
 done
 [ "$adb_ok" = 1 ] || fail "ADB did not become ready on 127.0.0.1:$adb_port"
 
+# First boot lands on Lineage Setup Wizard. Finish it on the smoke copy only.
+adb -s "127.0.0.1:$adb_port" shell settings put global device_provisioned 1 >/dev/null
+adb -s "127.0.0.1:$adb_port" shell settings put secure user_setup_complete 1 >/dev/null
+adb -s "127.0.0.1:$adb_port" shell pm disable-user --user 0 org.lineageos.setupwizard >/dev/null 2>&1 || true
+adb -s "127.0.0.1:$adb_port" shell am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null
+
 launcher=$(adb -s "127.0.0.1:$adb_port" shell cmd package resolve-activity -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | tr -d '\r' || true)
 echo "home activity: ${launcher:-unknown}"
 focus=$(adb -s "127.0.0.1:$adb_port" shell dumpsys window 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | head -5 || true)
 echo "$focus"
-echo "$focus" | grep -qiE 'launcher|home|FallbackHome|trebuchet' || echo "note: focus line did not name a launcher; boot_completed is the hard gate"
+echo "$focus$launcher" | grep -qiE 'launcher|home|FallbackHome|trebuchet' || fail "Home launcher was not reached"
 
 echo "== install sample apk =="
 adb -s "127.0.0.1:$adb_port" install -r "$apk"
