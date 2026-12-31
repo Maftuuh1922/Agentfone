@@ -99,8 +99,12 @@ jobs:
             python3 -B -m unittest test_preview test_apk_disk
           )
           work=$(mktemp -d)
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
           rustc --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort \
-            native/lineage24/enforcing/devfix/apk_disk.rs -o "$work/libdrop.a"
+            --target x86_64-apple-darwin native/lineage24/enforcing/devfix/apk_disk.rs -o "$work/libdrop-x86_64.a"
+          rustc --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort \
+            --target aarch64-apple-darwin native/lineage24/enforcing/devfix/apk_disk.rs -o "$work/libdrop-arm64.a"
+          lipo -create "$work/libdrop-x86_64.a" "$work/libdrop-arm64.a" -o "$work/libdrop.a"
           clang -O2 -arch x86_64 -arch arm64 -fobjc-arc -Wall -Wextra -Werror \
             -framework QuartzCore -framework Cocoa -framework Virtualization \
             -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip \
@@ -110,7 +114,7 @@ jobs:
           clang -O2 -fobjc-arc -Wall -Wextra -Werror \
             -framework QuartzCore -framework Cocoa -framework Virtualization \
             -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip \
-            native/lineage24/enforcing/devfix/test_phone_ui.m "$work/libdrop.a" \
+            native/lineage24/enforcing/devfix/test_phone_ui.m "$work/libdrop-arm64.a" \
             -o "$work/test-ui"
           "$work/test-ui"
           "$work/GawaiPreview" --check-host || test "$?" -eq 71
