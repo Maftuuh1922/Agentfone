@@ -29,6 +29,8 @@ python3 measure_linux.py >samples.jsonl
 target/release/phone-runtime --window "$FRAMEWORK" target/ui.apk
 ```
 
+The fixed-size macOS window uses AppKit on the main thread. It dispatches each mouse-down before waiting for another event, rather than polling the button once per frame. To check short clicks on CourtCounter, click blank space (32,382), then (90,148), (90,204), (270,260), (180,584), relative to the content top-left. Expect 0:0, 3:0, 5:0, 5:1, 0:0 in both the window and stdout. Close using the title bar. This tests press handling, not Android gesture cancellation or a native keyboard.
+
 `--ui` and `--window` share a CPU framebuffer. The manifest selects the launcher Activity. Its DEX calls setContentView(int); resources.arsc selects binary XML. The API 37 LayoutInflater.inflate(int, ViewGroup) definition is required, but measurement, inflation and drawing are Rust bindings, not execution of that method. The runtime interprets the translation-disabled platform TextView.getText branch. UI mode loads only classes.dex and classes4.dex for this pinned jar and keeps the TextView DEX after startup. `--framework` inspects all five. CI does not obtain the platform jar; run the ignored tests locally.
 
 Supported subset: FrameLayout, weighted LinearLayout, RelativeLayout (parent bottom/center horizontal only), View, TextView, Button, EditText (click then `edit sample` via stdin, not an IME), PNG ImageView, dp/sp at density and font scale 1. `bounds` lists painted rectangles. No theme engine, accurate text shaping, native keyboard or full resource configuration selection. This is a trusted-input probe, not an APK sandbox. Do not run downloaded binaries.

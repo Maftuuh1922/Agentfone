@@ -3,6 +3,8 @@
 !*/
 !/.gitattributes
 !/.gitignore
+!/runtime/build.rs
+!/runtime/src/window.m
 !/README.md
 !/native/lineage24/enforcing/candidate.py
 !/native/lineage24/enforcing/check.py

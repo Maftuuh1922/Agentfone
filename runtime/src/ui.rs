@@ -309,21 +309,28 @@ impl Session<'_> {
     }
     #[cfg(target_os = "macos")]
     fn window(&mut self) -> Option<()> {
-        use super::screen::{H, W};
-        use minifb::{MouseButton, MouseMode, Window, WindowOptions};
-        let mut win = Window::new("Phone | API 37", W, H, WindowOptions::default()).ok()?;
-        let mut pressed = false;
-        while win.is_open() {
-            let down = win.get_mouse_down(MouseButton::Left);
-            if down && !pressed {
-                if let Some((x, y)) = win.get_mouse_pos(MouseMode::Discard) {
-                    self.tap(x as usize, y as usize)?;
-                }
-            }
-            pressed = down;
-            win.update_with_buffer(&self.frame.pixels, W, H).ok()?;
+        extern "C" {
+            fn phone_next(
+                pixels: *const u32,
+                w: usize,
+                h: usize,
+                x: *mut usize,
+                y: *mut usize,
+            ) -> i32;
         }
-        Some(())
+        loop {
+            let (mut x, mut y) = (0, 0);
+            if self.frame.pixels.len() != W * H {
+                return None;
+            }
+            // SAFETY: main thread, fixed-length frame copied synchronously by AppKit.
+            // Both output slots stay live until the function returns; no callback.
+            match unsafe { phone_next(self.frame.pixels.as_ptr(), W, H, &mut x, &mut y) } {
+                1 if x < W && y < H => self.tap(x, y)?,
+                0 => return Some(()),
+                _ => return None,
+            }
+        }
     }
 }
 pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
