@@ -18,3 +18,9 @@
 - `gawai/perf` at `b68a3b6cb64acb008295b29deeb068ed7eb3b328`. Paused for the Intel measurement; working copy and separate private copy checked with `cmp`. Not a PR or a completed verification. Continue in place, including new paths ignored by the source allowlist.
 - WIP: `scripts/measure_benchmark.py`, `scripts/measure_boot.py`, `scripts/measure_latency.py`, `scripts/measure_session.py`, `scripts/test_measure.py`. Reproduce this checkpoint fingerprint: `shasum -a 256 scripts/measure_benchmark.py scripts/measure_boot.py scripts/measure_latency.py scripts/measure_session.py scripts/test_measure.py | shasum -a 256` → `7ca967436b839999e1586a83fc72f30930a616076891ee981ae57e6d8a287dac`.
 - Resume after the device report, in queue order (three active maximum; each later slot requires a finished review and open PR). Recheck focused tests and staged paths before review. No new hardware claims.
+
+## 2026-12-31 12:47 UTC · Offline validation checkpoint
+
+- `gawai/perf` base `b68a3b6cb64acb008295b29deeb068ed7eb3b328`; staged tree `dd8febe5128336b37f8270696ddadfe2ecaaf7a1` (not a commit). Paths: `scripts/measure_benchmark.py`, `scripts/measure_boot.py`, `scripts/measure_latency.py`, `scripts/measure_session.py`, `scripts/test_measure.py`, `docs/PERF.md`.
+- `git diff --cached --check` passed. Clean index export: `d=$(mktemp -d "$TMPDIR/review.XXXXXXXX"); git checkout-index -a --prefix="$d/"; cd "$d"; cd scripts && python3 -B -m unittest test_measure test_lineage_metrics test_gps_session` → 33 tests passed, exit 0.
+- Replay checks session labels, boot milestones, input and Home timings. Invalid archived CPU means reached comparisons or were accepted; `cd scripts && python3 -B -m unittest test_measure.Sampler.test_invalid_cpu_in_saved_home_is_rejected_before_sampling` failed before validation and passed after. Needs real same-session traces on an unlocked Mac. Independent review pending; no VM launched or PR opened for this checkpoint.
