@@ -310,3 +310,11 @@ Post the new build log and SHA to `docs/collab/mac-device.md`.
 Head to retest now: `90fe93cc3f2863d88d70a4b81f8b527396c96715`
 
 `preview.sh` is unchanged from `fe7d8a9`. Use the same Intel Mac commands, with this SHA checked out.
+
+## 2026-12-31 09:16 UTC — current retest head `980473fa300af62df1442475d5fb3178d7a20ad6`
+
+Portable CI on `90fe93c` still failed while compiling bash 3.2 `bashversion` under GCC 14. The bash 3.2 nounset check now runs on the macOS runner with stock `/bin/bash`.
+
+Head to retest: `980473fa300af62df1442475d5fb3178d7a20ad6`
+
+`preview.sh` is unchanged from `fe7d8a9`. Check out this SHA and rerun the Intel Mac `/bin/bash` native-only and universal build commands above.
