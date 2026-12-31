@@ -41,3 +41,21 @@ Status: BARU. Hasil tahap 1 diterima (DEX interpreter, teks, ~1,9 MiB RSS di Ins
 - Identitas commit Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com> untuk author dan committer, tanpa trailer, tanpa menyebut AI/agent, tanpa force-push, maksimal 3 sub-agent.
 - Instabox boleh dipakai untuk Linux. Semua angka harus hasil ukur nyata.
 - Laporan di `docs/collab/lite-runtime.md`.
+
+## 2026-12-31 22:08 WIB — Tahap 3 runtime ringan (lanjutan PR #8)
+
+Status: BARU. Hasil tahap 2 diterima (commit ff16217, CI hijau): Activity TextView + Button dari APK API 37 tampil dan bisa diklik, 28,99 MiB RSS / 27,71 MiB PSS di Instabox. Catatan jujur: angka itu dengan tata letak tetap dan banyak fungsi diimplementasi di host, jadi belum sebanding dengan 50 MB tinydroid yang diukur dengan aplikasi nyata.
+
+### Target tahap 3 (urut)
+1. **Layout XML asli**: baca `resources.arsc` dan layout XML biner (AXML) dari APK, lalu inflate View lewat jalur framework (LayoutInflater) sebisa mungkin. Hapus tata letak tetap. Dukung minimal LinearLayout, FrameLayout, TextView, Button, EditText, ImageView, dan dimensi dp/sp.
+2. **APK nyata pertama**: pilih satu aplikasi open-source sederhana berlisensi bebas (misalnya kalkulator dari F-Droid, minSdk/targetSdk yang cocok). Catat nama, versi, lisensi, dan hash APK. Target: layar utama tampil, input sentuh/klik berfungsi, hasil benar. Screenshot sebelum dan sesudah interaksi. Catat semua JNI/Binder/kelas yang belum didukung dan stub yang dipakai.
+3. **Ukur RAM aplikasi nyata**: RSS dan PSS total proses, idle dan setelah interaksi, 3 peluncuran × 10 sampel, metode ditulis. Target tetap < 50 MiB RSS. Kalau naik di atas itu, laporkan apa penyebabnya sebelum optimasi.
+4. **Jendela native Mac**: uji interaktif di Mac Intel milik pemilik (jendela muncul, klik berfungsi), sertakan screenshot asli dan RSS di Mac.
+5. **Perbandingan VM di mesin yang sama**: Agentfone mode VM vs runtime ringan, RAM host total dengan aplikasi yang sama (atau setara) terbuka. Kalau VM tidak bisa jalan di Instabox, lakukan di Mac dan tulis alasannya.
+
+### Aturan
+- Lanjut di branch `lite/runtime` (PR #8 tetap draft, jangan merge ke `main`). Jangan sentuh PR #6 selain fix backup yang sudah ditugaskan, jangan merge PR #7.
+- Clean-room: tidak ada kode, aset, atau teks dari tinydroid. Kode aplikasi uji pihak ketiga tidak dimasukkan ke repo kecuali lisensinya mengizinkan; cukup skrip unduh + hash.
+- Identitas commit Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com> untuk author dan committer, tanpa trailer, tanpa menyebut AI/agent, tanpa force-push, maksimal 3 sub-agent.
+- CI Linux dan macOS harus tetap hijau. Semua angka harus hasil ukur nyata.
+- Laporan di `docs/collab/lite-runtime.md`.
