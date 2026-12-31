@@ -25,6 +25,12 @@ an Intel Mac, macOS 15 or later for USB APK transfer, Xcode clang, and Rust.
 ./scripts/test.sh
 ```
 
+On Windows:
+
+```powershell
+.\scripts\test.ps1
+```
+
 On a Mac with the Android media already prepared:
 
 ```sh

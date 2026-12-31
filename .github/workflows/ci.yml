@@ -48,10 +48,95 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Portable Windows tests
+        shell: pwsh
+        run: .\scripts\test.ps1
       - name: Build shared host
         run: cargo build --release -p gawai-host -p gawai-apk
-      - name: Detect host
-        run: .\target\release\gawai.exe detect --guest x86_64
+      - name: Install QEMU
+        shell: pwsh
+        run: |
+          choco install qemu -y --no-progress
+          $qemuDir = "C:\Program Files\qemu"
+          if (-not (Test-Path "$qemuDir\qemu-system-x86_64.exe")) { throw "QEMU install failed" }
+          echo "$qemuDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Detect host and start TCG
+        shell: pwsh
+        run: |
+          $env:GW_ACCEL = "tcg"
+          .\target\release\gawai.exe detect --guest x86_64 | Tee-Object detect.txt
+          if (-not (Select-String -Path detect.txt -Pattern "accel=tcg" -Quiet)) { throw "expected TCG on windows-latest" }
+          .\target\release\gawai.exe smoke --guest x86_64
+          .\target\release\gawai.exe doctor --guest x86_64
+      - name: Package portable zip
+        shell: pwsh
+        run: .\scripts\package-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gawai-windows-x86_64
+          path: dist/gawai-windows-x86_64.zip
+
+  windows-tcg-boot:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install QEMU
+        shell: pwsh
+        run: |
+          choco install qemu -y --no-progress
+          echo "C:\Program Files\qemu" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Fetch media and boot headless with TCG
+        shell: pwsh
+        run: |
+          $env:GW_ACCEL = "tcg"
+          $env:GW_SMOKE_TIMEOUT = "1200"
+          $env:GW_MEDIA_ROOT = Join-Path $env:LOCALAPPDATA "Gawai\native\lineage24"
+          cargo build --release -p gawai-host -p gawai-apk
+          New-Item -ItemType Directory -Force -Path $env:GW_MEDIA_ROOT | Out-Null
+          python -B native\lineage24\prepare.py --download
+          python -B scripts\make_enforcing_ramdisk.py
+          New-Item -ItemType Directory -Force -Path run-smoke | Out-Null
+          $printed = .\target\release\gawai.exe print-args --guest x86_64 --adb
+          $printed | Set-Content run-smoke\qemu.cmd
+          $bin = $printed[0]
+          $qemuArgs = $printed[1..($printed.Count-1)]
+          $quoted = ($qemuArgs | ForEach-Object {
+            if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+          }) -join " "
+          $proc = Start-Process -FilePath $bin -ArgumentList $quoted -RedirectStandardOutput run-smoke\serial.log -RedirectStandardError run-smoke\serial.err -PassThru -NoNewWindow
+          $deadline = (Get-Date).AddMinutes(20)
+          $started = $false
+          while ((Get-Date) -lt $deadline) {
+            $text = ""
+            if (Test-Path run-smoke\serial.log) { $text += Get-Content run-smoke\serial.log -Raw -ErrorAction SilentlyContinue }
+            if (Test-Path run-smoke\serial.err) { $text += Get-Content run-smoke\serial.err -Raw -ErrorAction SilentlyContinue }
+            if ($text -match "Linux version|init:|Android|generic_init|SELinux") { $started = $true; break }
+            if ($proc.HasExited) { break }
+            Start-Sleep -Seconds 5
+          }
+          if (-not $proc.HasExited) { $proc.Kill() }
+          if (-not $started) {
+            Get-Content run-smoke\serial.log,run-smoke\serial.err -ErrorAction SilentlyContinue | Select-Object -Last 80
+            throw "Windows TCG boot did not produce guest serial output"
+          }
+          Write-Host "Windows TCG guest serial started"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-tcg-boot-logs
+          path: run-smoke/
 
   macos-compile:
     runs-on: macos-latest

@@ -1,4 +1,4 @@
-use crate::detect::{detect, media_root, Host};
+use crate::detect::{detect, display_backend, media_root, Host};
 use std::path::{Path, PathBuf};
 
 pub const SELINUX: &str = "androidboot.selinux=enforcing";
@@ -119,7 +119,11 @@ pub fn build_args(
             accel.to_string()
         },
         "-cpu".into(),
-        if accel == "tcg" { "max".into() } else { "host".into() },
+        if accel == "tcg" {
+            "max".into()
+        } else {
+            "host".into()
+        },
         "-smp".into(),
         launch.cpus.to_string(),
         "-m".into(),
@@ -133,14 +137,10 @@ pub fn build_args(
             "-device".into(),
             "virtio-gpu-pci".into(),
             "-display".into(),
-            "gtk".into(),
+            display_backend().into(),
         ]);
     } else {
-        args.extend([
-            "-nographic".into(),
-            "-monitor".into(),
-            "none".into(),
-        ]);
+        args.extend(["-nographic".into(), "-monitor".into(), "none".into()]);
     }
     if launch.adb {
         args.extend([
@@ -156,7 +156,7 @@ pub fn build_args(
         if let Some(iso) = iso.clone() {
             args.extend([
                 "-cdrom".into(),
-                iso.display().to_string(),
+                qemu_file_arg(&iso),
                 "-boot".into(),
                 "order=d,menu=off".into(),
             ]);
@@ -164,15 +164,18 @@ pub fn build_args(
     }
     if let Some(kernel) = kernel {
         if !launch.iso_boot {
-            args.extend(["-kernel".into(), kernel.display().to_string()]);
+            args.extend(["-kernel".into(), qemu_file_arg(&kernel)]);
             args.extend(["-append".into(), kernel_cmdline(guest_arch, launch.adb)]);
             if let Some(initrd) = initrd {
-                args.extend(["-initrd".into(), initrd.display().to_string()]);
+                args.extend(["-initrd".into(), qemu_file_arg(&initrd)]);
             }
             if let Some(iso) = iso {
                 args.extend([
                     "-drive".into(),
-                    format!("file={},format=raw,if=none,id=gviso,readonly=on", iso.display()),
+                    format!(
+                        "file={},format=raw,if=none,id=gviso,readonly=on",
+                        qemu_file_arg(&iso)
+                    ),
                     "-device".into(),
                     "virtio-blk-pci,drive=gviso".into(),
                 ]);
@@ -182,7 +185,7 @@ pub fn build_args(
     if let Some(data) = data {
         args.extend([
             "-drive".into(),
-            format!("file={},format=raw,if=virtio", data.display()),
+            format!("file={},format=raw,if=virtio", qemu_file_arg(&data)),
         ]);
     }
     if args.iter().any(|a| a.contains("permissive")) {
@@ -199,6 +202,10 @@ pub fn build_args(
 
 fn first_existing(paths: &[PathBuf]) -> Option<PathBuf> {
     paths.iter().find(|p| p.is_file()).cloned()
+}
+
+pub fn qemu_file_arg(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").replace(',', ",,")
 }
 
 pub fn plan(guest_arch: &str, launch: &Launch) -> Result<(Host, Vec<String>), String> {
@@ -257,8 +264,16 @@ mod tests {
             ..Launch::default()
         };
         let args = build_args("x86_64", "tcg", &root, &launch).unwrap();
-        assert!(args.iter().any(|a| a.contains("hostfwd=tcp:127.0.0.1:5555-:5555")));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("hostfwd=tcp:127.0.0.1:5555-:5555")));
         assert!(!args.iter().any(|a| a.contains("0.0.0.0")));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn qemu_paths_escape_windows_separators_and_commas() {
+        let path = Path::new(r"C:\Users\gawai,cache\live.iso");
+        assert_eq!(qemu_file_arg(path), "C:/Users/gawai,,cache/live.iso");
     }
 }
