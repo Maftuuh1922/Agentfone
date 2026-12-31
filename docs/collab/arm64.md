@@ -245,4 +245,33 @@ The x86_64 TCG guest from the earlier smoke window is still up: ADB `device`, `s
 - Apple Silicon / M-series VZ boot remains **unverified**.
 - Authenticated adbd is still not claimed. Smoke ADB stays session-only and localhost-only.
 
+## 2026-12-31 10:28 UTC — Home gate and TCG watchdog
+
+PR #4 head `b2f5aa8`.
+
+Independent re-run of `scripts/smoke_arm64.sh` at `0972b6a` on another x86_64 Debian 13 host without KVM, QEMU 10.0.13, TCG, 4 vCPU, 2048 MiB: SMOKE PASS. SurfaceFlinger at 87s, `boot_completed` at guest 847s, ADB, and APK install in 27.5s.
+
+### Home check
+
+The old smoke check accepted any line containing `home`, so `com.android.settings/.FallbackHome` could pass. Smoke now dismisses the keyguard, sends HOME, and waits up to `GW_HOME_TIMEOUT` (default 300s) until `com.android.launcher3` QuickstepLauncher is the resumed activity and the focused app. `FallbackHome` is rejected.
+
+On this host after the change, resumed and focused app were `com.android.launcher3/.uioverrides.QuickstepLauncher`, and `mDreamingLockscreen=false`.
+
+### Watchdog
+
+On the earlier 2048 MiB boot, watchdog SIGKILLed zygote and `adbd` aborted once. `adb root` is disabled, and shell cannot set `ro.hw_timeout_multiplier`.
+
+Smoke-copy changes, SELinux unchanged:
+
+- `android_nobootanim=1`
+- vendor `build.prop` `ro.hw_timeout_multiplier=10`
+- smoke RAM default 3072 MiB
+
+Reboot on this x86_64 TCG host: `getprop ro.hw_timeout_multiplier` = `10`, `enforcing=1`, `boot_completed=1`, no `Show Blocked State`, no zygote SIGKILL through guest 443s. `adbd` still aborted once at 81s, then ADB came up. That abort is not treated as a reason to loosen SELinux.
+
+### Still blocked
+
+- Native Linux aarch64 Home/ADB not run on this x86_64 VM.
+- Apple Silicon / M-series VZ boot remains **unverified**.
+
 
