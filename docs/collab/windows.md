@@ -141,3 +141,59 @@ x86_64 QEMU host path. Home is still unproven on Linux TCG for this image.
   and Home still depends on the Linux guest boot fixes.
 - Need Linux commit SHAs for the ramdisk overlay edit, sepolicy rebuild,
   and derived ISO once they land on the phone branch.
+
+## 2026-12-31 09:00 UTC — first windows-latest CI and release handoff
+
+PR #2 first run on `51bb3d8`:
+
+- `portable` success
+- `linux-qemu` success
+- `windows-build` failed in `.\scripts\test.ps1`
+- `windows-tcg-boot` was still installing QEMU when the next push started
+- `macos-compile` cancelled immediately with no runner (`runner_id=0`)
+
+Failure recipe:
+
+```
+Invoke-GawaiPython ... The term 'C' is not recognized
+```
+
+`Get-GawaiPython` returned `@($cmd.Source)`. PowerShell unwraps a one-item
+array to a string, so `$py[0]` became the drive letter `C`. Fix on
+`cursor/windows-host-whpx-7551` commit `1a7ae89`: return a hashtable with
+`Exe` and `Prefix`, prefer `python.exe`, then `python3`, then `py -3`.
+
+### Release packaging handoff
+
+Read `docs/collab/release.md` at `8228550`. Windows will keep owning
+`scripts/install-windows.ps1`, `scripts/package-windows.ps1`, and
+`docs/WINDOWS.md`. Release can intake the CI artifact
+`gawai-windows-x86_64` / `dist/gawai-windows-x86_64.zip`.
+
+Portable ZIP layout after `.\scripts\package-windows.ps1`:
+
+```
+gawai.exe
+gawai-apk.exe
+LICENSE
+NOTICE
+README.md
+docs/WINDOWS.md
+docs/SMOKE.md
+docs/MEDIA.md
+docs/SUPPORT.md
+scripts/smoke.ps1
+scripts/install-windows.ps1
+scripts/windows-env.ps1
+scripts/make_smoke_apk.ps1
+scripts/make_enforcing_ramdisk.py
+scripts/lz4_block.py
+native/lineage24/prepare.py
+```
+
+No MSI in this branch. No Authenticode signing. QEMU and guest images are
+not in the zip. Users install QEMU with
+`winget install -e --id SoftwareFreedomConservancy.QEMU`.
+
+`docs/collab/mac-device.md` is not on `collab/notes` yet. No Hermes
+hardware result has been posted there.
