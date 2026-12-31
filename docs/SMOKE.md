@@ -6,6 +6,12 @@ One command:
 ./scripts/smoke.sh
 ```
 
+Windows:
+
+```powershell
+.\scripts\smoke.ps1
+```
+
 It builds the Rust host, fetches or verifies the pinned x86_64 LineageOS 24
 live image, boots headless, waits for Home/`sys.boot_completed`, checks ADB on
 `127.0.0.1:5555`, installs a sample APK, then shuts the guest down. Any failed
@@ -39,7 +45,7 @@ Useful overrides:
 | `GW_SMOKE_TIMEOUT` | 1800 | Seconds to wait for Home and ADB |
 | `GW_MEMORY_MIB` | 1536 | Guest RAM, sized for a 4 GB host |
 | `GW_CPUS` | 2 | Guest vCPUs |
-| `GW_MEDIA_ROOT` | `~/.local/share/gawai/native/lineage24` | Image cache |
+| `GW_MEDIA_ROOT` | `~/.local/share/gawai/native/lineage24` (`%LOCALAPPDATA%\Gawai\native\lineage24` on Windows) | Image cache |
 
 ADB is bound only for this smoke path, and only on localhost. The default
 interactive launch still has no NIC.

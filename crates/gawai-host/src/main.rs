@@ -97,6 +97,16 @@ fn main() {
             } else {
                 println!("missing  media root {}", media.display());
             }
+            if host.os == "windows" {
+                println!("accel  {}", host.accel);
+                if host.accel != "whpx" {
+                    println!("note  WHPX needs Windows Hypervisor Platform:");
+                    println!(
+                        "note  DISM /online /Enable-Feature /FeatureName:HypervisorPlatform /All"
+                    );
+                    println!("note  reboot after enabling the feature");
+                }
+            }
             if let Some(warning) = host.warning {
                 println!("warning  {warning}");
             }
@@ -157,7 +167,8 @@ fn main() {
                 usage();
             }
             let monitor = args.get(3).map(Path::new);
-            if let Err(err) = gawai_apk::write_usb(Path::new(&args[1]), Path::new(&args[2]), monitor)
+            if let Err(err) =
+                gawai_apk::write_usb(Path::new(&args[1]), Path::new(&args[2]), monitor)
             {
                 eprintln!("{err}");
                 process::exit(1);
