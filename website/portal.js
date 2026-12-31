@@ -19,13 +19,28 @@ async function enable() {
   }
 }
 
+// Rasterize one strip, not a full-screen canvas of text every frame.
+function glyphAtlas(T) {
+  const strip = document.createElement('canvas');
+  const ramp = ' .:;-=+*x%#@';
+  strip.width = 24 * ramp.length;
+  strip.height = 32;
+  const ctx = strip.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 28px monospace';
+  ctx.textAlign = 'center';
+  for (let i = 0; i < ramp.length; i++) ctx.fillText(ramp[i], i * 24 + 12, 25);
+  return new T.CanvasTexture(strip);
+}
+
 // Swept, tapered cross sections in the same coordinate system as the engraving.
 // Each finger pivots at its own knuckle; the sleeve stays fixed at the shoulder.
-function createHand(T, scene) {
+function createHand(T, scene, pixelScale) {
   const hand = new T.Group();
   scene.add(hand);
   const ink = new T.ShaderMaterial({
     side: T.DoubleSide,
+    uniforms: { glyphs: {value: glyphAtlas(T)}, pixelScale, metal: {value: 0} },
     vertexShader: `
       varying vec3 n, v;
       varying vec2 st;
@@ -35,24 +50,50 @@ function createHand(T, scene) {
         gl_Position=projectionMatrix*p;
       }`,
     fragmentShader: `
+      uniform sampler2D glyphs;
+      uniform float pixelScale, metal;
       varying vec3 n,v;
       varying vec2 st;
+
+      // A stable print screen shared across all joints, even as they bend.
+      float speckle(vec2 p) {
+        return fract(52.982 * fract(dot(p, vec2(.06711, .005837))));
+      }
+      float halftone(vec2 p, float value) {
+        vec2 screen = mat2(.866, .5, -.5, .866) * p / 3.35;
+        float dist = length(fract(screen) - .5);
+        float radius = .615 * sqrt(value);
+        float aa = .44 / (3.35 * pixelScale);
+        return 1. - smoothstep(radius - aa, radius + aa, dist);
+      }
       void main(){
         vec3 N=normalize(n), V=normalize(v);
         if(dot(N,V)<0.) N=-N;
-        float rim=pow(1.-max(0.,dot(N,V)),2.);
-        float light=max(0.,dot(N,normalize(vec3(-.65,.7,.3))));
-        float edge=max(0.,dot(N,normalize(vec3(.82,.42,.13))));
-        float shine=pow(max(0.,dot(N,normalize(V+vec3(-.9,.6,-.12)))),20.);
-        float fiber=sin(st.x*314.16+sin(st.y*10.));
-        float hatch=sin(gl_FragCoord.y*2.1+2.*sin(st.x*6.28));
-        float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))));
-        float tone=.016+.78*rim+(.052+.25*max(fiber,0.)+.14*max(hatch,0.))*light*light
-                   +.64*shine+.62*pow(edge,6.)+.16*(grain-.5);
-        gl_FragColor=vec4(vec3(tone),1.);
+        vec2 p = gl_FragCoord.xy / pixelScale;
+        vec2 cell = p / vec2(7., 9.);
+        float ink = speckle(floor(cell));
+        float grain = speckle(floor(gl_FragCoord.xy));
+        float rim = pow(1. - clamp(dot(N,V),0.,1.), 2.);
+        float key = max(0.,dot(N,normalize(vec3(-.72,.68,.36))));
+        float edge = max(0.,dot(N,normalize(vec3(.82,.42,.13))));
+        float light = .034 + .53 * key * key + .27 * pow(edge,4.) + .69 * rim;
+        float value = clamp(mix(light, .64 + .24 * key, metal) + (ink-.5)*.074, .0, 1.);
+        float index = floor(clamp(value * 16. + (ink-.5)*3., 0., 11.));
+        vec2 uv = (vec2(index,0.) + fract(cell)) / vec2(12.,1.);
+        float glyph = textureGrad(glyphs, uv, vec2(1./84.,0.)/pixelScale, vec2(0.,1./9.)/pixelScale).a;
+        float dots = halftone(p, value);
+        float hatch = .5 + .5 * sin(2.25*p.y + .8*sin(st.x*31.416));
+        float mid = smoothstep(.045,.21,value)*(1.-smoothstep(.55,.92,value));
+        float tone = .006 + .105*value + dots*(.55-.39*mid) + 1.05*mid*glyph;
+        tone += .23*hatch*value + .15*(grain-.5) + .24*rim;
+        tone = mix(tone, .51 + .36*dots + .14*grain, metal);
+        gl_FragColor=vec4(vec3(clamp(tone,0.,1.)),1.);
       }`,
   });
-  const silver = new T.MeshBasicMaterial({color:0xe5e5e5});
+  const silver = new T.ShaderMaterial({
+    vertexShader: ink.vertexShader, fragmentShader: ink.fragmentShader,
+    uniforms: { ...ink.uniforms, metal: {value: 1} },
+  });
   const joint = new T.SphereGeometry(1, 20, 14);
   function sweep(parent, rows, thickness=1) {
     const path = new T.CatmullRomCurve3(rows.map(([x,y,z])=>new T.Vector3(x,-y,z)));
@@ -147,7 +188,8 @@ function animate(T) {
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(2 * Math.atan(360 / 900) * 180 / Math.PI, 800 / 720, 1, 1500);
   camera.position.z = 900;
-  const reach = createHand(T,scene);
+  const pixelScale = {value: 1};
+  const reach = createHand(T,scene,pixelScale);
   canvas.className = 'relief';
   canvas.setAttribute('aria-hidden', 'true');
 
@@ -189,6 +231,8 @@ function animate(T) {
   let aimX = 0, aimY = 0, hover = false, visible = true, lost = false;
   function resize() {
     const width = Math.max(2, Math.min(1320, Math.round(art.clientWidth * 800 / 1152 * devicePixelRatio)));
+    // Keep the spacing physical on small screens without bloating the buffer.
+    pixelScale.value = Math.max(.82, Math.min(1.85, width / 760));
     renderer.setSize(width, Math.round(width * .9), false);
   }
   function frame(now) {
