@@ -1,0 +1,7 @@
+# GPS Drive · local test APK (API 34+)
+
+Separate app `dev.gawai.drive` with activity `dev.gawai.gps.Main`, not a replacement update to GPS Test. Runs a fixed point or moving segment for 1–120 seconds. User initiates a bounded shortService with a stop notification. No hardware location read permission or Internet. Not a persistent GPS HAL. Never use on a non-test device. The service attempts to remove its test provider at end, on user Stop, task removal, timeout, or normal destruction. Forced termination may defeat cleanup: deselect the mock app after testing, and reboot the test guest if needed.
+
+`bash build.sh` uses Android 35 SDK / build tools 35 and JDK 21, runs RouteTest + PlanTest, signs with an ephemeral local test certificate and checks package, permissions and DEX. The first local output is pinned by digest in preview.m. Subsequent builds use a fresh key and a scratch path; they cannot update a prior install. Never replace the pinned helper silently.
+
+User flow if choosing the optional sender: location arrow > Kirim GPS Drive, then Files > GAWAI > INSTALL.APK. The user decides installation, mock selection, notifications and receiver permissions. Select Drive instead of Test as the mock application. Start Drive, approve notifications if desired, tap Start again. Open GPS Monitor and use Pantau GPS. Confirm multiple fresh fixes and changes for a moving route. Stop via notification and check no further fixes. No Android runtime claim until these steps pass; the original Test + Monitor pair remains supported without Drive via split screen.

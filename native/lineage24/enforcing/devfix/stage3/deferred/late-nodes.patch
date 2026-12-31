@@ -1,0 +1,19 @@
+diff --git a/services/generic_init/devices.cpp b/services/generic_init/devices.cpp
+--- a/services/generic_init/devices.cpp
++++ b/services/generic_init/devices.cpp
+@@ -851,6 +851,15 @@
+         devpath = "/dev/" + Basename(uevent.path);
+     }
+ 
++#ifdef GAWAI_DEFER_VZ_GPU
++    // Let Android ueventd create these nodes under the active file contexts.
++    // Preserve the boot console, entropy and all storage devices.
++    if (!block && (devpath == "/dev/hvc1" || devpath.rfind("/dev/input/", 0) == 0 ||
++                   devpath.rfind("/dev/dma_heap/", 0) == 0 ||
++                   devpath.rfind("/dev/graphics/", 0) == 0)) {
++        return;
++    }
++#endif
+     mkdir_recursive(Dirname(devpath), 0755);
+ 
+     HandleDevice(uevent, devpath, block, links);

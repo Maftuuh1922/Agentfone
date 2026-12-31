@@ -1,0 +1,12 @@
+diff --git a/services/generic_init/devices.cpp b/services/generic_init/devices.cpp
+--- a/services/generic_init/devices.cpp
++++ b/services/generic_init/devices.cpp
+@@ -854,6 +854,7 @@
+ #ifdef GAWAI_DEFER_VZ_GPU
+     // Let Android ueventd create these nodes under the active file contexts.
+     // Preserve the boot console, entropy and all storage devices.
+-    if (!block && (devpath == "/dev/hvc1" || devpath.rfind("/dev/input/", 0) == 0 ||
++    if (!block && (devpath == "/dev/uinput" || devpath == "/dev/rfkill" ||
++                   devpath == "/dev/hvc1" || devpath.rfind("/dev/input/", 0) == 0 ||
+                    devpath.rfind("/dev/dma_heap/", 0) == 0 ||
+                    devpath.rfind("/dev/graphics/", 0) == 0)) {

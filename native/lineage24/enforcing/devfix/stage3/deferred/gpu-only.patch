@@ -1,0 +1,32 @@
+diff --git a/services/generic_init/Android.bp b/services/generic_init/Android.bp
+--- a/services/generic_init/Android.bp
++++ b/services/generic_init/Android.bp
+@@ -431,6 +431,7 @@
+ cc_binary {
+     name: "generic_init_first_stage",
+     defaults: ["generic_init_first_stage_defaults"],
++    cflags: ["-DGAWAI_DEFER_VZ_GPU"],
+     srcs: [
+         "first_stage_mount_android.cpp",
+         "snapuserd_transition.cpp",
+diff --git a/services/generic_init/modalias_handler.cpp b/services/generic_init/modalias_handler.cpp
+--- a/services/generic_init/modalias_handler.cpp
++++ b/services/generic_init/modalias_handler.cpp
+@@ -41,5 +41,8 @@
+ void ModaliasHandler::HandleUevent(const Uevent& uevent) {
+     if (uevent.modalias.empty()) return;
++#ifdef GAWAI_DEFER_VZ_GPU
++    if (uevent.modalias == "virtio:d00000010v00001AF4") return;
++#endif
+     if (delay_) {
+         LOG(INFO) << "Delay for " << std::to_string(delay_) << " ms before LoadWithAliases("
+                   << uevent.modalias << ")";
+@@ -51,5 +54,8 @@
+ void ModaliasHandler::EnqueueUevent(const Uevent& uevent, ThreadPool& thread_pool) {
+     if (uevent.modalias.empty()) return;
++#ifdef GAWAI_DEFER_VZ_GPU
++    if (uevent.modalias == "virtio:d00000010v00001AF4") return;
++#endif
+     dependency_graph_.AddModule(uevent.modalias);
+     const auto& ready_modules = dependency_graph_.PopReadyModules();
+     for (const std::string& module : ready_modules) {
