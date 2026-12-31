@@ -156,3 +156,30 @@ Pinned `refs/pull/3/head` at checkout; checklist `mac.md` at `f86a842`. No produ
 1. **PASS — native build/signature/host.** Intel macOS 26.7.5, Bash 3.2.57. `git archive HEAD` plus pinned local build inputs, `./scripts/doctor.sh`, `GW_PREVIEW_REPLACE=1 GW_PREVIEW_NATIVE_ONLY=1 GW_PREVIEW_DEST="$W/Phone.app" /bin/bash native/lineage24/enforcing/devfix/preview.sh` → `Ran 35 tests in 11.247s`, `OK`. `/bin/bash scripts/test_preview_nounset.sh` passed. `codesign --verify --strict --verbose Phone.app` passed; `lipo -info` x86_64. Executable SHA-256 `e311e907d53ebc12d65af64a59b0086bb21c543c1d09ebf4941f95362e2655be`. `--check-host`: `host=x86_64 vz_intel_guest=yes selinux=enforcing network=off`. `HOME="$W/lab" CFFIXED_USER_HOME="$W/lab" "$W/Phone.app/Contents/MacOS/GawaiPreview" --check`: ISO ro, 0 NIC, 0 shares, phone-v1, 360×640, 3 vCPU, 2048 MiB.
 
 **Pre-boot checkpoint:** session locked (`loginwindow`), no VM started. `top -l 4 -s 3 -o cpu -n 5 -stats pid,command,cpu` final three host user/sys/idle (%) `6.90/5.28/87.81`, `6.99/4.48/88.52`, `8.16/5.6/86.77`. WindowServer and WallpaperAerials active. Not a guest measurement. Items 2–8 pending an unlocked desktop and quiet baseline; no prior guest results reused.
+
+## 2026-12-31 12:57 UTC · PR #6 · Intel Mac pre-boot — PARTIAL
+
+`integration/preview-1` and `refs/pull/6/head` both resolved to `747f0245a26ec8bdea4836632cbebff302030c28` before and after testing. Detached lab worktree, clean `git archive HEAD` export with local generic_init and GPS inputs, separate home, media copies and destination. Primary Android data disk not used: inode, size, mtime and ctime matched before/after. Desktop locked; no VM started. No results imported from PR #3.
+
+- **PASS — native build.** From the export, with `HOME` and `CFFIXED_USER_HOME` pointing to the lab, `GW_PREVIEW_NATIVE_ONLY=1 GW_PREVIEW_DEST="$W/Phone.app" /bin/bash native/lineage24/enforcing/devfix/preview.sh` exited 0. 35 tests OK; 18 read-only VZ profile validations, including 360×640, 3 vCPU, 2048 MiB. Not guest boots.
+- **PASS — host.** `codesign --verify --strict --verbose "$W/Phone.app"`, `lipo -info` x86_64; `GawaiPreview --check-host` → `host=x86_64 vz_intel_guest=yes selinux=enforcing network=off`. Executable SHA-256 `1226e3984d3e6f548ec95754f0970fbc243310cc75b4fbd76eef2c95187c7fac`.
+- **PASS — test command; PARTIAL — coverage.** `CARGO_NET_OFFLINE=true CARGO_BUILD_JOBS=1 ./scripts/test.sh` exited 0 (JDK 21). Python 27 with 3 skipped, then 33 OK; Java route, fix and playback checks, Mac chord/USB pause/cursor harness, Bash 3.2.57 nounset regression and 7 Rust tests passed. `cd scripts && python3 -B -m unittest -v test_prepare_arm64` confirmed missing mkfs.vfat/mcopy and mkfs.ext4/debugfs. No physical ARM result.
+
+### Unlocked desktop checklist — PARTIAL means not run, not a device pass
+
+Re-fetch both refs, rebuild and repeat offline checks if changed. Record the actual run SHA. Stop other work, confirm no other guest/build, host idle >90% in three samples, isolated lab disk and lock. One enforcing, offline Intel guest at a time. Verify visible Home and input before measuring.
+
+| Item | Status | Required evidence |
+|---|---|---|
+| Files CPU | PARTIAL | 10 samples each at Home, Files idle and visibly scrolling, each without and with USB. Record mean/median, hottest process, RSS and footprint. Separate filter motion from list scroll. |
+| Recents | PARTIAL | Rail and ⌘2 separately show overview; select a prior card. |
+| Clipboard | PARTIAL | Paste test42 into an empty search field; check exact text without overwriting personal clipboard data. |
+| File USB | PARTIAL | Cancel leaves no attachment. Read small TXT in Files → GAWAI, check 20 MiB transfer separately and eject. |
+| Close | PARTIAL | Without USB, normal window close must stop Android and close the window unattended. Check serial, process exit and clean reopen. No forced stop. |
+| ⌘B | PARTIAL | Collapse and restore rail using keyboard; verify geometry. |
+| Android Settings | PARTIAL | From Files, Setelan Android must open Settings, not Home. |
+| Cadangkan data… | PARTIAL | Blocked; no invocation. |
+| Pulihkan cadangan… | PARTIAL | Blocked; no invocation. |
+| Reset data… | PARTIAL | Blocked; no invocation. |
+
+The last three require a verified fix in the tested revision AND explicit confirmation in `integration.md` (not confirmed at notes `3602f0f`). Only use a disposable lab disk with independently verified paths, no aliases to primary storage, and a test marker. If isolation is uncertain, leave them blocked.
