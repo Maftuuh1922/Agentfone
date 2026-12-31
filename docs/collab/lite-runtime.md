@@ -59,3 +59,27 @@ Raw JSONL SHA-256 `3332d3bb4afeae7689c6efaa7f41d67d91eedd486d5db72e7c232dd91a720
 ## 2026-12-31 14:33 UTC — stage 2 CI and baseline preflight
 
 PR #8 draft, `594fbd1351d3bfd0ec5c170a31ac45659d88e9f8`: [run 52982121190](https://github.com/Maftuuh1922/Agentfone/actions/runs/52982121190) PASS `ubuntu-latest`, PASS `macos-latest` (fmt, Clippy, API 37 fixture builds, locked tests and release). Framework extraction pending from SDK `system-images;android-37.0;default;x86_64` revision 6, without boot. Instabox: no `/dev/kvm`, no `qemu-system-x86_64` on PATH. Same-machine VM measurements not available yet. No cross-host ratio.
+
+## 2026-12-31 15:04 UTC — stage 2 · [draft PR #8](https://github.com/Maftuuh1922/Agentfone/pull/8) · `ff162177574945b121a17ee49331fb8b620e11df`
+
+1. **CI PASS** [52986791103](https://github.com/Maftuuh1922/Agentfone/actions/runs/52986791103) Linux and macOS: fmt, Clippy, fixture tests and release. CI excludes two framework tests. Both were run separately with the actual jar: **7/7** including those two on Instabox Linux x86_64 and Intel Mac. No tinydroid code, text or assets used.
+2. **Framework PARTIAL** — extracted `/system/framework/framework.jar` read-only from SDK AOSP `system-images;android-37.0;default;x86_64` r6, ext4 offset 3145728. SHA-256 `794ee9ee8f81db1ab1c14e3fe54d478f04a072a19c8336feee653a3297359653`. Five DEX 039 files, 36,590 definitions. Resolved Activity.onCreate, TextView.setText, Button and LinearLayout constructors. Executed the platform TextView.getText no-translation path (iget-boolean, if-eqz, iget-object, return-object). Not full boot classpath or ART. Constructors, lifecycle, layout and setters are host bindings. Unsupported: general object fields, translated getter branch, move-result-object 0x0c, instance-of 0x20, arbitrary invoke-static 0x71, system services, JNI, Binder and native rendering. Only trusted fixtures, not sandboxed.
+3. **Linux framebuffer PASS / Mac window PARTIAL** — UI APK SHA-256 `4d3e56c23861e3cc609886a6d4987dbdb1f3c0a3738f0576e003bb803cf8db7d`. Fixed CPU layout, 360×640. Outside click (10,10) left text unchanged; (180,400) invoked APK onClick and changed the TextView. Screenshots are actual Linux PNG framebuffer exports in a separate capture process, not a Mac screenshot. Mac release and headless input passed; native window built, not opened while locked.
+
+| Before | After click |
+|---|---|
+| ![Ready to explore](lite-runtime/before.png) | ![Hello, Android 17!](lite-runtime/after.png) |
+
+4. **Memory PARTIAL** — one Activity in one release process. `bash test.sh`, `export FRAMEWORK=/path/to/framework.jar`, `cargo test --locked -- --include-ignored`, `cargo build --release --locked`, `python3 measure_linux.py > real.jsonl` in runtime/. Three separate launches, 1 s settle, 10 samples 200 ms apart per phase per PID via `/proc/PID/smaps_rollup`, KiB / 1024. After = immediately after verified redraw; not a click peak. Median of run medians (range), MiB. No sampler or PNG encoding in measured process.
+
+| Final | RSS | PSS |
+|---|---|---|
+| idle | 28.988 (28.906–29.020) | 27.714 (27.709–27.735) |
+| after | 28.988 (28.906–29.020) | 27.714 (27.709–27.735) |
+
+| Earlier staged tree `158b7da` | RSS | PSS |
+|---|---|---|
+| idle | 101.918 (101.902–102.000) | 100.747 (100.724–100.748) |
+| after | 101.918 (101.902–102.000) | 100.747 (100.724–100.748) |
+
+Optimizations combined: exact-size DEX reads, release all except the TextView DEX after creation, smaller font rasterization settings. Same strings and interaction, not pixel-identical. No single-change attribution. Final binary `3edfa3b82af2c941ec6d5cd954864a09b6d193a9aa20ddef488c0d0e2e429477`; final JSONL `d784582da3b7f1017fb3611988ef077725e24a637d372f907d07df4386ea2c40`; initial JSONL `7eaacec5ade353f1fee51fd895980c585fa883807331035799ba7566c76e4785` (SHA-256). Same-machine VM control blocked: no KVM or QEMU on Instabox; Mac locked. No VM boot. No product-level RAM claim or cross-host speedup.
