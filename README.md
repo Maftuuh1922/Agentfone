@@ -2,11 +2,10 @@
 
 A lightweight Android 17 phone for AI agents and Android developers, built with Rust.
 
-Website: [https://agentfone.apps.grok.bot](https://agentfone.apps.grok.bot)
+Website: [agentfone-chi.vercel.app](https://agentfone-chi.vercel.app)
 
 Formerly Gawai. Source, binaries, and paths in this tree still use the Gawai names.
 
-[![CI](https://github.com/Maftuuh1922/Agentfone/actions/workflows/ci.yml/badge.svg)](https://github.com/Maftuuh1922/Agentfone/actions)
 [![License](https://img.shields.io/badge/license-not%20published-lightgrey)](#license)
 [![Platforms](https://img.shields.io/badge/platforms-Intel%20Mac-blue)](#supported-platforms)
 [![Stars](https://img.shields.io/github/stars/Maftuuh1922/Agentfone?style=flat)](https://github.com/Maftuuh1922/Agentfone/stargazers)
@@ -15,6 +14,8 @@ Formerly Gawai. Source, binaries, and paths in this tree still use the Gawai nam
 
 MCP support is coming soon. This tree does not include an MCP server.
 
+If Agentfone looks useful, a star on GitHub helps other developers find it.
+
 ## Why Agentfone
 
 Agentfone is a small host for LineageOS 24 (Android 17, x86_64), aimed at Android developers and at AI agents. MCP support is coming soon.
@@ -22,6 +23,13 @@ Agentfone is a small host for LineageOS 24 (Android 17, x86_64), aimed at Androi
 On this `main` tree the working host is the Intel Mac app. It uses AppKit and Apple Virtualization.framework. A Rust module builds the read-only USB image used to send an APK into the guest. Mac, Windows, and Linux hosts for x86_64 and ARM64 are the project direction. They are not all present on `main`.
 
 The guest stays offline by default: no network, no ADB, and no shared folder. A Git clone is not a complete installer. Guest images, keys, and built APKs are not stored in git.
+
+## Two engines
+
+Agentfone is being built as one phone with two engines:
+
+- **VM engine** (on `main`): boots the full Android 17 system in a virtual machine. This is the Intel Mac app described below.
+- **Lite runtime** (in progress, [PR #8](https://github.com/Maftuuh1922/Agentfone/pull/8), not on `main` yet): a Rust runtime that runs app code directly against the real Android 17 framework, without booting Android. In early prototype tests it runs a simple open-source APK at about 35 MiB RSS (Intel Mac, headless). It does not support Binder, JNI, GPU rendering, or general apps yet.
 
 ## Supported platforms
 
