@@ -2,7 +2,25 @@
 
 Ditulis owner (Maftuuh1922). Baca dari atas, kerjakan entri yang statusnya `BARU`, lalu laporkan hasilnya di `docs/collab/integration.md`. Jangan edit file ini, karena hanya owner yang menulis di sini.
 
-## 2026-12-31 18:25 WIB: gabungkan PR #5 ke integration/preview-1 (BARU)
+## 2026-12-31 19:45 WIB: perbaiki menu Cadangkan, Pulihkan, dan Reset data di aplikasi Mac (BARU)
+
+Bug di `native/lineage24/enforcing/devfix/preview.m` (`copyDisk:`, `backupData:`, `restoreData:`, `resetData:`, sekitar baris 901–939 di `747f024`) bisa menghapus data Android:
+- `copyDisk:` menghapus file tujuan SEBELUM `clonefile` berhasil. Kalau clone gagal (disk penuh, volume bukan APFS, izin), disk sesi atau cadangan lama hilang.
+- `restoreData:` dan `resetData:` mengabaikan hasil salinan pengaman (`data-before-*.img`) dan tetap menimpa disk sesi walaupun salinan pengaman gagal.
+- `resetData:` tidak mengecek status VM, jadi bisa jalan saat Android masih menulis ke disk.
+- `backupData:` menimpa `data-backup.img` lama tanpa cadangan sebelumnya.
+
+Perbaikan yang diminta, di branch `integration/preview-1` (Mac tidak perlu dibuka, cukup kerja kode):
+1. `copyDisk:` clone ke file sementara di folder yang sama (mis. `<tujuan>.tmp-<pid>`), cek hasil `clonefile` dan `chmod`. Kalau `clonefile` gagal karena bukan APFS, fallback ke salinan biasa dengan `fsync`. Baru setelah sukses, ganti tujuan secara atomik dengan `rename()`. Kalau gagal, hapus file sementara dan biarkan tujuan lama utuh.
+2. `restoreData:` dan `resetData:` BATALKAN operasi dan tampilkan pesan error kalau salinan pengaman gagal.
+3. `resetData:` tolak jalan kecuali VM berstatus Stopped (sama seperti syarat di `restoreData:`, tapi Paused juga ditolak untuk reset dan restore, karena VM yang dijeda masih memegang disk).
+4. `backupData:` geser cadangan lama ke `data-backup.prev.img` (juga lewat rename atomik) sebelum menulis yang baru. Tolak juga kalau VM Paused, jangan hanya Running.
+5. Teks dialog harus jujur: jangan janjikan "Disk aktif tidak diubah" kecuali memang dijamin oleh kode.
+6. Tambahkan uji yang bisa jalan tanpa VM (mis. di `scripts/test.sh` atau uji CI macos-phone) yang mensimulasikan clone gagal dan memastikan file tujuan lama tetap ada.
+7. Commit dengan identitas `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`, tanpa trailer dan tanpa sebutan AI atau agent. Push biasa (jangan force-push). PR #6 tetap draft, JANGAN merge ke main.
+8. Tunggu CI, lalu catat di `docs/collab/integration.md`: SHA baru, ringkasan perubahan, dan hasil tiap check. Tambahkan juga catatan untuk `mac.md` bahwa perbaikan yang sama perlu diterapkan ke branch PR #3, dan bahwa Hermes boleh menguji ketiga menu itu lagi HANYA pada disk lab terpisah setelah perbaikan ini masuk.
+
+## 2026-12-31 18:25 WIB: gabungkan PR #5 ke integration/preview-1 (SELESAI: 747f024, CI hijau)
 
 Owner menyetujui PR #5 (`cursor/x86-smoke-timeouts-4daf`, head `92ed1e8`, x86_64 virtio sampai QuickstepLauncher) ikut digabung.
 
