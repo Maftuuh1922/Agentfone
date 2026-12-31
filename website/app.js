@@ -1,4 +1,5 @@
-const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
+const reduceMotion = motionPreference.matches;
 
 const toggle = document.querySelector(".nav-toggle");
 const nav = document.querySelector("#site-nav");
@@ -94,7 +95,7 @@ if (backWords.length && frontWords.length && haloScene) {
     };
 
     const startHalo = () => {
-      if (running) return;
+      if (running || motionPreference.matches) return;
       running = true;
       measureHalo();
       last = performance.now();
@@ -121,12 +122,16 @@ if (backWords.length && frontWords.length && haloScene) {
       startHalo();
     }
 
+    motionPreference.addEventListener("change", () => {
+      if (motionPreference.matches) stopHalo();
+      else if (heroArt.getBoundingClientRect().bottom > 0) startHalo();
+    });
     window.addEventListener("resize", () => syncHalo(angle));
   }
 }
 
 function triggerGlitch(withHero) {
-  if (reduceMotion) return;
+  if (motionPreference.matches) return;
   const headings = [...document.querySelectorAll(".glitch")];
   const heading = headings[Math.floor(Math.random() * headings.length)];
   if (heading) {

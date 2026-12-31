@@ -1458,3 +1458,61 @@ pre {
     opacity: 0.05;
   }
 }
+/* The portrait breaks through the viewfinder, above the front halo. */
+.hero-art { isolation: isolate; }
+.relief, .approach { display: none; }
+.depth-on .relief {
+  display: block;
+  position: absolute;
+  pointer-events: none;
+  z-index: 5;
+  width: 57.291667%;
+  left: 19.965278%;
+  top: 0;
+  height: 50.925926%;
+}
+.depth-on .approach {
+  display: flex;
+  align-items: center;
+  gap: .7em;
+  position: absolute;
+  z-index: 6;
+  top: 4%;
+  right: 4%;
+  min-height: 44px;
+  padding: .6em 1em;
+  font: 500 .7rem 'JetBrains Mono', monospace;
+  text-transform: uppercase;
+  letter-spacing: .12em;
+  border: 1px solid #777;
+  background: #050505e0;
+  color: #eee;
+  cursor: pointer;
+}
+.approach:hover, .approach:focus-visible { background: #eee; color: #080808; }
+.depth-on::before {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  z-index: 4;
+  left: 35%; top: 6%; width: 26%; height: 21%;
+  --bar: linear-gradient(#ddd 0 0);
+  background: var(--bar) 0 0, var(--bar) 100% 0, var(--bar) 0 100%, var(--bar) 100% 100%,
+              var(--bar) 0 0, var(--bar) 100% 0, var(--bar) 0 100%, var(--bar) 100% 100%;
+  background-size: 9% 1px,9% 1px,9% 1px,9% 1px,1px 12%,1px 12%,1px 12%,1px 12%;
+  background-repeat: no-repeat;
+  opacity: .65;
+}
+@media (max-width: 820px) {
+  .depth-on .approach { top: auto; bottom: 3%; right: 3%; font-size: .62rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .depth-on .approach, .depth-on .relief, .depth-on::before { display: none; }
+}
+
+.hero-copy { width: min(33%, 26rem); }
+.hero-copy .lede { max-width: 21ch; }
+@media (max-width: 820px) {
+  .hero-copy { width: auto; }
+  .hero-copy .cta-row { margin-top: 1.25rem; }
+}
