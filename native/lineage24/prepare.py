@@ -32,6 +32,12 @@ PARTS = {
 ISO = CACHE / 'live.iso'
 
 
+def cache_mode_ok(cache):
+    if sys.platform == 'win32':
+        return cache.is_dir()
+    return cache.stat().st_mode & 0o777 == 0o700
+
+
 def tool(name, fallbacks):
     found = shutil.which(name)
     if found:
@@ -59,7 +65,7 @@ def fetch(name):
     path = CACHE / name
     size, digest = PARTS[name]
     if not path.exists() and sys.argv[1:] == ['--download']:
-        curl = tool('curl', ['/usr/bin/curl'])
+        curl = tool('curl', ['/usr/bin/curl', r'C:\Windows\System32\curl.exe'])
         with path.open('xb') as dst:
             subprocess.run([curl, '-q', '-fL', '--proto', '=https',
                             '--max-time', '7200', '--max-filesize', str(size),
@@ -69,7 +75,11 @@ def fetch(name):
 
 
 def extract_member(iso, member, dest):
-    bsdtar = shutil.which('bsdtar') or ('/usr/bin/bsdtar' if Path('/usr/bin/bsdtar').is_file() else None)
+    bsdtar = (
+        shutil.which('bsdtar')
+        or shutil.which('tar')
+        or ('/usr/bin/bsdtar' if Path('/usr/bin/bsdtar').is_file() else None)
+    )
     if bsdtar:
         with dest.open('wb') as out:
             subprocess.run([bsdtar, '-xOf', str(iso), member], stdout=out, check=True)
@@ -94,7 +104,7 @@ def main():
         sys.exit('use --download or --verify')
     os.umask(0o077)
     CACHE.mkdir(parents=True, exist_ok=True)
-    if CACHE.is_symlink() or CACHE.stat().st_mode & 0o777 != 0o700:
+    if CACHE.is_symlink() or not cache_mode_ok(CACHE):
         sys.exit('unsafe cache')
     with ThreadPoolExecutor(2) as workers:
         list(workers.map(fetch, PARTS))
@@ -119,7 +129,10 @@ def main():
         if dest.stat().st_size != expected:
             raise ValueError(name)
         dest.chmod(0o400)
-        dest.replace(CACHE / name)
+        target = CACHE / name
+        if target.exists() and sys.platform == 'win32':
+            target.chmod(0o600)
+        dest.replace(target)
 
 
 if __name__ == '__main__':

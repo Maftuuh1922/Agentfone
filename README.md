@@ -10,8 +10,9 @@ git.
 
 **Ringkasan (Indonesia).** Gawai bisa dibangun di Mac, Linux, dan Windows.
 Linux memakai QEMU. Jika KVM tidak ada, host memberi peringatan dan memakai TCG.
+Windows memakai QEMU WHPX, atau TCG jika Hypervisor Platform tidak aktif.
 Image Android tidak disertakan. SELinux tetap enforcing. Uji asap headless:
-`./scripts/smoke.sh`.
+`./scripts/smoke.sh` di Linux, `.\scripts\smoke.ps1` di Windows.
 
 ## What works where
 
@@ -21,7 +22,7 @@ Image Android tidak disertakan. SELinux tetap enforcing. Uji asap headless:
 | Apple Silicon Mac | Shared QEMU helper | Host builds; x86_64 VZ boot is rejected |
 | Linux x86_64 | QEMU KVM or TCG | Host builds and runs; TCG fallback is automatic |
 | Linux aarch64 | QEMU | Host can build; no pinned ARM64 live image yet |
-| Windows | QEMU WHPX or TCG | Host is written to build; not run on this Linux agent |
+| Windows x86_64 | QEMU WHPX or TCG | Host builds; WHPX if Hypervisor Platform works, otherwise TCG |
 
 Details: [docs/SUPPORT.md](docs/SUPPORT.md).
 
@@ -32,7 +33,9 @@ Common: Python 3, Rust, Git.
 - **Linux smoke / QEMU:** `qemu-system-x86_64`, `adb`, `bsdtar`, `liblz4`,
   `aapt`, `apksigner`, `zipalign`, JDK `keytool`. See [docs/SMOKE.md](docs/SMOKE.md).
 - **Intel Mac app:** Xcode clang, Virtualization.framework, macOS 15+ for USB.
-- **Windows:** Rust and QEMU on `PATH`.
+- **Windows:** Windows 10 2004+ or Windows 11, Rust (MSVC recommended),
+  Python 3, and QEMU. WHPX needs the Windows Hypervisor Platform feature.
+  Details: [docs/WINDOWS.md](docs/WINDOWS.md).
 
 Guest media: [docs/MEDIA.md](docs/MEDIA.md). Default interactive launch stays
 offline. The smoke test opens ADB on `127.0.0.1` only.
@@ -53,10 +56,30 @@ Linux install:
 ./scripts/install-linux.sh
 ```
 
+Windows install:
+
+```powershell
+.\scripts\install-windows.ps1 -InstallQemu
+.\scripts\test.ps1
+.\target\release\gawai.exe detect --guest x86_64
+```
+
+Windows portable zip, without QEMU or guest images:
+
+```powershell
+.\scripts\package-windows.ps1
+```
+
 Headless smoke (build, fetch image, boot, ADB, install APK, shutdown):
 
 ```sh
 ./scripts/smoke.sh
+```
+
+Windows:
+
+```powershell
+.\scripts\smoke.ps1
 ```
 
 Intel Mac app:

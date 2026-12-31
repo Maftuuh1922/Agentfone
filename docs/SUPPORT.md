@@ -6,7 +6,7 @@
 | Apple Silicon Mac | QEMU TCG or a future ARM64 guest | Virtualization.framework cannot boot the current x86_64 image. |
 | Linux x86_64 | QEMU KVM if `/dev/kvm` works, otherwise TCG | Headless smoke: `./scripts/smoke.sh`. TCG is slow. |
 | Linux aarch64 | QEMU for an aarch64 guest | No pinned ARM64 Android 17 live image is published with this tree yet. |
-| Windows x86_64 | QEMU WHPX if available, otherwise TCG | Host binary builds; guest boot still needs the same media and QEMU. |
+| Windows x86_64 | QEMU WHPX if Hypervisor Platform works, otherwise TCG | Install: `.\scripts\install-windows.ps1`. Smoke: `.\scripts\smoke.ps1`. QEMU is not bundled. |
 | Guest | LineageOS 24 / Android 17, x86_64 | Software graphics. ISO default is permissive; Gawai boots enforcing. |
 | APK ABI | x86_64, and APKs with no native libraries | ARM-only APKs are unsupported until a translator is proven. |
 | Network | Off by default | Optional NAT is not enabled in this revision. |

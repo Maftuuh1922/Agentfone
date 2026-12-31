@@ -22,33 +22,53 @@ DST = "/system/xbin/overlay_remounter"
 NAME = b"system/etc/fstab.generic_init.addon.basic\0"
 
 
+class NativeLz4:
+    def __init__(self, lib):
+        self.lib = lib
+        lib.LZ4_decompress_safe.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+        lib.LZ4_decompress_safe.restype = ctypes.c_int
+        lib.LZ4_compress_default.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
+        lib.LZ4_compress_default.restype = ctypes.c_int
+
+    def decompress_safe(self, blob):
+        out = ctypes.create_string_buffer(8 * 1024 * 1024)
+        n = self.lib.LZ4_decompress_safe(blob, out, len(blob), len(out))
+        if n <= 0:
+            raise ValueError("LZ4 decode failed")
+        return out.raw[:n]
+
+    def compress_default(self, blob):
+        cap = len(blob) + 65536
+        out = ctypes.create_string_buffer(cap)
+        n = self.lib.LZ4_compress_default(blob, out, len(blob), cap)
+        if n <= 0:
+            raise ValueError("LZ4 encode failed")
+        return out.raw[:n]
+
+
 def lz4():
-    path = ctypes.util.find_library("lz4") or "liblz4.so.1"
-    lib = ctypes.CDLL(path)
-    lib.LZ4_decompress_safe.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
-    lib.LZ4_decompress_safe.restype = ctypes.c_int
-    lib.LZ4_compress_default.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int]
-    lib.LZ4_compress_default.restype = ctypes.c_int
-    return lib
+    names = []
+    found = ctypes.util.find_library("lz4")
+    if found:
+        names.append(found)
+    names.extend(["liblz4.so.1", "lz4.dll", "liblz4.dll", "liblz4.dylib"])
+    for name in names:
+        try:
+            return NativeLz4(ctypes.CDLL(name))
+        except OSError:
+            continue
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from lz4_block import codec
+    return codec()
 
 
 def decode(blob):
-    lib = lz4()
-    out = ctypes.create_string_buffer(8 * 1024 * 1024)
-    n = lib.LZ4_decompress_safe(blob, out, len(blob), len(out))
-    if n <= 0:
-        raise ValueError("LZ4 decode failed")
-    return out.raw[:n]
+    return lz4().decompress_safe(blob)
 
 
 def encode(blob):
-    lib = lz4()
-    cap = len(blob) + 65536
-    out = ctypes.create_string_buffer(cap)
-    n = lib.LZ4_compress_default(blob, out, len(blob), cap)
-    if n <= 0:
-        raise ValueError("LZ4 encode failed")
-    return out.raw[:n]
+    return lz4().compress_default(blob)
 
 
 def split(image):
@@ -94,8 +114,17 @@ def media_root():
     override = os.environ.get("GW_MEDIA_ROOT")
     if override:
         return Path(override)
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home()))
+        return base / "Gawai/native/lineage24"
+    if sys_platform_darwin():
+        return Path.home() / "Library/Application Support/Gawai/native/lineage24"
     xdg = os.environ.get("XDG_DATA_HOME")
     return (Path(xdg) if xdg else Path.home() / ".local/share") / "gawai/native/lineage24"
+
+
+def sys_platform_darwin():
+    return os.uname().sysname == "Darwin" if hasattr(os, "uname") else False
 
 
 def main():
