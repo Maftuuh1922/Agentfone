@@ -49,24 +49,26 @@ No integration-only feature change was added. Review findings below remain open;
 - All 29 commits in `origin/main..HEAD` have author and committer `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`.
 - No attribution trailers or automated-assistant text was found in those commit messages.
 
-## Publication blocker
+## Publication and integration CI
 
-The first no-force push was rejected by GitHub:
+The earlier push was blocked because the GitHub token lacked `workflow` scope. After the owner refreshed authorization, `gh auth status` showed `gist`, `read:org`, `repo`, and `workflow`.
 
-```text
-! [remote rejected] integration/preview-1 -> integration/preview-1 (refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope)
-```
+- Identity/message audit: all 29 commits passed; author/committer are exactly `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`, with no forbidden trailers or automated-assistant references.
+- Push: `git push -u origin integration/preview-1` succeeded without force.
+- Draft PR: [#6](https://github.com/Maftuuh1922/Gawai/pull/6), base `main`, head `dbce2411c7acb54348e603e43de0398cd3cd4a4c`.
+- PR #5 remains excluded pending owner approval.
+- Integration CI completed at 2026-12-31 11:14 UTC. `gh pr checks 6` exited 0: all eight unique checks passed in both the push run and the pull_request run; no failed, cancelled, or pending checks remained.
 
-After the owner reported completing `gh auth refresh -s workflow -h github.com`, a second no-force push using the current `gh` credential was rejected with the same error. `gh auth status` still displayed only `gist`, `read:org`, and `repo` scopes. No bypass was attempted.
-
-At this snapshot:
-
-- Remote branch `integration/preview-1`: absent.
-- Draft integration PR: not created; no URL exists.
-- Integration CI: not started; no run URL exists.
-- Separate PR heads #1–#4: all current checks green, as detailed in the CI section below.
-
-Required next action: complete GitHub authorization until `gh auth status` shows `workflow`, then push without force, open the draft PR to `main`, and monitor its checks.
+| Check | Push run [52953572530](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530) | PR run [52953626815](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815) |
+| --- | --- | --- |
+| `portable` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873253) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051303) |
+| `linux-qemu` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873206) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051430) |
+| `linux-arm64` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873350) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051241) |
+| `linux-arm64-tcg` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873194) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051404) |
+| `windows-build` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873209) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051393) |
+| `windows-tcg-boot` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948872785) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051413) |
+| `macos-compile` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873093) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949051395) |
+| `macos-phone` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953572530/job/163948873046) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52953626815/job/163949050993) |
 
 ## Device evidence update after delegation
 
@@ -696,11 +698,13 @@ A GO requires all of the following on one integrated candidate:
 | 2026-12-31 10:38 | `374f9a506ba90739de5053229f16d3430bfe8c28` | unchanged | Re-read new `mac-device.md`; added the `fe7d8a9` Intel device evidence and its failures to the coordinator snapshot. |
 | 2026-12-31 10:47 | `374f9a506ba90739de5053229f16d3430bfe8c28` | unchanged | No PR update required; integration head remains `7de0432`. Publication still blocked by missing `workflow` scope. |
 | 2026-12-31 10:56 | `5ee8e3b68fbace22fbbe338b8a270bdf000252a3` | #1 `0e35c9e` / #2 `8b1eeb8` / #3 `02ed117` / #4 `b2f5aa8`; new #5 `92ed1e8` | Merged PR #3 update into local integration head `dbce241`; recorded PR #5 x86_64 smoke evidence without merging it outside the approved #1–#4 scope. |
+| 2026-12-31 11:01 | `6eb65fd1019e096b9494c368f80287f6ef8b6e2a` | unchanged | Confirmed `workflow` scope, audited 29 commits, pushed `integration/preview-1`, and opened draft PR #6. CI running. |
+| 2026-12-31 11:14 | `6eb65fd1019e096b9494c368f80287f6ef8b6e2a` | unchanged | PR #6 CI completed: all eight checks passed in push run `52953572530` and PR run `52953626815`. |
 
 Next actions, in order:
 
-1. Owner completes GitHub authorization until `gh auth status` shows `workflow`; then push `integration/preview-1` without force and open the draft PR to `main`.
-2. Run and monitor CI on the integrated head. Do not treat separate green PR heads as integrated CI.
+1. Keep PR #6 in draft until the owner reviews the open findings and decides whether to include PR #5.
+2. Do not treat green integrated CI as device/Home verification; the platform evidence limits below still apply.
 3. Address review findings H1–H5 before any merge/release decision; keep the integration PR draft until the owner decides.
 4. Owner decides whether PR #5 should be added to the preview integration; Hermes retests the current Mac head `02ed117`.
 5. Release/qa-docs owners complete the handoffs listed above; re-check `collab/notes` every 20–30 minutes while this session is active.
