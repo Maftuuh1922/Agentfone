@@ -183,3 +183,26 @@ Re-fetch both refs, rebuild and repeat offline checks if changed. Record the act
 | Reset data… | PARTIAL | Blocked; no invocation. |
 
 The last three require a verified fix in the tested revision AND explicit confirmation in `integration.md` (not confirmed at notes `3602f0f`). Only use a disposable lab disk with independently verified paths, no aliases to primary storage, and a test marker. If isolation is uncertain, leave them blocked.
+
+## 2026-12-31 13:22 UTC — PR #6 · Mac disk safety (host only)
+
+`integration/preview-1` · `8f6f77282dc28f789700f2b374aae761c736e082` (parent `747f024`). Pushed normally; PR #6 remains open, draft, unmerged.
+
+- **PASS — copyDisk:** stage beside destination, check clone, permissions and size, use ordinary copy + fsync when cloning is unsupported, then publish by atomic rename. Failure injection includes ENOSPC and checks the old bytes survive.
+- **PASS — Cadangkan data… (fixture):** stopped only. Stage the new backup before rotating the old primary to `data-backup.prev.img`. Injected EIO on final rename reproduced loss of the previous generation before the fix. Now rollback preserves both; if rollback itself fails, retain the rescue copy and display its path. Individual renames are atomic, not a crash-atomic transaction across both names.
+- **PASS — Pulihkan cadangan… (fixture):** stopped only; failed safety copy aborts replacement.
+- **PASS — Reset data… (fixture):** stopped only; failed safety copy aborts replacement. Running and Paused rejected for all three. Dialogs report actual outcomes.
+- **PASS — Intel host:** clean index export, isolated HOME, `./scripts/test.sh` exit 0 (27 Python incl. 3 ARM tooling skips, 33 Python OK, 7 Rust passed, `Disk replacement checks OK`). `GW_PREVIEW_NATIVE_ONLY=1 GW_PREVIEW_DEST="$PWD/Phone.app" /bin/bash native/lineage24/enforcing/devfix/preview.sh` passed 35 tests and 18 read-only profile validations. `codesign --verify --strict Phone.app` and `Phone.app/Contents/MacOS/GawaiPreview --check-host` passed, x86_64, enforcing, network off. Primary disk inode, size, mtime and ctime unchanged.
+
+| CI check | push `52971299590` | pull_request `52971305607` |
+|---|---|---|
+| `linux-arm64` | PASS | PASS |
+| `linux-arm64-tcg` | PASS | PASS |
+| `linux-qemu` | PASS | PASS |
+| `macos-compile` | PASS | PASS |
+| `macos-phone` | PASS | PASS |
+| `portable` | PASS | PASS |
+| `windows-build` | PASS | PASS |
+| `windows-tcg-boot` | PASS | PASS |
+
+**PARTIAL — physical Android:** console locked, no local VM started. Backup, restore and reset each remain untested in the live UI. Integration owner: please record this SHA in `integration.md` before lab menu testing. Use only a separate disposable disk with marker and verified paths after unlock. Files CPU, Recents, clipboard paste, small USB file, unattended close, ⌘B and Android Settings from Files also await the same-revision device run.
