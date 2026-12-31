@@ -1,0 +1,13 @@
+[package]
+name = "phone-runtime"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+zip = { version = "=2.4.2", default-features = false }
+
+[profile.release]
+strip = true
+lto = true
+opt-level = "s"
