@@ -94,6 +94,31 @@ class PrepareArm64Pins(unittest.TestCase):
         finally:
             shutil.rmtree(path.parent, ignore_errors=True)
 
+    def test_vendor_timeout_prop_append(self):
+        if shutil.which("mkfs.ext4") is None or shutil.which("debugfs") is None:
+            raise unittest.SkipTest("mkfs.ext4 and debugfs are required")
+        tmp = Path(tempfile.mkdtemp(prefix="gawai-arm64-vendor-"))
+        image = tmp / "vendor.img"
+        prop = tmp / "build.prop"
+        try:
+            prop.write_text("ro.product.vendor.device=virtio_arm64only\n", encoding="ascii")
+            subprocess.check_call(
+                ["mkfs.ext4", "-F", "-q", str(image), "2048"],
+            )
+            subprocess.check_call(
+                ["debugfs", "-w", "-R", f"write {prop} build.prop", str(image)],
+                stdout=subprocess.DEVNULL,
+            )
+            prepare.append_ext4_build_prop(image, "ro.hw_timeout_multiplier", "10")
+            text = subprocess.check_output(
+                ["debugfs", "-R", "cat /build.prop", str(image)],
+                stderr=subprocess.DEVNULL,
+            )
+            self.assertIn(b"ro.hw_timeout_multiplier=10", text.splitlines())
+            self.assertIn(b"ro.product.vendor.device=virtio_arm64only", text.splitlines())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

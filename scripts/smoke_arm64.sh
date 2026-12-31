@@ -7,7 +7,7 @@ root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
 
 timeout_s=${GW_SMOKE_TIMEOUT:-1800}
-memory_mib=${GW_MEMORY_MIB:-2048}
+memory_mib=${GW_MEMORY_MIB:-3072}
 cpus=${GW_CPUS:-4}
 adb_port=${GW_ADB_PORT:-5555}
 media=${GW_MEDIA_ROOT:-}
@@ -50,6 +50,7 @@ need qemu-system-aarch64
 need qemu-img
 need adb
 need curl
+need debugfs
 
 if [ "$(uname -m)" != aarch64 ] && [ "$(uname -m)" != arm64 ]; then
   echo "warning: host is $(uname -m). ARM64 guest will use QEMU TCG and be slow."
@@ -93,7 +94,7 @@ spec = importlib.util.spec_from_file_location(
 )
 prep = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(prep)
-prep.enable_smoke_adb(Path("$session/arm64/vda.img"))
+prep.enable_smoke_profile(Path("$session/arm64/vda.img"))
 PY
 export GW_MEDIA_ROOT="$session"
 
@@ -157,13 +158,32 @@ done
 adb -s "127.0.0.1:$adb_port" shell settings put global device_provisioned 1 >/dev/null
 adb -s "127.0.0.1:$adb_port" shell settings put secure user_setup_complete 1 >/dev/null
 adb -s "127.0.0.1:$adb_port" shell pm disable-user --user 0 org.lineageos.setupwizard >/dev/null 2>&1 || true
-adb -s "127.0.0.1:$adb_port" shell am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null
 
-launcher=$(adb -s "127.0.0.1:$adb_port" shell cmd package resolve-activity -a android.intent.action.MAIN -c android.intent.category.HOME 2>/dev/null | tr -d '\r' || true)
-echo "home activity: ${launcher:-unknown}"
-focus=$(adb -s "127.0.0.1:$adb_port" shell dumpsys window 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp' | head -5 || true)
-echo "$focus"
-echo "$focus$launcher" | grep -qiE 'launcher|home|FallbackHome|trebuchet' || fail "Home launcher was not reached"
+echo "== home launcher =="
+home_timeout_s=${GW_HOME_TIMEOUT:-300}
+home_deadline=$(( $(date +%s) + home_timeout_s ))
+launcher_ok=0
+while [ "$(date +%s)" -lt "$home_deadline" ] && [ "$(date +%s)" -lt "$deadline" ]; do
+  adb -s "127.0.0.1:$adb_port" shell wm dismiss-keyguard >/dev/null 2>&1 || true
+  adb -s "127.0.0.1:$adb_port" shell input keyevent KEYCODE_HOME >/dev/null 2>&1 || true
+  adb -s "127.0.0.1:$adb_port" shell am start -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1 || true
+  resumed=$(adb -s "127.0.0.1:$adb_port" shell dumpsys activity activities 2>/dev/null | tr -d '\r' | grep -E 'topResumedActivity|ResumedActivity:' | head -5 || true)
+  focus=$(adb -s "127.0.0.1:$adb_port" shell dumpsys window 2>/dev/null | tr -d '\r' | grep -E 'mCurrentFocus|mFocusedApp|mDreamingLockscreen' | head -8 || true)
+  echo "$resumed"
+  echo "$focus"
+  if echo "$resumed$focus" | grep -q 'FallbackHome'; then
+    sleep 3
+    continue
+  fi
+  if echo "$resumed" | grep -Eq 'com\.android\.launcher3/[^[:space:]]*QuickstepLauncher|com\.android\.launcher3/\.Launcher' \
+    && echo "$focus" | grep -Eq 'mFocusedApp=.*com\.android\.launcher3/[^[:space:]]*QuickstepLauncher|mFocusedApp=.*com\.android\.launcher3/\.Launcher|mCurrentFocus=.*com\.android\.launcher3/[^[:space:]]*QuickstepLauncher' \
+    && echo "$focus" | grep -q 'mDreamingLockscreen=false'; then
+    launcher_ok=1
+    break
+  fi
+  sleep 3
+done
+[ "$launcher_ok" = 1 ] || fail "real Home launcher was not resumed"
 
 echo "== install sample apk =="
 adb -s "127.0.0.1:$adb_port" install -r "$apk"

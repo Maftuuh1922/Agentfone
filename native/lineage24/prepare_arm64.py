@@ -12,6 +12,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -301,6 +302,121 @@ def set_grubenv_value(payload: bytes, key: bytes, value: bytes) -> bytes:
     return payload[:value_at] + value + b" " * (len(old) - len(value)) + payload[end:]
 
 
+def gpt_partition(vda: Path, name: str) -> tuple[int, int]:
+    with vda.open("rb") as disk:
+        disk.seek(512)
+        header = disk.read(512)
+        table_lba = int.from_bytes(header[72:80], "little")
+        count = int.from_bytes(header[80:84], "little")
+        entry_size = int.from_bytes(header[84:88], "little")
+        disk.seek(table_lba * 512)
+        table = disk.read(count * entry_size)
+    for index in range(count):
+        entry = table[index * entry_size : (index + 1) * entry_size]
+        part_name = entry[56:128].decode("utf-16le").rstrip("\x00")
+        if part_name != name:
+            continue
+        first = int.from_bytes(entry[32:40], "little")
+        last = int.from_bytes(entry[40:48], "little")
+        return first, last
+    raise ValueError(f"GPT is missing partition {name}")
+
+
+def lp_partition_extent(super_image: Path, name: str) -> tuple[int, int]:
+    with super_image.open("rb") as disk:
+        disk.seek(12288)
+        header = disk.read(128)
+        if header[:4] != b"0PLA":
+            raise ValueError("super metadata header is missing")
+        header_size = _u32(header, 8)
+        tables_size = _u32(header, 44)
+        part_offset, part_count, part_size = struct_table(header, 80)
+        ext_offset, ext_count, ext_size = struct_table(header, 92)
+        disk.seek(12288 + header_size)
+        tables = disk.read(tables_size)
+    for index in range(part_count):
+        entry = tables[part_offset + index * part_size : part_offset + (index + 1) * part_size]
+        part_name = entry[:36].split(b"\x00", 1)[0].decode()
+        if part_name != name:
+            continue
+        first_ext = _u32(entry, 40)
+        num_ext = _u32(entry, 44)
+        if num_ext != 1:
+            raise ValueError(f"{name} is not a single-extent partition")
+        extent = tables[ext_offset + first_ext * ext_size : ext_offset + (first_ext + 1) * ext_size]
+        sectors = int.from_bytes(extent[0:8], "little")
+        start = int.from_bytes(extent[12:20], "little")
+        if first_ext >= ext_count:
+            raise ValueError(f"{name} extent is out of range")
+        return start * 512, sectors * 512
+    raise ValueError(f"super is missing partition {name}")
+
+
+def struct_table(header: bytes, offset: int) -> tuple[int, int, int]:
+    return _u32(header, offset), _u32(header, offset + 4), _u32(header, offset + 8)
+
+
+def append_ext4_build_prop(image: Path, key: str, value: str) -> None:
+    if shutil.which("debugfs") is None:
+        raise ValueError("debugfs is required to set the smoke timeout multiplier")
+    current = subprocess.check_output(["debugfs", "-R", "cat /build.prop", str(image)], stderr=subprocess.DEVNULL)
+    line = f"{key}={value}".encode()
+    if line in current.splitlines():
+        return
+    if any(row.startswith(key.encode() + b"=") for row in current.splitlines()):
+        raise ValueError(f"{key} is already set to a different value")
+    updated = current
+    if updated and not updated.endswith(b"\n"):
+        updated += b"\n"
+    updated += line + b"\n"
+    handle = tempfile.NamedTemporaryFile(delete=False)
+    try:
+        handle.write(updated)
+        handle.close()
+        subprocess.check_call(["debugfs", "-w", "-R", "rm /build.prop", str(image)], stdout=subprocess.DEVNULL)
+        subprocess.check_call(
+            ["debugfs", "-w", "-R", f"write {handle.name} build.prop", str(image)],
+            stdout=subprocess.DEVNULL,
+        )
+        subprocess.check_call(
+            ["debugfs", "-w", "-R", "set_inode_field /build.prop mode 0100600", str(image)],
+            stdout=subprocess.DEVNULL,
+        )
+    finally:
+        Path(handle.name).unlink(missing_ok=True)
+    check = subprocess.check_output(["debugfs", "-R", "cat /build.prop", str(image)], stderr=subprocess.DEVNULL)
+    if line not in check.splitlines():
+        raise ValueError(f"failed to write {key} into vendor build.prop")
+
+
+def inject_smoke_timeout_multiplier(vda: Path, multiplier: int = 10) -> None:
+    """Raise framework timeouts on the smoke copy. Does not change SELinux."""
+    super_lba, super_last = gpt_partition(vda, "super")
+    super_off = super_lba * 512
+    super_size = (super_last - super_lba + 1) * 512
+    with vda.open("rb") as disk:
+        disk.seek(super_off)
+        super_blob = disk.read(super_size)
+    super_path = vda.with_suffix(".super.tmp")
+    super_path.write_bytes(super_blob)
+    try:
+        vendor_off, vendor_size = lp_partition_extent(super_path, "vendor")
+        vendor_path = vda.with_suffix(".vendor.tmp")
+        vendor_path.write_bytes(super_blob[vendor_off : vendor_off + vendor_size])
+        try:
+            append_ext4_build_prop(vendor_path, "ro.hw_timeout_multiplier", str(multiplier))
+            patched = vendor_path.read_bytes()
+        finally:
+            vendor_path.unlink(missing_ok=True)
+    finally:
+        super_path.unlink(missing_ok=True)
+    if len(patched) != vendor_size:
+        raise ValueError("patched vendor image changed size")
+    with vda.open("r+b") as disk:
+        disk.seek(super_off + vendor_off)
+        disk.write(patched)
+
+
 def enable_smoke_adb(vda: Path) -> None:
     """Enable guest TCP ADB on a writable smoke copy. Does not change SELinux."""
     payload = read_live_grubenv(vda)
@@ -310,6 +426,17 @@ def enable_smoke_adb(vda: Path) -> None:
     live = read_live_grubenv(vda)
     if b"android_insecure_adb=1" not in live:
         raise ValueError("smoke ADB flag did not land in live grubenv")
+
+
+def enable_smoke_profile(vda: Path) -> None:
+    """Prepare a writable smoke disk: enforcing, localhost ADB, lighter TCG boot."""
+    enable_smoke_adb(vda)
+    payload = read_live_grubenv(vda)
+    if b"android_nobootanim=" in payload:
+        payload = set_grubenv_value(payload, b"android_nobootanim", b"1")
+        write_live_grubenv(vda, payload)
+    inject_smoke_timeout_multiplier(vda, 10)
+    lock_enforcing_grubenv(vda)
 
 
 def lock_enforcing_grubenv(vda: Path) -> None:

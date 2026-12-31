@@ -42,8 +42,13 @@ the host warns and uses TCG.
 
 Headless smoke forwards ADB only on `127.0.0.1:5555`. The default
 interactive launch stays offline. After `sys.boot_completed=1`, smoke
-finishes the first-boot setup wizard on the session copy and requires the
-Home launcher before installing the sample APK.
+finishes the first-boot setup wizard on the session copy, dismisses the
+keyguard, and waits until `com.android.launcher3` QuickstepLauncher is the
+resumed activity. `FallbackHome` is not treated as Home.
+
+On the smoke copy only, GRUB skips boot animation and vendor `build.prop`
+sets `ro.hw_timeout_multiplier=10`. That stretches framework timeouts for
+TCG. It does not change SELinux.
 
 ## Apple Silicon
 
