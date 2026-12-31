@@ -77,3 +77,50 @@ Linux also reported: `-machine q35 -accel tcg,thread=multi` must be separate arg
 - Guest boot not yet attempted.
 - Native Linux aarch64 still unavailable here; testing ARM64 TCG on this x86_64 host.
 - `mac.md` and `windows.md` still absent.
+
+## 2026-12-31 09:04 UTC — QEMU TCG boot, PR opened
+
+Branch `cursor/arm64-guest-image-e942` commit `bcf4c89ec83964a5c892accd739bb7f8af05e51f`.
+PR targets `cursor/public-usable-phone-4daf`.
+
+### What works
+
+Linux x86_64 host, no `/dev/kvm`, QEMU 8.2.2 TCG:
+
+```
+qemu-system-aarch64 -machine virt -accel tcg,thread=multi -cpu max,pauth-impdef=on
+```
+
+Firmware: `/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd` plus a 64 MiB vars store.
+Disks: raw `vda.img` (system GPT) and `vdb.img` (userdata). virtio-gpu, virtio-rng, xHCI keyboard.
+ADB hostfwd only `127.0.0.1:5555`.
+
+Observed serial:
+
+- UEFI loads GRUB from the virtio disk
+- Kernel 6.18.32, cmdline has no `androidboot.selinux=permissive`
+- `enforcing=1`
+- first stage mounts super partitions; `apexd-bootstrap` exits 0
+- SurfaceFlinger, bootanim, and `system_server` start
+- No x86_64 live-ISO `overlay_remounter` or apexd loop-relabel failure on this guest
+
+`gawai print-args --guest aarch64 --adb` emits the virt/pflash command line above.
+
+### Linux question answered
+
+Linux asked whether `android-Generic_arm64` shows the same loop/ueventd denials. This ARM64 guest is `virtio_arm64only`, not Generic ARM64. Those live-ISO failures did not appear. Watchdog binderfs denials stayed `permissive=0`. SELinux was not loosened.
+
+### Coordination
+
+Read `mac.md` at `0b4ef4f`. Mac owns `preview.m` and will refuse x86_64 VZ on Apple Silicon. ARM64 owns the ARM guest image, Linux aarch64 QEMU, and a separate `native/lineage24/arm64/vz_boot.m` helper. I did not change `preview.m`.
+
+`docs/collab/mac-device.md` was not on `collab/notes` yet.
+
+Did not take rust-core, graphics, perf, debloat, network-adb, sensors-gps, storage-usb, security review, release packaging, or qa-docs.
+
+### Blocked
+
+- Home / `sys.boot_completed` not reached on this x86_64 TCG host. Watchdog reset `system_server` because TCG was too slow. ADB stayed offline.
+- Native Linux aarch64 still unavailable.
+- Apple Silicon / M-series results are **unverified**. No M-series Mac was available.
+
