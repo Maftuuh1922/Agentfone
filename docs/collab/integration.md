@@ -4,7 +4,7 @@
 
 - Integration worktree: `~/Gawai-integration-merge`.
 - Branch: `integration/preview-1`.
-- Local head: `747f0245a26ec8bdea4836632cbebff302030c28`.
+- Local head: `8f6f77282dc28f789700f2b374aae761c736e082`.
 - Base: `main` at `d838c94a8da911a2f9c0cfc31c8c105ec3446895`.
 - Reviewed PR heads: #1 `0e35c9eb8b7c3d3207bc36baa4f3a162d323ee97`, #2 `8b1eeb813128c6ed5f1900a93b39c86c5c593fff`, #3 `02ed11776a83122edd62b16c54fa81a6634fbb90`, #4 `b2f5aa8257e5b44749d3e427764322bc9fa872c5`, #5 `92ed1e8630eb0009e1436dc941a59778817d529a`.
 - PR #5 was approved by the owner and merged into `integration/preview-1` at `747f024`.
@@ -13,9 +13,9 @@
 
 ## Owner handoff — Mac disk safety fix
 
-At 2026-12-31 20:00 WIB, the owner reassigned the `copyDisk:` / backup / restore / reset data-loss fix to the Mac device lab and explicitly instructed the integration coordinator not to work on it. The integration coordinator stopped, discarded its uncommitted local edits, and made no code commit or push. PR #6 remains at `747f0245a26ec8bdea4836632cbebff302030c28`.
+At 2026-12-31 20:00 WIB, the owner reassigned the `copyDisk:` / backup / restore / reset data-loss fix to the Mac device lab and explicitly instructed the integration coordinator not to work on it. The integration coordinator stopped and discarded its uncommitted local edits. The device lab later implemented the fix in `8f6f77282dc28f789700f2b374aae761c736e082`; PR #6 remains draft at that head.
 
-The device lab should implement the same atomic-copy, safety-copy, VM-state, and backup-rotation requirements. Hermes may test the three menus again only on an isolated lab disk after the fix is present in the tested revision.
+The device-lab commit adds atomic temporary-file replacement, ordinary-copy fallback with `fsync`, safety-copy aborts, `Stopped`-only guards, backup rotation with rescue/rollback handling, and host-only failure-injection tests. Hermes may test the three menus again only on an isolated lab disk; the live Android UI actions remain unverified.
 
 ## Merge result
 
@@ -29,6 +29,7 @@ Recommended and applied order: **PR #1 → PR #2 → PR #3 → PR #4 → PR #5**
 | PR #4 ARM64 | `b2f5aa8257e5b44749d3e427764322bc9fa872c5` | `7de043218b2039d1044840d7d1ba28087f9870f2` |
 | PR #3 update | `02ed11776a83122edd62b16c54fa81a6634fbb90` | `dbce2411c7acb54348e603e43de0398cd3cd4a4c` |
 | PR #5 x86_64 virtio | `92ed1e8630eb0009e1436dc941a59778817d529a` | `747f0245a26ec8bdea4836632cbebff302030c28` |
+| Mac disk-safety follow-up | `8f6f77282dc28f789700f2b374aae761c736e082` | `8f6f77282dc28f789700f2b374aae761c736e082` |
 
 All merges used `--no-ff`. Nothing was merged into `main`.
 
@@ -48,7 +49,7 @@ All merges used `--no-ff`. Nothing was merged into `main`.
 - PR #5: `scripts/install-linux.sh` — kept architecture-specific QEMU selection, added `qemu-img`, and selected the x86_64 or ARM64 media recipe.
 - PR #5: `scripts/test.sh` — retained macOS/ARM64 tests and added `test_prepare_virtio_x86`.
 
-No integration-only feature change was added. Review findings below remain open; the integration branch is a draft candidate, not release approval.
+No integration-only feature change was added during the PR merges. The later device-lab follow-up `8f6f772` addresses review finding H1 in source and host-only tests, but the live Mac UI remains unverified. Other review findings remain open; the integration branch is a draft candidate, not release approval.
 
 ## Local validation
 
@@ -57,30 +58,40 @@ No integration-only feature change was added. Review findings below remain open;
 - Conflict-marker scan: none.
 - Merged workflow YAML parse and duplicate-key check: passed.
 - Merged workflow retains all eight jobs: `portable`, `linux-qemu`, `linux-arm64`, `linux-arm64-tcg`, `windows-build`, `windows-tcg-boot`, `macos-compile`, `macos-phone`.
-- Changed paths are within the union of PRs #1–#5; `docs/collab` is unchanged on the integration branch.
-- All 31 commits in `origin/main..HEAD` have author and committer `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`.
+- Changed paths are within the union of PRs #1–#5 plus the device-lab follow-up; `docs/collab` is unchanged on the integration branch.
+- All 32 commits in `origin/main..HEAD` have author and committer `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`.
 - No attribution trailers or automated-assistant text was found in those commit messages.
 
 ## Publication and integration CI
 
 The earlier push was blocked because the GitHub token lacked `workflow` scope. After the owner refreshed authorization, `gh auth status` showed `gist`, `read:org`, `repo`, and `workflow`.
 
-- Identity/message audit: all 31 commits passed; author/committer are exactly `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`, with no forbidden trailers or automated-assistant references.
-- Push: `git push origin integration/preview-1` succeeded without force for head `747f024`.
-- Draft PR: [#6](https://github.com/Maftuuh1922/Gawai/pull/6), base `main`, head `747f0245a26ec8bdea4836632cbebff302030c28`.
+- Identity/message audit: all 32 commits passed; author/committer are exactly `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`, with no forbidden trailers or automated-assistant references.
+- Push: the device lab pushed `8f6f772` without force; the integration worktree was fast-forwarded to it.
+- Draft PR: [#6](https://github.com/Maftuuh1922/Gawai/pull/6), base `main`, head `8f6f77282dc28f789700f2b374aae761c736e082`.
 - PR #5 is included; the PR body lists the five resolved conflicts.
-- Integration CI completed at 2026-12-31 11:45 UTC. `gh pr checks 6` exited 0: all eight unique checks passed in both the push run and the pull_request run; no failed, cancelled, or pending checks remained.
+- Integration CI completed for `8f6f772` at 2026-12-31 13:22 UTC. `gh pr checks 6` exited 0: all eight unique checks passed in both the push run and the pull_request run; no failed, cancelled, or pending checks remained.
 
-| Check | Push run [52957327770](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770) | PR run [52957336519](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519) |
+| Check | Push run [52971299590](https://github.com/Maftuuh1922/Gawai/actions/runs/52971299590) | PR run [52971305607](https://github.com/Maftuuh1922/Gawai/actions/runs/52971305607) |
 | --- | --- | --- |
-| `portable` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414532) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440450) |
-| `linux-qemu` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414647) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440735) |
-| `linux-arm64` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414459) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440509) |
-| `linux-arm64-tcg` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414621) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440570) |
-| `windows-build` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414095) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440525) |
-| `windows-tcg-boot` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414623) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440512) |
-| `macos-compile` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414416) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440537) |
-| `macos-phone` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957327770/job/163961414641) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52957336519/job/163961440119) |
+| `portable` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971299590/job/164007673956) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971305607/job/164007692996) |
+| `linux-qemu` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971299590/job/164007673285) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971305607/job/164007692500) |
+| `linux-arm64` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971299590/job/164007673955) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971305607/job/164007692840) |
+| `linux-arm64-tcg` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971299590/job/164007673776) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971305607/job/164007693068) |
+| `windows-build` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971299590/job/164007673951) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971305607/job/164007693029) |
+| `windows-tcg-boot` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971299590/job/164007673810) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971305607/job/164007692949) |
+| `macos-compile` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971299590/job/164007673826) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971305607/job/164007692735) |
+| `macos-phone` | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971299590/job/164007673753) | PASS — [job](https://github.com/Maftuuh1922/Gawai/actions/runs/52971305607/job/164007692882) |
+
+## Device-lab Mac disk-safety follow-up
+
+`mac-device.md` at `6d1e760` records host-only validation for `8f6f772`:
+
+- `copyDisk:` stages beside the destination, checks clone/permissions/size, falls back to ordinary copy with `fsync`, then publishes with atomic `rename()`. Failure injection includes ENOSPC and verifies the old bytes survive.
+- Backup stages the new backup before rotating the old primary to `data-backup.prev.img`, with rescue/rollback handling. The report explicitly notes that the two renames are individually atomic, not a crash-atomic transaction across both names.
+- Restore and reset abort when the safety copy fails; all three actions reject Running and Paused states.
+- Clean Intel host export passed `scripts/test.sh`, native build/signature, 18 read-only profile validations, and `--check-host` with SELinux enforcing and network off.
+- **Not verified:** live Android UI invocation of Cadangkan, Pulihkan, and Reset. No local VM was started; those checks remain pending on an isolated lab disk.
 
 ## Device evidence update after delegation
 
@@ -715,11 +726,12 @@ A GO requires all of the following on one integrated candidate:
 | 2026-12-31 11:32 | `0e6d2d0012cd78a40093c9183f255cb3dcb14e3d` | unchanged; PR #5 approved | Read owner instruction to include PR #5; merged `92ed1e8` with five conflict resolutions and created merge commit `747f024`. |
 | 2026-12-31 11:45 | `0e6d2d0012cd78a40093c9183f255cb3dcb14e3d` | unchanged | Pushed `747f024`, updated PR #6 body, and confirmed all eight CI checks passed in push run `52957327770` and PR run `52957336519`. |
 | 2026-12-31 13:06 | `b3389b216baab3fea30545bff49a679b1a26d0b9` | unchanged | Owner reassigned the Mac disk-safety fix to the device lab. Integration work stopped; uncommitted local edits were discarded; head remains `747f024`. |
+| 2026-12-31 13:32 | `6d1e760aa5240139c279d1891e1c42c61d9becba` | unchanged | Device lab pushed disk-safety follow-up `8f6f772`; fast-forwarded integration worktree, audited identity/diff, and confirmed all eight CI checks passed in push run `52971299590` and PR run `52971305607`. Live Mac menu tests remain pending. |
 
 Next actions, in order:
 
 1. Keep PR #6 in draft until the owner reviews the open findings and decides whether to merge.
 2. Do not treat green integrated CI as device/Home verification; the platform evidence limits below still apply.
 3. Address review findings H1–H5 before any merge/release decision; keep the integration PR draft until the owner decides.
-4. Device lab implements the reassigned Mac disk-safety fix; Hermes retests the three menus only on an isolated lab disk after the fix is in the tested revision, and runs the same-SHA integrated Linux x86_64 full smoke at `747f024` when available.
+4. Hermes retests Cadangkan, Pulihkan, and Reset only on an isolated lab disk at `8f6f772`, then runs the same-SHA integrated Linux x86_64 full smoke when available.
 5. Release/qa-docs owners complete the handoffs listed above; re-check `collab/notes` every 20–30 minutes while this session is active.
