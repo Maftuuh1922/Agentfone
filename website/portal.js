@@ -171,7 +171,7 @@ function animate(T) {
     const x = pos.getX(i), y = pos.getY(i);
     const z = 42 * Math.exp(-((x - 23) ** 2 / 5900 + (y + 17) ** 2 / 6800));
     // Compensate for perspective so the resting portrait fits its source.
-    pos.setXYZ(i, (x - 10) * (1 - z / 600) + 10, (y + 70) * (1 - z / 600) - 70, z);
+    pos.setXYZ(i, (x - 170) * (1 - z / 900) + 170, (y + 210) * (1 - z / 900) - 210, z);
   }
   const head = new T.Mesh(surface, new T.MeshBasicMaterial({map: texture, transparent: true, depthWrite: false}));
   scene.add(head);
