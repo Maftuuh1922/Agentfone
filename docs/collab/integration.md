@@ -11,6 +11,12 @@
 - All 15 collaboration files were read before delegation. `mac-device.md` was re-read after `collab/notes` advanced from `2e0e885` to `374f9a506ba90739de5053229f16d3430bfe8c28`.
 - No VM, QEMU boot, image download, or heavy local build was run. Local validation was limited to Git, static parsing, and lightweight checks; CI evidence is remote GitHub Actions metadata.
 
+## Owner handoff — Mac disk safety fix
+
+At 2026-12-31 20:00 WIB, the owner reassigned the `copyDisk:` / backup / restore / reset data-loss fix to the Mac device lab and explicitly instructed the integration coordinator not to work on it. The integration coordinator stopped, discarded its uncommitted local edits, and made no code commit or push. PR #6 remains at `747f0245a26ec8bdea4836632cbebff302030c28`.
+
+The device lab should implement the same atomic-copy, safety-copy, VM-state, and backup-rotation requirements. Hermes may test the three menus again only on an isolated lab disk after the fix is present in the tested revision.
+
 ## Merge result
 
 Recommended and applied order: **PR #1 → PR #2 → PR #3 → PR #4 → PR #5**, with the PR #3 update `02ed117` merged before PR #5.
@@ -708,11 +714,12 @@ A GO requires all of the following on one integrated candidate:
 | 2026-12-31 11:14 | `6eb65fd1019e096b9494c368f80287f6ef8b6e2a` | unchanged | PR #6 CI completed: all eight checks passed in push run `52953572530` and PR run `52953626815`. |
 | 2026-12-31 11:32 | `0e6d2d0012cd78a40093c9183f255cb3dcb14e3d` | unchanged; PR #5 approved | Read owner instruction to include PR #5; merged `92ed1e8` with five conflict resolutions and created merge commit `747f024`. |
 | 2026-12-31 11:45 | `0e6d2d0012cd78a40093c9183f255cb3dcb14e3d` | unchanged | Pushed `747f024`, updated PR #6 body, and confirmed all eight CI checks passed in push run `52957327770` and PR run `52957336519`. |
+| 2026-12-31 13:06 | `b3389b216baab3fea30545bff49a679b1a26d0b9` | unchanged | Owner reassigned the Mac disk-safety fix to the device lab. Integration work stopped; uncommitted local edits were discarded; head remains `747f024`. |
 
 Next actions, in order:
 
 1. Keep PR #6 in draft until the owner reviews the open findings and decides whether to merge.
 2. Do not treat green integrated CI as device/Home verification; the platform evidence limits below still apply.
 3. Address review findings H1–H5 before any merge/release decision; keep the integration PR draft until the owner decides.
-4. Hermes retests the current Mac head `02ed117` and, when available, runs the same-SHA integrated Linux x86_64 full smoke at `747f024`.
+4. Device lab implements the reassigned Mac disk-safety fix; Hermes retests the three menus only on an isolated lab disk after the fix is in the tested revision, and runs the same-SHA integrated Linux x86_64 full smoke at `747f024` when available.
 5. Release/qa-docs owners complete the handoffs listed above; re-check `collab/notes` every 20–30 minutes while this session is active.
