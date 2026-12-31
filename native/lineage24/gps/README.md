@@ -4,8 +4,8 @@ Build: `bash build.sh` from this directory in the Gawai Mac development environm
 
 For an authorized Android 12+ test device without personal data, install the APK and choose Gawai GPS Test under Developer options → Select mock location app. Enable location. Use split screen with the receiving app, keep the test activity visible, and start a short two-point route. Confirm the recipient sees marked mock fixes and the endpoint, then stop and deselect the mock app. This changes the device-wide GPS test provider, not a single target app. No networking, background service or mock concealment. If testing is interrupted, deselect the mock app and verify real location has resumed before reuse. Do not grant mock permissions automatically.
 
-Host coverage only: validation, endpoints, interpolation, date line, APK build and signature. Still required: Android app-op denial, GPS listener readback, route timing, cleanup after stop, and an installation path in Gawai Native. The native offline preview does not ship ADB or load this APK.
+## Gawai Phone integration
 
-The staged Gawai Phone USB v3 host now bundles the pinned test APK as read-only USB media (see ../enforcing/devfix/PHONE.md). No verified Android installation yet. Rebuilding with a fresh key invalidates the host pin and is not a same-signature update.
+The [native host](../enforcing/devfix/preview.m) uses read-only USB media to transfer the pinned APKs. Rebuilding a helper with a fresh key changes its hash and is not a same-signature update. The [build script](../enforcing/devfix/preview.sh) packages GPS Test, [Monitor](monitor/README.md) and [Drive](drive/README.md).
 
-2026-12-31: installed Phone v3 verified USB transfer through Android Files > GAWAI > INSTALL.APK up to the unknown-app warning. Install and location verification remain pending user action.
+GPS Test and Monitor have been installed on the test phone. End-to-end delivery still needs verification: select GPS Test as the mock location app, confirm Monitor receives fresh marked fixes at both ends of the route, then stop the test and verify cleanup. A sender status message alone is not a pass.
