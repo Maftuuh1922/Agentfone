@@ -81,17 +81,36 @@ b="$w/Gawai Phone.app"
 mkdir -p "$b/Contents/MacOS" "$b/Contents/Resources"
 bin="$b/Contents/MacOS/GawaiPreview"
 cp ../../gps/out/Gawai-GPS-Test.apk ../../gps/monitor/out/Gawai-GPS-Monitor.apk ../../gps/drive/out/Gawai-GPS-Drive.apk "$b/Contents/Resources/"
+# Never leave arch empty. Stock macOS /bin/bash 3.2 treats "${arch[@]}" as
+# unbound under set -u when the array has no elements.
+host_arch=$(uname -m)
+case "$host_arch" in
+  x86_64|arm64) ;;
+  *) echo "unsupported host architecture $host_arch" >&2; exit 2 ;;
+esac
+arch=(-arch "$host_arch")
 "$rustc_bin" --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort apk_disk.rs -o "$w/libdrop.a"
-arch=(-arch x86_64)
-if [ "$(uname -m)" != x86_64 ]; then
-  echo "warning: compiling for the host architecture; booting still requires Intel" >&2
-  arch=()
+if [ "${GW_PREVIEW_NATIVE_ONLY:-}" != 1 ]; then
+  rustup_bin=$(command -v rustup || true)
+  if [ -z "$rustup_bin" ] && [ -x "$HOME/.cargo/bin/rustup" ]; then
+    rustup_bin="$HOME/.cargo/bin/rustup"
+  fi
+  if [ -n "$rustup_bin" ]; then
+    "$rustup_bin" target add x86_64-apple-darwin aarch64-apple-darwin >/dev/null || true
+  fi
+  if "$rustc_bin" --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort --target x86_64-apple-darwin apk_disk.rs -o "$w/libdrop-x86_64.a" \
+    && "$rustc_bin" --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort --target aarch64-apple-darwin apk_disk.rs -o "$w/libdrop-arm64.a"; then
+    lipo -create "$w/libdrop-x86_64.a" "$w/libdrop-arm64.a" -o "$w/libdrop.a"
+    arch=(-arch x86_64 -arch arm64)
+  else
+    echo "warning: universal Rust targets unavailable; building native $host_arch only" >&2
+  fi
 fi
-clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -Wl,-dead_strip preview.m "$w/libdrop.a" -o "$bin"
+clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip preview.m "$w/libdrop.a" -o "$bin"
 printf %s abcdefgh > "$w/input"
-clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -Wl,-dead_strip test_media.m "$w/libdrop.a" -o "$w/test-media"
+clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip test_media.m "$w/libdrop.a" -o "$w/test-media"
 "$w/test-media" "$w/input"
-clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -Wl,-dead_strip test_phone_ui.m "$w/libdrop.a" -o "$w/test-ui"
+clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip test_phone_ui.m "$w/libdrop.a" -o "$w/test-ui"
 "$w/test-ui"
 p="$b/Contents/Info.plist"
 plutil -create xml1 "$p"
@@ -100,8 +119,17 @@ plutil -insert CFBundleExecutable -string GawaiPreview "$p"
 plutil -insert CFBundleIdentifier -string local.gawai.enforcing.phone "$p"
 plutil -insert CFBundleVersion -string 8 "$p"
 plutil -insert CFBundlePackageType -string APPL "$p"
-codesign -f -s "$identity" --entitlements ../../vz.plist "$b"
+plutil -insert CFBundleShortVersionString -string 8.1 "$p"
+plutil -insert LSMinimumSystemVersion -string 13.0 "$p"
+plutil -insert NSHighResolutionCapable -bool true "$p"
+plutil -insert NSMicrophoneUsageDescription -string 'Gawai memakai mikrofon hanya jika kamu menyalakan rekaman di Android.' "$p"
+sign=( -f -s "$identity" --entitlements ../../vz.plist )
+if [ "$identity" != "-" ]; then
+  sign+=( --options runtime --timestamp )
+fi
+codesign "${sign[@]}" "$b"
 codesign --verify --strict "$b"
+"$bin" --check-host || test "$?" -eq 71
 "$bin" --check-usb
 "$bin" --check-profiles
 mkdir -p "$(dirname "$app")"
