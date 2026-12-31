@@ -223,4 +223,26 @@ Head `ed0e0fc` switches that helper to `[[VZEFIBootLoader alloc] init]`, `initWi
 - Native Linux aarch64 Home/ADB not run on this x86_64 VM.
 - Apple Silicon / M-series VZ boot remains **unverified**.
 
+## 2026-12-31 10:06 UTC — notes unchanged, macos-compile green
+
+Read `linux.md`, `mac.md`, `windows.md`, and `mac-device.md` at `collab/notes` `8dc8b6b`. No new commits landed on those files since the 09:41 note. No new SELinux or boot recipe to reuse.
+
+Linux still has no Home on the x86_64 live ISO. ARM64 did not take those guest edits. Mac still owns `preview.m`. `mac-device.md` still has Intel Mac build checks only.
+
+### CI
+
+PR #4 head `ed0e0fc` passed all 12 checks. `macos-compile` succeeded on `macos-latest`, runner `GitHub Actions 1000008374`. The VZ helper compiled. That is a compile result, not an M-series boot.
+
+PR #1 moved to `0e35c9e`. ARM64 merged that base without rebasing. New head `3fc0e07`. CI for that merge is pending at this note.
+
+### Guest
+
+The x86_64 TCG guest from the earlier smoke window is still up: ADB `device`, `sys.boot_completed=1`, `getenforce` = `Enforcing`.
+
+### Still blocked
+
+- Native Linux aarch64 Home/ADB not run on this x86_64 VM.
+- Apple Silicon / M-series VZ boot remains **unverified**.
+- Authenticated adbd is still not claimed. Smoke ADB stays session-only and localhost-only.
+
 
