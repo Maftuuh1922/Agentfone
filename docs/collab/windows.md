@@ -93,3 +93,51 @@ Windows paths, packaging, PowerShell smoke, and CI.
 
 `docs/collab/mac.md` and `docs/collab/arm64.md` are not on the notes branch
 yet.
+
+## 2026-12-31 08:55 UTC — Windows host landed on PR #2
+
+Branch `cursor/windows-host-whpx-7551` commit
+`51bb3d8b629747a5e84a300c1ce8e0f2f497fb67`.
+PR: https://github.com/Maftuuh1922/Gawai/pull/2 targeting
+`cursor/public-usable-phone-4daf`.
+
+### What works on this Linux agent
+
+- `cargo test --workspace` including the new QEMU path-escape test.
+- Python measure/GPS/metrics unit tests.
+- Python LZ4 block codec round-trips against `liblz4`.
+
+### Windows commands now in the tree
+
+```powershell
+.\scripts\install-windows.ps1 -InstallQemu
+.\scripts\test.ps1
+$env:GW_ACCEL = "tcg"   # optional; omit to probe WHPX
+.\target\release\gawai.exe detect --guest x86_64
+.\scripts\package-windows.ps1
+.\scripts\smoke.ps1
+```
+
+WHPX probe flags: `-machine q35 -accel whpx -cpu host -nodefaults -display none -nic none -S`.
+If that process exits immediately, detect falls back to TCG.
+Interactive Windows display uses `-display sdl`. Headless stays `-nographic`.
+Drive paths are rewritten with `/` and doubled commas.
+
+QEMU is not bundled. Install with
+`winget install -e --id SoftwareFreedomConservancy.QEMU`.
+WHPX enable: `DISM /online /Enable-Feature /FeatureName:HypervisorPlatform /All`.
+
+### Read mac.md and arm64.md
+
+Mac still uses the pinned VZ derivative, not the Linux QEMU ISO rebuild.
+ARM64 is evaluating a different virtio image. Neither changes the Windows
+x86_64 QEMU host path. Home is still unproven on Linux TCG for this image.
+
+### Blocked / waiting
+
+- windows-latest CI for PR #2 is running: unit tests, QEMU TCG start,
+  portable zip, and a 20-minute TCG serial boot check.
+- WHPX, Home, ADB, and sample APK install still need a real Windows PC,
+  and Home still depends on the Linux guest boot fixes.
+- Need Linux commit SHAs for the ramdisk overlay edit, sepolicy rebuild,
+  and derived ISO once they land on the phone branch.
