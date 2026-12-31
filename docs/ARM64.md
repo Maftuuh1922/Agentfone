@@ -25,8 +25,10 @@ Prepared files live under `$GW_MEDIA_ROOT/arm64/`:
 - `efi_vars.fd` UEFI variable store
 - `kernel` and `ramdisk.img` extracted for inspection and VZ experiments
 
-Prepare locks persist `grubenv` to `android_selinux_permissive=0`. Gawai
-refuses a guest that would boot permissive.
+Prepare locks the live persist `grubenv` to `android_selinux_permissive=0`.
+Gawai refuses a guest that would boot permissive. Headless smoke sets
+`android_insecure_adb=1` only on the writable session copy so ADB can
+listen on the localhost forward. The golden media stays ADB-off.
 
 ## Linux
 

@@ -54,7 +54,7 @@ jobs:
       - name: Native ARM64 host, pinned boot image, TCG or KVM
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-arm qemu-efi-aarch64 qemu-utils python3 curl
+          sudo apt-get install -y qemu-system-arm qemu-efi-aarch64 qemu-utils python3 curl dosfstools mtools
           cargo build --release -p gawai-host -p gawai-apk
           ./target/release/gawai detect --guest aarch64 | tee detect.txt
           grep -Eq 'accel=(kvm|tcg)' detect.txt
@@ -73,7 +73,7 @@ jobs:
       - name: Cross-host ARM64 QEMU TCG checks
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-system-arm qemu-efi-aarch64 qemu-utils python3
+          sudo apt-get install -y qemu-system-arm qemu-efi-aarch64 qemu-utils python3 dosfstools mtools
           cargo build --release -p gawai-host -p gawai-apk
           ./target/release/gawai detect --guest aarch64 | tee detect.txt
           grep -Eq 'accel=tcg' detect.txt

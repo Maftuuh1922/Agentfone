@@ -159,43 +159,170 @@ def write_efi_vars(dst: Path) -> None:
     tmp.replace(dst)
 
 
-def lock_enforcing_grubenv(vda: Path) -> None:
-    """Force persist grubenv to SELinux enforcing. Never write permissive=1."""
+def _u16(buf: bytes, offset: int) -> int:
+    return int.from_bytes(buf[offset : offset + 2], "little")
+
+
+def _u32(buf: bytes, offset: int) -> int:
+    return int.from_bytes(buf[offset : offset + 4], "little")
+
+
+def read_persist(vda: Path) -> bytearray:
     offset = PERSIST_LBA * 512
     size = PERSIST_SECTORS * 512
-    with vda.open("r+b") as disk:
+    with vda.open("rb") as disk:
         disk.seek(offset)
         persist = bytearray(disk.read(size))
-    marker = b"android_selinux_permissive="
-    idx = persist.find(marker)
-    if idx < 0:
-        raise ValueError("persist grubenv is missing android_selinux_permissive")
-    value_at = idx + len(marker)
-    if persist[value_at : value_at + 1] not in (b"0", b"1"):
-        raise ValueError("unexpected grubenv SELinux value")
-    persist[value_at] = ord("0")
-    timeout = b"grub_timeout="
-    tidx = persist.find(timeout)
-    if tidx >= 0:
-        # Keep a short menu so a headless boot does not wait on GRUB.
-        end = persist.find(b"\n", tidx)
-        if end < 0:
-            end = persist.find(b"\r", tidx)
-        if end > tidx:
-            replacement = b"grub_timeout=3"
-            old = persist[tidx:end]
-            if len(replacement) <= len(old):
-                persist[tidx:end] = replacement + b" " * (len(old) - len(replacement))
+    if len(persist) != size:
+        raise ValueError("short persist partition read")
+    return persist
+
+
+def write_persist(vda: Path, persist: bytes) -> None:
+    offset = PERSIST_LBA * 512
     with vda.open("r+b") as disk:
         disk.seek(offset)
         disk.write(persist)
-    # Re-read and refuse a permissive guest.
-    with vda.open("rb") as disk:
-        disk.seek(offset)
-        check = disk.read(size)
-    if b"android_selinux_permissive=1" in check:
+
+
+def fat32_layout(persist: bytes) -> tuple[int, int, int, int]:
+    if persist[82:90] != b"FAT32   ":
+        raise ValueError("persist is not FAT32")
+    bytes_per_sector = _u16(persist, 11)
+    sectors_per_cluster = persist[13]
+    reserved = _u16(persist, 14)
+    fat_count = persist[16]
+    fat_sectors = _u32(persist, 36)
+    root_cluster = _u32(persist, 44)
+    if bytes_per_sector != 512 or sectors_per_cluster < 1 or fat_count < 1:
+        raise ValueError("unsupported persist FAT32 layout")
+    fat_offset = reserved * bytes_per_sector
+    data_offset = (reserved + fat_count * fat_sectors) * bytes_per_sector
+    cluster_size = sectors_per_cluster * bytes_per_sector
+    return fat_offset, data_offset, cluster_size, root_cluster
+
+
+def fat32_next_cluster(persist: bytes, fat_offset: int, cluster: int) -> int:
+    return _u32(persist, fat_offset + cluster * 4) & 0x0FFFFFFF
+
+
+def fat32_cluster_chain(persist: bytes, fat_offset: int, start: int) -> list[int]:
+    chain = []
+    cluster = start
+    seen = set()
+    while 2 <= cluster < 0x0FFFFFF8:
+        if cluster in seen:
+            raise ValueError("persist FAT32 cluster loop")
+        seen.add(cluster)
+        chain.append(cluster)
+        cluster = fat32_next_cluster(persist, fat_offset, cluster)
+    return chain
+
+
+def fat32_read_clusters(
+    persist: bytes, data_offset: int, cluster_size: int, chain: list[int]
+) -> bytes:
+    out = bytearray()
+    for cluster in chain:
+        start = data_offset + (cluster - 2) * cluster_size
+        out.extend(persist[start : start + cluster_size])
+    return bytes(out)
+
+
+def fat32_write_clusters(
+    persist: bytearray,
+    data_offset: int,
+    cluster_size: int,
+    chain: list[int],
+    payload: bytes,
+) -> None:
+    needed = (len(payload) + cluster_size - 1) // cluster_size
+    if needed > len(chain):
+        raise ValueError("grubenv grew beyond its FAT32 clusters")
+    padded = payload + b"\x00" * (len(chain) * cluster_size - len(payload))
+    for index, cluster in enumerate(chain):
+        start = data_offset + (cluster - 2) * cluster_size
+        persist[start : start + cluster_size] = padded[
+            index * cluster_size : (index + 1) * cluster_size
+        ]
+
+
+def live_grubenv_location(persist: bytes) -> tuple[int, int, int, list[int], int]:
+    fat_offset, data_offset, cluster_size, root_cluster = fat32_layout(persist)
+    root = fat32_read_clusters(
+        persist,
+        data_offset,
+        cluster_size,
+        fat32_cluster_chain(persist, fat_offset, root_cluster),
+    )
+    for offset in range(0, len(root), 32):
+        entry = root[offset : offset + 32]
+        if not entry or entry[0] in (0x00, 0xE5) or entry[11] == 0x0F:
+            continue
+        name = entry[0:11]
+        if name != b"GRUBENV    ":
+            continue
+        start = _u16(entry, 26) | (_u16(entry, 20) << 16)
+        size = _u32(entry, 28)
+        chain = fat32_cluster_chain(persist, fat_offset, start)
+        return data_offset, cluster_size, size, chain, start
+    raise ValueError("persist FAT32 is missing live grubenv")
+
+
+def read_live_grubenv(vda: Path) -> bytes:
+    persist = read_persist(vda)
+    data_offset, cluster_size, size, chain, _start = live_grubenv_location(persist)
+    return fat32_read_clusters(persist, data_offset, cluster_size, chain)[:size]
+
+
+def write_live_grubenv(vda: Path, payload: bytes) -> None:
+    persist = read_persist(vda)
+    data_offset, cluster_size, size, chain, _start = live_grubenv_location(persist)
+    if len(payload) != size:
+        raise ValueError("live grubenv size must stay unchanged")
+    fat32_write_clusters(persist, data_offset, cluster_size, chain, payload)
+    write_persist(vda, persist)
+
+
+def set_grubenv_value(payload: bytes, key: bytes, value: bytes) -> bytes:
+    marker = key + b"="
+    idx = payload.find(marker)
+    if idx < 0:
+        raise ValueError(f"live grubenv is missing {key.decode()}")
+    value_at = idx + len(marker)
+    end = payload.find(b"\n", value_at)
+    if end < 0:
+        end = payload.find(b"\r", value_at)
+    if end < 0:
+        raise ValueError(f"unterminated grubenv key {key.decode()}")
+    old = payload[value_at:end]
+    if len(value) > len(old):
+        raise ValueError(f"grubenv value for {key.decode()} is too long")
+    return payload[:value_at] + value + b" " * (len(old) - len(value)) + payload[end:]
+
+
+def enable_smoke_adb(vda: Path) -> None:
+    """Enable guest TCP ADB on a writable smoke copy. Does not change SELinux."""
+    payload = read_live_grubenv(vda)
+    payload = set_grubenv_value(payload, b"android_insecure_adb", b"1")
+    write_live_grubenv(vda, payload)
+    lock_enforcing_grubenv(vda)
+    live = read_live_grubenv(vda)
+    if b"android_insecure_adb=1" not in live:
+        raise ValueError("smoke ADB flag did not land in live grubenv")
+
+
+def lock_enforcing_grubenv(vda: Path) -> None:
+    """Force live persist grubenv to SELinux enforcing. Never write permissive=1."""
+    payload = read_live_grubenv(vda)
+    if b"android_selinux_permissive=" not in payload:
+        raise ValueError("live grubenv is missing android_selinux_permissive")
+    payload = set_grubenv_value(payload, b"android_selinux_permissive", b"0")
+    write_live_grubenv(vda, payload)
+    live = read_live_grubenv(vda)
+    if b"android_selinux_permissive=1" in live:
         raise ValueError("refusing ARM64 media that boots SELinux permissive")
-    if b"android_selinux_permissive=0" not in check:
+    if b"android_selinux_permissive=0" not in live:
         raise ValueError("ARM64 media is missing enforcing grubenv")
 
 

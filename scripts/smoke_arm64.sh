@@ -85,6 +85,16 @@ cp "$media/arm64/vda.img" "$session/arm64/vda.img"
 cp "$media/arm64/vdb.img" "$session/arm64/vdb.img"
 cp "$media/arm64/efi_vars.fd" "$session/arm64/efi_vars.fd"
 chmod u+w "$session/arm64/"*
+python3 -B - <<PY
+from pathlib import Path
+import importlib.util
+spec = importlib.util.spec_from_file_location(
+    "prepare_arm64", Path("native/lineage24/prepare_arm64.py")
+)
+prep = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(prep)
+prep.enable_smoke_adb(Path("$session/arm64/vda.img"))
+PY
 export GW_MEDIA_ROOT="$session"
 
 echo "== sample apk =="

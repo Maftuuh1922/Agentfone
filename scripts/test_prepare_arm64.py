@@ -2,6 +2,9 @@
 """Pin checks for the ARM64 guest fetch path. Does not download images."""
 import hashlib
 import importlib.util
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -11,6 +14,29 @@ SPEC = importlib.util.spec_from_file_location(
 )
 prepare = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(prepare)
+
+
+def make_persist_disk(grubenv: bytes) -> Path:
+    if shutil.which("mkfs.vfat") is None or shutil.which("mcopy") is None:
+        raise unittest.SkipTest("mkfs.vfat and mcopy are required")
+    tmp = Path(tempfile.mkdtemp(prefix="gawai-arm64-persist-"))
+    persist = tmp / "persist.img"
+    env = tmp / "grubenv"
+    env.write_bytes(grubenv)
+    subprocess.check_call(
+        ["mkfs.vfat", "-F", "32", "-n", "PERSIST", "-C", str(persist), "16384"],
+        stdout=subprocess.DEVNULL,
+    )
+    subprocess.check_call(
+        ["mcopy", "-i", str(persist), str(env), "::/grubenv"],
+    )
+    disk = tmp / "vda.img"
+    blob = bytearray((prepare.PERSIST_LBA + prepare.PERSIST_SECTORS) * 512)
+    start = prepare.PERSIST_LBA * 512
+    payload = persist.read_bytes()
+    blob[start : start + len(payload)] = payload
+    disk.write_bytes(blob)
+    return disk
 
 
 class PrepareArm64Pins(unittest.TestCase):
@@ -34,23 +60,39 @@ class PrepareArm64Pins(unittest.TestCase):
         hashlib.sha256(b"pin-format-check")
 
     def test_persist_lock_refuses_permissive(self):
-        blob = bytearray(prepare.PERSIST_SECTORS * 512)
-        marker = b"android_selinux_permissive=1\ngrub_timeout=10\n"
-        blob[128 : 128 + len(marker)] = marker
-        path = Path(self.id().replace(".", "_") + ".img")
+        env = (
+            b"# GRUB Environment Block\n"
+            b"android_selinux_permissive=1\n"
+            b"android_insecure_adb=0\n"
+            b"grub_timeout=10\n"
+            + b"#" * 900
+        )
+        path = make_persist_disk(env)
         try:
-            # Build a fake disk with only the persist window populated.
-            disk = bytearray((prepare.PERSIST_LBA + prepare.PERSIST_SECTORS) * 512)
-            start = prepare.PERSIST_LBA * 512
-            disk[start : start + len(blob)] = blob
-            path.write_bytes(disk)
             prepare.lock_enforcing_grubenv(path)
-            data = path.read_bytes()
-            self.assertIn(b"android_selinux_permissive=0", data)
-            self.assertNotIn(b"android_selinux_permissive=1", data)
+            live = prepare.read_live_grubenv(path)
+            self.assertIn(b"android_selinux_permissive=0", live)
+            self.assertNotIn(b"android_selinux_permissive=1", live)
         finally:
-            if path.exists():
-                path.unlink()
+            shutil.rmtree(path.parent, ignore_errors=True)
+
+    def test_smoke_adb_keeps_enforcing(self):
+        env = (
+            b"# GRUB Environment Block\n"
+            b"android_selinux_permissive=0\n"
+            b"android_insecure_adb=0\n"
+            b"grub_timeout=10\n"
+            + b"#" * 900
+        )
+        path = make_persist_disk(env)
+        try:
+            prepare.enable_smoke_adb(path)
+            live = prepare.read_live_grubenv(path)
+            self.assertIn(b"android_insecure_adb=1", live)
+            self.assertIn(b"android_selinux_permissive=0", live)
+            self.assertNotIn(b"android_selinux_permissive=1", live)
+        finally:
+            shutil.rmtree(path.parent, ignore_errors=True)
 
 
 if __name__ == "__main__":
