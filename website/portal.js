@@ -19,14 +19,135 @@ async function enable() {
   }
 }
 
+// Swept, tapered cross sections in the same coordinate system as the engraving.
+// Each finger pivots at its own knuckle; the sleeve stays fixed at the shoulder.
+function createHand(T, scene) {
+  const hand = new T.Group();
+  scene.add(hand);
+  const ink = new T.ShaderMaterial({
+    side: T.DoubleSide,
+    vertexShader: `
+      varying vec3 n, v;
+      varying vec2 st;
+      void main(){
+        vec4 p=modelViewMatrix*vec4(position,1.);
+        v=-p.xyz; n=normalMatrix*normal; st=uv;
+        gl_Position=projectionMatrix*p;
+      }`,
+    fragmentShader: `
+      varying vec3 n,v;
+      varying vec2 st;
+      void main(){
+        vec3 N=normalize(n), V=normalize(v);
+        if(dot(N,V)<0.) N=-N;
+        float rim=pow(1.-max(0.,dot(N,V)),2.);
+        float light=max(0.,dot(N,normalize(vec3(-.65,.7,.3))));
+        float edge=max(0.,dot(N,normalize(vec3(.82,.42,.13))));
+        float shine=pow(max(0.,dot(N,normalize(V+vec3(-.9,.6,-.12)))),20.);
+        float fiber=sin(st.x*314.16+sin(st.y*10.));
+        float hatch=sin(gl_FragCoord.y*2.1+2.*sin(st.x*6.28));
+        float grain=fract(52.982*fract(dot(gl_FragCoord.xy,vec2(.06711,.005837))));
+        float tone=.016+.78*rim+(.052+.25*max(fiber,0.)+.14*max(hatch,0.))*light*light
+                   +.64*shine+.62*pow(edge,6.)+.16*(grain-.5);
+        gl_FragColor=vec4(vec3(tone),1.);
+      }`,
+  });
+  const silver = new T.MeshBasicMaterial({color:0xe5e5e5});
+  const joint = new T.SphereGeometry(1, 20, 14);
+  function sweep(parent, rows, thickness=1) {
+    const path = new T.CatmullRomCurve3(rows.map(([x,y,z])=>new T.Vector3(x,-y,z)));
+    const count = (rows.length-1)*6, sides=32;
+    const geometry = new T.PlaneGeometry(1,1,sides,count);
+    const pos = geometry.attributes.position;
+    const up = new T.Vector3(0,0,1);
+    for (let i=0; i<=count; i++) {
+      const center=path.getPoint(i/count), tangent=path.getTangent(i/count);
+      const right=new T.Vector3().crossVectors(up,tangent).normalize();
+      const normal=new T.Vector3().crossVectors(tangent,right);
+      const k=Math.min(rows.length-2,Math.floor(i/6));
+      const radius=rows[k][3]+(rows[k+1][3]-rows[k][3])*(i/6-k);
+      for (let j=0;j<=sides;j++) {
+        const angle=2*Math.PI*j/sides;
+        const p=center.clone().addScaledVector(right,radius*Math.cos(angle))
+          .addScaledVector(normal,thickness*radius*Math.sin(angle));
+        pos.setXYZ(i*(sides+1)+j,p.x,p.y,p.z);
+      }
+    }
+    geometry.computeVertexNormals();
+    const mesh=new T.Mesh(geometry,ink);
+    parent.add(mesh);
+    return mesh;
+  }
+  // Flattened metacarpals and a flared cuff.
+  sweep(hand, [[-42,-62,-98,0],[-26,-62,-68,33],[-9,-53,-35,40],
+    [0,-22,-10,59],[0,10,0,74],[0,34,6,68],[0,47,7,44],[0,48,6,0]],.49);
+  const fingers=[];
+  const digits=[[-50,0,-115,29,-142,68,-142,97,17],[-49,35,-74,107,-84,163,-74,196,16],
+    [-13,39,-20,117,-17,177,-8,213,17],[22,37,40,108,49,163,46,194,15],[53,28,84,83,94,125,90,149,13]];
+  for (const [i,[x,y,a,b,c,d,e,f,r]] of digits.entries()) {
+    const pivot=new T.Group();
+    pivot.position.set(x,-y,i===0?-5:8);
+    hand.add(pivot);
+    fingers.push(pivot);
+    const u=a-x,w=b-y,m=c-x,l=d-y;
+    const tip=e-x, end=f-y;
+    sweep(pivot,[[0,-17,-7,0],[0,0,0,r*1.12],[u*.6,w*.6,31,r*.82],
+      [u,w,51,r*.95],[u+(m-u)*.12,w+(l-w)*.12,53,r*.78],
+      [m,l,61,r*.73],[m+(tip-m)*.24,l+(end-l)*.24,58,r*.62],
+      [tip,end,44,r*.43],[tip+1,end+4,39,0]]);
+    const knuckle=new T.Mesh(joint,ink);
+    knuckle.scale.set(r,r*1.13,r*.9);
+    knuckle.position.set(u,-w,51);
+    pivot.add(knuckle);
+    // Bright wire ferrules at the two distal joints.
+    for(const t of [.49,.81]) {
+      const band=new T.Mesh(new T.TorusGeometry(r*(t<.5?.97:.72),.75,5,28),silver);
+      band.position.set(t<.5?u:m,t<.5?-w:-l,t<.5?51:61);
+      band.rotation.set(1.2,0,0);
+      band.rotateY(-Math.atan2(m-u,l-w));
+      pivot.add(band);
+    }
+    if(i>0) sweep(hand,[[x*.2-10,-62,-20,0],[x*.6,-16,16,5],[x,y,22,7],[x,y+8,22,0]]);
+  }
+  // An engraved iris in the back of the hand.
+  for(const r of [8,17,20]) {
+    const ring=new T.Mesh(new T.TorusGeometry(r,r===8?2:.75,6,48),silver);
+    ring.position.set(0,0,42); hand.add(ring);
+  }
+  const arm=sweep(scene,[[-94,-149,-20,1],[-51,-159,-10,30],[0,-150,0,38],
+    [32,-130,15,41],[46,-104,25,36],[52,-80,45,32],[53,-63,50,0]]);
+  const vertices=arm.geometry.attributes.position;
+  const rest=vertices.array.slice();
+  const wrist=new T.Vector3();
+  arm.frustumCulled=false;
+  return (depth,x,y,time)=>{
+    hand.position.set(78-62*depth+17*x,43+12*depth-17*y,25+339*depth);
+    hand.rotation.set(-.06+.21*depth+.09*y,.16-.27*depth+.16*x,.32+.09*x);
+    wrist.set(-9,53,-35).applyEuler(hand.rotation).add(hand.position);
+    // Morph the sleeve toward the wrist while pinning its base to the roof.
+    for (let i=0;i<vertices.count;i++) {
+      const s=Math.floor(i/33)/36, weight=s*s*(3-2*s);
+      vertices.setXYZ(i,rest[i*3]+weight*(wrist.x-53),
+        rest[i*3+1]+weight*(wrist.y-63),rest[i*3+2]+weight*(wrist.z-50));
+    }
+    vertices.needsUpdate=true;
+    arm.geometry.computeVertexNormals();
+    fingers.forEach((finger,i)=>{
+      finger.rotation.x=-.95+1.24*depth+.13*Math.sin(time*1.8+i*.75);
+      finger.rotation.z=(i-2)*(.08*depth-.045);
+    });
+  };
+}
+
 function animate(T) {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('webgl2', { alpha: true, antialias: true });
   if (!context) return;
   const renderer = new T.WebGLRenderer({ canvas, context, alpha: true });
   const scene = new T.Scene();
-  const camera = new T.PerspectiveCamera(2 * Math.atan(220 / 600) * 180 / Math.PI, 660 / 440, 1, 1500);
-  camera.position.z = 600;
+  const camera = new T.PerspectiveCamera(2 * Math.atan(360 / 900) * 180 / Math.PI, 800 / 720, 1, 1500);
+  camera.position.z = 900;
+  const reach = createHand(T,scene);
   canvas.className = 'relief';
   canvas.setAttribute('aria-hidden', 'true');
 
@@ -64,28 +185,29 @@ function animate(T) {
   const sparks = new T.Points(dust, new T.PointsMaterial({size: 2.2, transparent: true, depthWrite: false}));
   scene.add(sparks);
   art.append(canvas);
-  let raf = 0, last = 0, time = 0, impulse = 1.75, depth = 0, x = 0, y = 0;
+  let raf = 0, last = 0, time = 0, impulse = 2.4, depth = 0, x = 0, y = 0;
   let aimX = 0, aimY = 0, hover = false, visible = true, lost = false;
   function resize() {
-    const width = Math.max(2, Math.min(1320, Math.round(art.clientWidth * 660 / 1152 * devicePixelRatio)));
-    renderer.setSize(width, Math.round(width * 2 / 3), false);
+    const width = Math.max(2, Math.min(1320, Math.round(art.clientWidth * 800 / 1152 * devicePixelRatio)));
+    renderer.setSize(width, Math.round(width * .9), false);
   }
   function frame(now) {
     raf = requestAnimationFrame(frame);
-    if (now - last < 32) return;
-    const dt = Math.min(0.065, (now - last) / 1000);
+    if (now - last < 30) return;
+    const dt = Math.min(0.12, (now - last) / 1000);
     last = now;
     time += dt;
     impulse = Math.max(0, impulse - dt);
     const approach = impulse > 0 ? Math.min(1, impulse * 1.6) : 0;
-    const target = Math.max(approach, hover ? .72 : .26 + .11 * Math.sin(time * 1.55));
+    const target = Math.max(approach, hover ? .83 : .31 + .17 * Math.sin(time * 1.55));
     const ease = 1 - Math.exp(-dt * 6);
     depth += (target - depth) * ease;
     x += (aimX - x) * ease;
     y += (aimY - y) * ease;
-    head.position.set(-10 + x * 23, 70 - depth * 70 - y * 12, depth * 265);
+    head.position.set(-170 + x * 8 + depth*25, 210 - depth*50 - y*6, depth*126);
+    reach(depth,x,y,time);
     head.rotation.set(y * .13, x * .24, -.045 * x);
-    sparks.position.set(-10 + x * 10, 65 - depth * 48, depth * 190);
+    sparks.position.set(-60 + x * 12, 80 - depth * 65, depth * 275);
     sparks.rotation.z = time * .045;
     sparks.material.opacity = .08 + depth * .56;
     renderer.render(scene, camera);
@@ -106,7 +228,7 @@ function animate(T) {
     const box = art.getBoundingClientRect();
     const dx = (event.clientX - box.left) / box.width - .48;
     const dy = (event.clientY - box.top) / box.height - .2;
-    hover = Math.hypot(dx, dy) < .22;
+    hover = Math.hypot(dx - .15, dy - .13) < .28;
     aimX = Math.max(-1, Math.min(1, dx * 4));
     aimY = Math.max(-1, Math.min(1, dy * 4));
   });

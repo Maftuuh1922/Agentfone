@@ -80,7 +80,7 @@ if (backWords.length && frontWords.length && haloScene) {
     measureHalo();
     if (reduceMotion) placeHalo(0.55);
   });
-  if (!reduceMotion) {
+  {
     let angle = 0.35;
     let last = performance.now();
     let raf = 0;
