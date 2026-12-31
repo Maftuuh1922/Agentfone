@@ -1,12 +1,70 @@
+#include <sys/clonefile.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+static int cloneFailure;
+static int testClone(const char *from,const char *to,int flags){
+    if(cloneFailure){
+        if(cloneFailure==ENOSPC){
+            int partial=open(to,O_WRONLY|O_CREAT|O_EXCL,0600);
+            if(partial>=0)close(partial);
+        }
+        errno=cloneFailure;return -1;
+    }
+    return clonefile(from,to,flags);
+}
+#include <sys/stat.h>
+static int syncFailure, modeFailure;
+static inline int testSync(int fd){return syncFailure ? -1 : fsync(fd);}
+static int testMode(const char *path,mode_t mode){return modeFailure ? -1 : chmod(path,mode);}
+#define chmod testMode
+#define fsync testSync
+#define clonefile testClone
+#import <Cocoa/Cocoa.h>
+// Never use the installed media tree or present a real confirmation in this unit test.
+static NSString *fixtureHome;
+static int confirmations;
+@interface DiskAlert : NSAlert
+@end
+@implementation DiskAlert
+- (NSModalResponse)runModal { confirmations++; return NSAlertFirstButtonReturn; }
+@end
+static NSURL *failPublish, *failRollback, *rescue;
+static int testRename(const char *from,const char *to){
+    if(failPublish && !strcmp(to,failPublish.fileSystemRepresentation)){
+        failPublish=nil;
+        errno=EIO;return -1;
+    }
+    if(!failPublish && failRollback && !strcmp(to,failRollback.fileSystemRepresentation)){
+        rescue=[NSURL fileURLWithPath:@(from)];
+        failRollback=nil;
+        errno=EIO;return -1;
+    }
+    return rename(from,to);
+}
+#define rename testRename
+#define NSAlert DiskAlert
+#define NSHomeDirectory() fixtureHome
 #define main gw_main
 #import "preview.m"
 #undef main
+#undef rename
+#undef NSAlert
+#undef NSHomeDirectory
+#undef clonefile
+#undef fsync
+#undef chmod
 // AppKit event sink and synchronous state machine for host-only regression tests.
 @interface TraceDisplay : PhoneDisplay
 @property(nonatomic,strong) NSMutableArray *trace;
 @end
 @implementation TraceDisplay
-- (void)flagsChanged:(NSEvent *)event {[self.trace addObject:(event.modifierFlags & NSEventModifierFlagCommand)?@"meta+":@"meta-"];}
+- (void)flagsChanged:(NSEvent *)event {
+    if(event.modifierFlags & NSEventModifierFlagCommand)[self.trace addObject:@"meta+"];
+    else if(event.modifierFlags & NSEventModifierFlagOption)[self.trace addObject:@"alt+"];
+    else if(event.keyCode==58)[self.trace addObject:@"alt-"];
+    else [self.trace addObject:@"meta-"];
+}
 - (void)keyDown:(NSEvent *)event {[self.trace addObject:@(event.keyCode)];}
 - (void)keyUp:(NSEvent *)event {[self.trace addObject:@(-(int)event.keyCode)];}
 @end
@@ -20,9 +78,116 @@
 - (void)pauseWithCompletionHandler:(void(^)(NSError *))block{self.sleeping=YES;block(nil);}
 - (void)resumeWithCompletionHandler:(void(^)(NSError *))block{self.sleeping=NO;block(nil);}
 @end
+@interface DiskProbe : Navigation
+@property(nonatomic) BOOL failSafety;
+@property(nonatomic,copy) NSString *message, *detail;
+@end
+@implementation DiskProbe
+- (void)tell:(NSString *)title detail:(NSString *)detail {self.detail=detail;self.message=title;}
+- (BOOL)copyDisk:(NSURL *)source to:(NSURL *)dest replace:(BOOL)replace {
+    if(self.failSafety && [dest.lastPathComponent hasPrefix:@"data-before-"])return NO;
+    return [super copyDisk:source to:dest replace:replace];
+}
+@end
+@interface DiskState : NSObject
+@property(nonatomic) VZVirtualMachineState state;
+@end
+@implementation DiskState
+@end
+static void diskTests(void){
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSURL *dir=[NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString]];
+    NSCAssert([fm createDirectoryAtURL:dir withIntermediateDirectories:NO attributes:nil error:nil],@"scratch directory");
+    NSURL *source=[dir URLByAppendingPathComponent:@"source.img"];
+    NSURL *dest=[dir URLByAppendingPathComponent:@"old.img"];
+    NSData *old=[@"old bytes" dataUsingEncoding:NSUTF8StringEncoding];
+    NSData *fresh=[@"new bytes" dataUsingEncoding:NSUTF8StringEncoding];
+    NSCAssert([old writeToURL:dest atomically:NO] && [fresh writeToURL:source atomically:NO],@"fixtures");
+    Navigation *nav=[Navigation new];
+    cloneFailure=ENOSPC;
+    NSCAssert(![nav copyDisk:source to:dest replace:YES],@"clone failure reported success");
+    NSCAssert([[NSData dataWithContentsOfURL:dest] isEqual:old],@"clone failure discarded the old destination");
+    cloneFailure=ENOTSUP;
+    syncFailure=YES;
+    NSCAssert(![nav copyDisk:source to:dest replace:YES],@"ignored fsync failure");
+    syncFailure=NO;
+    modeFailure=YES;
+    NSCAssert(![nav copyDisk:source to:dest replace:YES],@"ignored chmod failure");
+    modeFailure=NO;
+    NSCAssert(![nav copyDisk:source to:dest replace:NO],@"overwrote exclusive destination");
+    NSCAssert([[NSData dataWithContentsOfURL:dest] isEqual:old],@"old bytes changed");
+    NSCAssert([nav copyDisk:source to:dest replace:YES],@"unsupported clone needs fallback");
+    struct stat st;
+    NSCAssert(!stat(dest.fileSystemRepresentation,&st) && (st.st_mode&0777)==0600 &&
+              [[NSData dataWithContentsOfURL:dest] isEqual:fresh],@"wrong fallback bytes or mode");
+    NSCAssert([fm contentsOfDirectoryAtPath:dir.path error:nil].count==2,@"temporary files leaked");
+    cloneFailure=0;
+    fixtureHome=dir.path;
+    NSCAssert([sessionDir().path hasPrefix:[dir.path stringByAppendingString:@"/"]],@"not isolated");
+    NSCAssert([fm createDirectoryAtURL:sessionDir() withIntermediateDirectories:YES attributes:nil error:nil],@"lab");
+    NSURL *backup=[sessionDir() URLByAppendingPathComponent:@"data-backup.img"];
+    NSURL *seed=[asset(@"preview5") URLByAppendingPathComponent:@"seed.img"];
+    NSCAssert([seed.URLByResolvingSymlinksInPath.path hasPrefix:
+              [dir.URLByResolvingSymlinksInPath.path stringByAppendingString:@"/"]],@"seed outside fixture");
+    NSCAssert([fresh writeToURL:sessionDisk() atomically:NO] && [old writeToURL:backup atomically:NO] &&
+              [old writeToURL:seed atomically:NO],@"lab files");
+    DiskProbe *probe=[DiskProbe new];DiskState *state=[DiskState new];vm=(id)state;
+    for(NSNumber *value in @[@(VZVirtualMachineStatePaused),@(VZVirtualMachineStateRunning),@(VZVirtualMachineStateStarting)]){
+        state.state=value.integerValue;
+        [probe backupData:nil];[probe restoreData:nil];[probe resetData:nil];
+        NSCAssert(!confirmations && [[NSData dataWithContentsOfURL:backup] isEqual:old] &&
+                  [[NSData dataWithContentsOfURL:sessionDisk()] isEqual:fresh],@"non-stopped access");
+    }
+    state.state=VZVirtualMachineStateStopped;
+    probe.failSafety=YES;
+    [probe restoreData:nil];
+    NSCAssert([[NSData dataWithContentsOfURL:sessionDisk()] isEqual:fresh] &&
+              [probe.message isEqual:@"Salinan pengaman gagal"],@"restore ignored failed safety copy");
+    probe.message=nil;
+    [probe resetData:nil];
+    NSCAssert([[NSData dataWithContentsOfURL:sessionDisk()] isEqual:fresh] &&
+              [probe.message isEqual:@"Salinan pengaman gagal"],@"reset ignored failed safety copy");
+    probe.failSafety=NO;
+    [probe restoreData:nil];
+    NSCAssert([[NSData dataWithContentsOfURL:sessionDisk()] isEqual:old] &&
+              [[NSData dataWithContentsOfURL:[sessionDir() URLByAppendingPathComponent:@"data-before-restore.img"]] isEqual:fresh],@"restore");
+    NSCAssert([fresh writeToURL:sessionDisk() atomically:NO],@"reset fixture");
+    [probe resetData:nil];
+    NSCAssert([[NSData dataWithContentsOfURL:sessionDisk()] isEqual:old] &&
+              [[NSData dataWithContentsOfURL:[sessionDir() URLByAppendingPathComponent:@"data-before-reset.img"]] isEqual:fresh],@"reset");
+    NSURL *prev=[sessionDir() URLByAppendingPathComponent:@"data-backup.prev.img"];
+    NSData *prior=[@"prior generation" dataUsingEncoding:NSUTF8StringEncoding];
+    NSCAssert([prior writeToURL:prev atomically:NO] && [fresh writeToURL:sessionDisk() atomically:NO],@"rotation fixture");
+    cloneFailure=ENOSPC;
+    [probe backupData:nil];
+    NSCAssert([[NSData dataWithContentsOfURL:backup] isEqual:old] &&
+              [[NSData dataWithContentsOfURL:prev] isEqual:prior],@"early rotation");
+    cloneFailure=0;
+    failPublish=backup;
+    [probe backupData:nil];
+    NSCAssert(!failPublish && [probe.message isEqual:@"Cadangan gagal"] &&
+              [[NSData dataWithContentsOfURL:backup] isEqual:old] &&
+              [[NSData dataWithContentsOfURL:prev] isEqual:prior],@"late publish lost a generation");
+    failPublish=backup;failRollback=prev;
+    [probe backupData:nil];
+    NSCAssert(rescue && [probe.detail containsString:rescue.path] &&
+              [[NSData dataWithContentsOfURL:rescue] isEqual:prior] &&
+              [[NSData dataWithContentsOfURL:backup] isEqual:old],@"missing rollback rescue");
+    NSCAssert(!rename(rescue.fileSystemRepresentation,prev.fileSystemRepresentation),@"restore fixture");
+    [probe backupData:nil];
+    NSCAssert([[NSData dataWithContentsOfURL:backup] isEqual:fresh] &&
+              [[NSData dataWithContentsOfURL:prev] isEqual:old],@"missing previous backup");
+    NSCAssert([prior writeToURL:backup atomically:NO] && [prior writeToURL:seed atomically:NO],@"wrong size fixture");
+    [probe restoreData:nil];[probe resetData:nil];
+    NSCAssert([[NSData dataWithContentsOfURL:sessionDisk()] isEqual:fresh],@"replaced session with wrong size");
+    vm=nil; // Keep the isolated path for the remaining settings tests.
+    NSCAssert([fm removeItemAtURL:dir error:nil],@"scratch cleanup");
+    puts("Disk replacement checks OK");
+}
 int main(void){@autoreleasepool{
     [NSApplication sharedApplication];
-    for(NSString *key in @[@"PauseCovered",@"DisplayWidth",@"MemoryMiB",@"Detail",@"ExtraRAM",@"HidePointer",@"ExtraCore"])
+    diskTests();
+    for(NSString *key in @[@"PauseCovered",@"DisplayWidth",@"MemoryMiB",@"Detail",@"ExtraRAM",@"HidePointer",@"ExtraCore",@"EcoProfile",@"Landscape",@"KeepAwake",@"TestingMode",@"KeepRunning"])
         [prefs() removeObjectForKey:key];
     NSWindow *w=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,360,640) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     TraceDisplay *v=[[TraceDisplay alloc]initWithFrame:w.contentView.bounds];
@@ -35,6 +200,8 @@ int main(void){@autoreleasepool{
     move(n,update,NSMakePoint(80,120));NSCAssert(!cursor.hidden,@"pointer absent");
     move(n,update,NSMakePoint(-1,120));NSCAssert(cursor.hidden,@"pointer outside");
     if(![n respondsToSelector:NSSelectorFromString(@"refreshPointer")] || ![n respondsToSelector:NSSelectorFromString(@"back:")]){fprintf(stderr,"no focus restore or Back action\n");return 19;}
+    if(![n respondsToSelector:NSSelectorFromString(@"wakeScreen:")] || ![n respondsToSelector:@selector(windowShouldClose:)]){fprintf(stderr,"wake still types or close is abrupt\n");return 31;}
+    if(![n respondsToSelector:NSSelectorFromString(@"pasteToGuest:")] || ![n respondsToSelector:NSSelectorFromString(@"showDiagnostics:")]){fprintf(stderr,"missing paste or diagnostics\n");return 32;}
     SEL toggle=NSSelectorFromString(@"toggleRail:");
     NSCAssert([n respondsToSelector:toggle],@"no collapsible navigation");
     void (*act)(id,SEL,id)=(void *)[n methodForSelector:toggle];
@@ -86,6 +253,10 @@ int main(void){@autoreleasepool{
     [timer fire];NSCAssert([[n valueForKey:@"coveredReady"] boolValue],@"no pause request");
     [covered performClick:nil];
     NSCAssert(![[n valueForKey:@"coveredReady"] boolValue],@"pause stuck after opt-out");
+    NSButton *keepAwake=[prefsPanel.contentView viewWithTag:730];
+    NSButton *testing=[prefsPanel.contentView viewWithTag:731];
+    if(!keepAwake || !testing){fprintf(stderr,"missing keep-awake or testing mode\n");return 33;}
+    NSCAssert(keepAwake.state==NSControlStateValueOff && testing.state==NSControlStateValueOff,@"testing defaults changed");
     for(NSView *first in prefsPanel.contentView.subviews){
         NSCAssert(NSContainsRect(prefsPanel.contentView.bounds, first.frame),@"clipped control: %@",first);
         for(NSView *other in prefsPanel.contentView.subviews)if(first!=other)
@@ -113,8 +284,12 @@ int main(void){@autoreleasepool{
     if(!home.image || !recent.image || !pause.image || ![rail viewWithTag:724]){fprintf(stderr,"missing Android navigation or VM controls\n");return 22;}
     PowerProbe *power=[PowerProbe new];vm=(id)power;v.trace=[NSMutableArray array];[n syncPower];
     [home performClick:nil];[recent performClick:nil];
-    NSArray *chords=@[@"meta+",@4,@(-4),@"meta-",@"meta+",@48,@(-48),@"meta-"];
+    NSArray *chords=@[@"meta+",@55,@4,@(-4),@(-55),@"meta-",@"alt+",@58,@48,@(-48),@(-58),@"alt-"];
     NSCAssert([v.trace isEqual:chords],@"modifier leak or wrong guest keys %@",v.trace);
+    NSButton *wake=[rail viewWithTag:49];
+    [wake performClick:nil];
+    NSCAssert(![v.trace containsObject:@49],@"wake must not inject Space");
+    v.trace=[chords mutableCopy];
     NSMenu *more=[n valueForKey:@"toolsMenu"];
     for(NSNumber *key in @[@48,@36,@49,@123,@124,@125,@126])NSCAssert([more itemWithTag:key.integerValue],@"lost alternate key");
     n.busy=YES;[pause performClick:nil];NSCAssert(!power.sleeping,@"paused while USB busy");

@@ -1,30 +1,118 @@
-# Gawai Phone · Native
+# Gawai Phone
 
-Gawai Phone menjalankan LineageOS 24 (Android 17, x86_64) di Mac Intel lewat Apple Virtualization.framework. Antarmuka macOS memakai AppKit. Modul Rust menyiapkan media USB virtual untuk mengirim APK ke Android.
+Gawai Phone is an experimental open-source host for **LineageOS 24 (Android 17)**.
+The shared core is Rust: USB APK packaging, host detection, and QEMU launch.
+macOS also keeps the original AppKit + Virtualization.framework Phone window.
 
-**Mulai dari [kode utama Gawai Phone](native/lineage24/enforcing/devfix/preview.m)** untuk melihat cara aplikasi membuat mesin virtual, menampilkan layar ponsel, dan menangani input.
+The long-term goal is a very light Android 17 environment. A Git clone is not a
+complete installer: guest images are downloaded and hash-checked, not stored in
+git.
 
-| Yang mau dilihat | Kode |
-| --- | --- |
-| Jendela, input, navigasi, jeda dan konfigurasi VM | [preview.m](native/lineage24/enforcing/devfix/preview.m) · [tes UI](native/lineage24/enforcing/devfix/test_phone_ui.m) |
-| Pengiriman APK melalui USB baca-saja | [apk_disk.rs](native/lineage24/enforcing/devfix/apk_disk.rs) · [tes FAT](native/lineage24/enforcing/devfix/test_apk_disk.py) |
-| Penyiapan dan pemeriksaan media | [phone_image.py](native/lineage24/enforcing/devfix/phone_image.py) · [vz_profile.py](native/lineage24/enforcing/devfix/vz_profile.py) · [preview.sh](native/lineage24/enforcing/devfix/preview.sh) |
-| Pengujian lokasi | [GPS Test](native/lineage24/gps/Main.java) · [GPS Monitor](native/lineage24/gps/monitor/Main.java) · [GPS Drive](native/lineage24/gps/drive/Playback.java) |
-| Pengukuran CPU dan memori | [lineage_metrics.py](scripts/lineage_metrics.py) |
+**Ringkasan (Indonesia).** Gawai bisa dibangun di Mac, Linux, dan Windows.
+Linux memakai QEMU. Jika KVM tidak ada, host memberi peringatan dan memakai TCG.
+Windows memakai QEMU WHPX, atau TCG jika Hypervisor Platform tidak aktif.
+Image Android tidak disertakan. SELinux tetap enforcing. Uji asap headless:
+`./scripts/smoke.sh` di Linux, `.\scripts\smoke.ps1` di Windows.
 
-## Menjalankan pemeriksaan tanpa menyalakan Android
+## What works where
 
-Dari direktori utama di Mac dengan Python 3:
+| Host | Backend | Status in this tree |
+| --- | --- | --- |
+| Intel Mac | Virtualization.framework app | Existing Phone UI; needs local media and a Mac to boot |
+| Apple Silicon Mac | Universal Phone app and ARM64 EFI helper | Phone app rejects x86_64 VZ; ARM64 boot is unverified |
+| Linux x86_64 | QEMU KVM or TCG | Host builds and runs; TCG fallback is automatic |
+| Linux aarch64 | QEMU virt KVM or TCG | Pinned LineageOS 24 ARM64 guest; smoke: `./scripts/smoke_arm64.sh` |
+| Windows x86_64 | QEMU WHPX or TCG | Host builds; WHPX if Hypervisor Platform works, otherwise TCG |
+
+Details: [docs/SUPPORT.md](docs/SUPPORT.md).
+
+## Requirements
+
+Common: Python 3, Rust, Git.
+
+- **Linux smoke / QEMU:** `qemu-system-x86_64`, `adb`, `bsdtar`, `liblz4`,
+  `aapt`, `apksigner`, `zipalign`, JDK `keytool`. See [docs/SMOKE.md](docs/SMOKE.md).
+- **Linux ARM64 / Apple Silicon guest:** `qemu-system-aarch64`, AAVMF or
+  `qemu-efi-aarch64`, `qemu-img`. See [docs/ARM64.md](docs/ARM64.md).
+- **Intel Mac app:** Xcode clang, Virtualization.framework, macOS 15+ for USB.
+- **Windows:** Windows 10 2004+ or Windows 11, Rust (MSVC recommended),
+  Python 3, and QEMU. WHPX needs the Windows Hypervisor Platform feature.
+  Details: [docs/WINDOWS.md](docs/WINDOWS.md).
+
+Guest media: [docs/MEDIA.md](docs/MEDIA.md). Default interactive launch stays
+offline. The smoke test opens ADB on `127.0.0.1` only.
+
+## Build and test
 
 ```sh
-(cd scripts && python3 -B -m unittest test_lineage_metrics)
-(cd native/lineage24/enforcing/devfix && python3 -B -m unittest test_preview test_phone_nodes test_trace test_readiness test_probe_status test_disk test_vz_profile)
+git clone https://github.com/Maftuuh1922/Gawai.git
+cd Gawai
+./scripts/test.sh
+cargo build --release -p gawai-host -p gawai-apk
+./target/release/gawai detect
 ```
 
-## Batas build 8
+Linux install:
 
-- **Belum ada pemasang mandiri.** Untuk merakit aplikasi, `preview.sh` membutuhkan Clang dan Rust, direktori kerja `$HERMES_HOME/cache/scratch`, kernel, ISO, ramdisk yang sudah disesuaikan, driver, serta APK lokal dengan hash yang sesuai. Kloning kode saja belum cukup untuk boot.
-- **Isolasi.** Android berjalan tanpa jaringan, ADB, atau folder bersama. Jalankan satu VM saja. Image, data pengguna, kunci, APK hasil build, dan log tidak disertakan.
-- **Performa.** Android Files masih dapat memakai CPU tinggi. Ukur layar Home dan Files secara terpisah, bukan saat VM dijeda.
-- **Navigasi.** Tombol aplikasi terakhir terkadang kembali ke Home. Tampilan daftar aplikasi dan mode layar terbagi masih perlu diuji.
-- **GPS.** Ikuti [panduan pengujian lokasi](native/lineage24/gps/README.md). Keberhasilan instalasi tidak membuktikan aplikasi lain menerima koordinat.
+```sh
+./scripts/install-linux.sh
+```
+
+Windows install:
+
+```powershell
+.\scripts\install-windows.ps1 -InstallQemu
+.\scripts\test.ps1
+.\target\release\gawai.exe detect --guest x86_64
+```
+
+Windows portable zip, without QEMU or guest images:
+
+```powershell
+.\scripts\package-windows.ps1
+```
+
+Headless smoke (build, fetch image, boot, ADB, install APK, shutdown):
+
+```sh
+./scripts/smoke.sh
+./scripts/smoke_arm64.sh
+```
+
+Windows:
+
+```powershell
+.\scripts\smoke.ps1
+```
+
+Intel Mac app:
+
+```sh
+./scripts/doctor.sh
+./native/lineage24/enforcing/devfix/preview.sh
+```
+
+## Environment
+
+| Variable | Purpose |
+| --- | --- |
+| `GW_MEDIA_ROOT` | Guest media cache |
+| `GW_MEMORY_MIB` | Guest RAM. Interactive default 1536. Smoke default 3072 |
+| `GW_CPUS` | Guest vCPUs, default 2 |
+| `GW_SMOKE_TIMEOUT` | Smoke wait, default 1800 seconds |
+| `GW_PREVIEW_DEST` | Mac app install path |
+| `GW_CODESIGN_IDENTITY` | Optional Mac signing identity; default ad-hoc |
+
+## Known limitations
+
+- SELinux stays enforcing. The upstream ISO GRUB entry is permissive; Gawai
+  does not boot that entry.
+- No public ADB, shared folder, or guest NIC on the default interactive path.
+- Apple Silicon cannot boot the x86_64 Phone image. Use the ARM64 guest.
+- ARM64 first boot on TCG is slow. Native AArch64 KVM is the supported fast path.
+- Host unit tests do not prove Home, GPS, or Files performance.
+
+## License
+
+Apache License 2.0 for Gawai source. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Android images keep their own licenses and are not redistributed here.

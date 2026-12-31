@@ -2,12 +2,23 @@
 set -eu
 umask 077
 cd "$(dirname "$0")"
-export JAVA_HOME="${JAVA_HOME:-$HOME/Library/Android/runtime/jdk21/Contents/Home}"
-sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+if [ -z "${JAVA_HOME:-}" ]; then
+  if [ -d "$HOME/Library/Android/runtime/jdk21/Contents/Home" ]; then
+    JAVA_HOME="$HOME/Library/Android/runtime/jdk21/Contents/Home"
+  elif command -v javac >/dev/null 2>&1; then
+    JAVA_HOME=$(dirname "$(dirname "$(command -v javac)")")
+  fi
+fi
+export JAVA_HOME
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 export PATH="$JAVA_HOME/bin:$sdk/build-tools/35.0.0:$PATH"
 api="$sdk/platforms/android-35/android.jar"
-export TMPDIR="${HERMES_HOME:?}/cache/scratch/"
-w=$(mktemp -d "${TMPDIR}gpsmon.XXXXXXXX")
+if [ ! -f "$api" ]; then
+  echo "Android SDK platform 35 not found. Set ANDROID_HOME." >&2
+  exit 2
+fi
+scratch=${TMPDIR:-/tmp}
+w=$(mktemp -d "$scratch/gpsmon.XXXXXXXX")
 trap 'rm -f "$w/local.p12"' EXIT
 mkdir -p out "$w/test" "$w/classes"
 javac --release 11 -d "$w/test" FixGate.java FixGateTest.java
@@ -27,4 +38,4 @@ zipalign -c 4 "$w/monitor.apk"
 python3 -B check_apk.py "$w/monitor.apk"
 dest=out/Gawai-GPS-Monitor.apk
 if [[ -e "$dest" ]]; then dest="$w/monitor.apk"; else mv "$w/monitor.apk" "$dest"; fi
-shasum -a 256 "$dest"
+if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$dest"; else sha256sum "$dest"; fi

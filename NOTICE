@@ -1,0 +1,29 @@
+Gawai Phone
+Copyright 2026 Gawai contributors
+
+This product includes software developed for the Gawai Phone host:
+an AppKit / Virtualization.framework runner, a Rust USB FAT writer,
+media-preparation scripts, and optional Android GPS test applications.
+
+The Apache License 2.0 in LICENSE applies to the Gawai source in this
+repository. It does not grant rights to redistribute third-party Android
+images, kernels, vendor drivers, or SDK tools.
+
+Third-party artifacts that a local build may download or consume, and that
+this repository does not ship:
+
+- Unofficial LineageOS 24.0 / Android 17 Generic x86_64 live media published
+  by IzumiSenaSora/Generic_X86_64, tag
+  lineage-24.0-20261122-UNOFFICIAL-0xCAFEBABE-Generic_x86_64-live.
+  Android, LineageOS, and related firmware remain under their own licenses.
+- Unofficial LineageOS 24.0 / Android 17 virtio_arm64only media published
+  by jqssun/android-lineage-qemu, tag v2026.12.17. Gawai downloads and
+  hash-checks those artifacts and does not redistribute them.
+- Apple Virtualization.framework, AppKit, and related macOS SDKs.
+- Android SDK build-tools, platform APIs, and a JDK used only to compile
+  the optional GPS helper APKs.
+
+Adapted LineageOS init snippets in native/lineage24/enforcing/devfix/phone_image.py
+and vz_profile.py retain their original Apache-2.0 notices.
+
+Do not add disk images, signing identities, keystores, or user data to git.
