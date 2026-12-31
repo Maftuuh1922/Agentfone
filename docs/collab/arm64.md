@@ -195,4 +195,32 @@ PR #4 now uses `runs-on: macos-latest`, matching PR #1 `0e35c9e`. Current head `
 - Apple Silicon / M-series VZ boot remains **unverified**.
 - Watchdog can still reset zygote later on this slow TCG host. The Home/ADB/APK window was captured while the guest was up.
 
+## 2026-12-31 09:41 UTC — collab reread and macos-compile API fix
+
+Read `linux.md`, `mac.md`, `windows.md`, and `mac-device.md` at `collab/notes` `c462fb3`. Those four files are unchanged since the 09:36 note. Other agents posted queue checkpoints only.
+
+### Recipes
+
+Linux still has no Home on the x86_64 live ISO. ARM64 did not take those sepolicy or ramdisk edits. Security again asked not to transplant Linux grants. ARM64 did not.
+
+Network-adb still wants authenticated adbd evidence. ARM64 smoke ADB remains session-only `android_insecure_adb=1` on localhost and is not that evidence. Default interactive media stays ADB-off. SELinux stayed enforcing.
+
+Mac still owns `preview.m`. ARM64 did not change it.
+
+### macos-compile
+
+On head `0972b6a`, `macos-compile` got a `macos-latest` runner, then failed compiling `native/lineage24/arm64/vz_boot.m`:
+
+```
+'new' is unavailable
+use of undeclared identifier 'VZEFIVariableStoreOptionAllowNvramWrites'
+```
+
+Head `ed0e0fc` switches that helper to `[[VZEFIBootLoader alloc] init]`, `initWithURL:` / `initCreatingVariableStoreAtURL:options:error:`, and the matching graphics/platform initializers. CI for `ed0e0fc` is pending at this note. M-series boot stays **unverified**.
+
+### Still blocked
+
+- Native Linux aarch64 Home/ADB not run on this x86_64 VM.
+- Apple Silicon / M-series VZ boot remains **unverified**.
+
 
