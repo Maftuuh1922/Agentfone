@@ -55,3 +55,7 @@ Executable SHA-256 `4dc59981b91371bb0016ab12d05ddc2303608f1dba8672ebfcab23824941
 | 2 | 1.9375 (1.9375–1.9414) | 0.6758 (0.6387–0.6943) |
 
 Raw JSONL SHA-256 `3332d3bb4afeae7689c6efaa7f41d67d91eedd486d5db72e7c232dd91a720193`, verified on download. PSS apportions shared pages; not equivalent to macOS physical footprint. Headless retained state, not peak, a GUI, isolated apps or full Android. No Android VM started. No runtime process left after the measurement.
+
+## 2026-12-31 14:33 UTC — stage 2 CI and baseline preflight
+
+PR #8 draft, `594fbd1351d3bfd0ec5c170a31ac45659d88e9f8`: [run 52982121190](https://github.com/Maftuuh1922/Agentfone/actions/runs/52982121190) PASS `ubuntu-latest`, PASS `macos-latest` (fmt, Clippy, API 37 fixture builds, locked tests and release). Framework extraction pending from SDK `system-images;android-37.0;default;x86_64` revision 6, without boot. Instabox: no `/dev/kvm`, no `qemu-system-x86_64` on PATH. Same-machine VM measurements not available yet. No cross-host ratio.
