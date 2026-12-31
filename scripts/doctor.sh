@@ -26,8 +26,7 @@ if [ "$os" != Darwin ]; then
   say "note  booting the guest requires an Intel Mac; this host can still run unit tests"
 fi
 if [ "$os" = Darwin ] && [ "$arch" != x86_64 ]; then
-  say "unsupported  Apple Silicon cannot run this x86_64 Android guest image"
-  fail=1
+  say "note  Apple Silicon can build the universal Phone app; Virtualization.framework cannot boot the current x86_64 guest"
 fi
 
 need python3

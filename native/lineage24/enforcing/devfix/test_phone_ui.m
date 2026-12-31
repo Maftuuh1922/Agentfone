@@ -6,7 +6,12 @@
 @property(nonatomic,strong) NSMutableArray *trace;
 @end
 @implementation TraceDisplay
-- (void)flagsChanged:(NSEvent *)event {[self.trace addObject:(event.modifierFlags & NSEventModifierFlagCommand)?@"meta+":@"meta-"];}
+- (void)flagsChanged:(NSEvent *)event {
+    if(event.modifierFlags & NSEventModifierFlagCommand)[self.trace addObject:@"meta+"];
+    else if(event.modifierFlags & NSEventModifierFlagOption)[self.trace addObject:@"alt+"];
+    else if(event.keyCode==58)[self.trace addObject:@"alt-"];
+    else [self.trace addObject:@"meta-"];
+}
 - (void)keyDown:(NSEvent *)event {[self.trace addObject:@(event.keyCode)];}
 - (void)keyUp:(NSEvent *)event {[self.trace addObject:@(-(int)event.keyCode)];}
 @end
@@ -22,7 +27,7 @@
 @end
 int main(void){@autoreleasepool{
     [NSApplication sharedApplication];
-    for(NSString *key in @[@"PauseCovered",@"DisplayWidth",@"MemoryMiB",@"Detail",@"ExtraRAM",@"HidePointer",@"ExtraCore"])
+    for(NSString *key in @[@"PauseCovered",@"DisplayWidth",@"MemoryMiB",@"Detail",@"ExtraRAM",@"HidePointer",@"ExtraCore",@"EcoProfile",@"Landscape",@"KeepAwake",@"TestingMode",@"KeepRunning"])
         [prefs() removeObjectForKey:key];
     NSWindow *w=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,360,640) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     TraceDisplay *v=[[TraceDisplay alloc]initWithFrame:w.contentView.bounds];
@@ -35,6 +40,8 @@ int main(void){@autoreleasepool{
     move(n,update,NSMakePoint(80,120));NSCAssert(!cursor.hidden,@"pointer absent");
     move(n,update,NSMakePoint(-1,120));NSCAssert(cursor.hidden,@"pointer outside");
     if(![n respondsToSelector:NSSelectorFromString(@"refreshPointer")] || ![n respondsToSelector:NSSelectorFromString(@"back:")]){fprintf(stderr,"no focus restore or Back action\n");return 19;}
+    if(![n respondsToSelector:NSSelectorFromString(@"wakeScreen:")] || ![n respondsToSelector:@selector(windowShouldClose:)]){fprintf(stderr,"wake still types or close is abrupt\n");return 31;}
+    if(![n respondsToSelector:NSSelectorFromString(@"pasteToGuest:")] || ![n respondsToSelector:NSSelectorFromString(@"showDiagnostics:")]){fprintf(stderr,"missing paste or diagnostics\n");return 32;}
     SEL toggle=NSSelectorFromString(@"toggleRail:");
     NSCAssert([n respondsToSelector:toggle],@"no collapsible navigation");
     void (*act)(id,SEL,id)=(void *)[n methodForSelector:toggle];
@@ -86,6 +93,10 @@ int main(void){@autoreleasepool{
     [timer fire];NSCAssert([[n valueForKey:@"coveredReady"] boolValue],@"no pause request");
     [covered performClick:nil];
     NSCAssert(![[n valueForKey:@"coveredReady"] boolValue],@"pause stuck after opt-out");
+    NSButton *keepAwake=[prefsPanel.contentView viewWithTag:730];
+    NSButton *testing=[prefsPanel.contentView viewWithTag:731];
+    if(!keepAwake || !testing){fprintf(stderr,"missing keep-awake or testing mode\n");return 33;}
+    NSCAssert(keepAwake.state==NSControlStateValueOff && testing.state==NSControlStateValueOff,@"testing defaults changed");
     for(NSView *first in prefsPanel.contentView.subviews){
         NSCAssert(NSContainsRect(prefsPanel.contentView.bounds, first.frame),@"clipped control: %@",first);
         for(NSView *other in prefsPanel.contentView.subviews)if(first!=other)
@@ -113,8 +124,12 @@ int main(void){@autoreleasepool{
     if(!home.image || !recent.image || !pause.image || ![rail viewWithTag:724]){fprintf(stderr,"missing Android navigation or VM controls\n");return 22;}
     PowerProbe *power=[PowerProbe new];vm=(id)power;v.trace=[NSMutableArray array];[n syncPower];
     [home performClick:nil];[recent performClick:nil];
-    NSArray *chords=@[@"meta+",@4,@(-4),@"meta-",@"meta+",@48,@(-48),@"meta-"];
+    NSArray *chords=@[@"meta+",@55,@4,@(-4),@(-55),@"meta-",@"alt+",@58,@48,@(-48),@(-58),@"alt-"];
     NSCAssert([v.trace isEqual:chords],@"modifier leak or wrong guest keys %@",v.trace);
+    NSButton *wake=[rail viewWithTag:49];
+    [wake performClick:nil];
+    NSCAssert(![v.trace containsObject:@49],@"wake must not inject Space");
+    v.trace=[chords mutableCopy];
     NSMenu *more=[n valueForKey:@"toolsMenu"];
     for(NSNumber *key in @[@48,@36,@49,@123,@124,@125,@126])NSCAssert([more itemWithTag:key.integerValue],@"lost alternate key");
     n.busy=YES;[pause performClick:nil];NSCAssert(!power.sleeping,@"paused while USB busy");

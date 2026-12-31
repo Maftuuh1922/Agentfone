@@ -68,12 +68,61 @@ jobs:
             native/lineage24/enforcing/devfix/apk_disk.rs -o "$work/libdrop.a"
           clang -O2 -fobjc-arc -Wall -Wextra -Werror \
             -framework QuartzCore -framework Cocoa -framework Virtualization \
-            -framework UniformTypeIdentifiers -Wl,-dead_strip \
+            -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip \
             native/lineage24/enforcing/devfix/preview.m "$work/libdrop.a" \
             -o "$work/GawaiPreview"
           clang -O2 -fobjc-arc -Wall -Wextra -Werror \
             -framework QuartzCore -framework Cocoa -framework Virtualization \
-            -framework UniformTypeIdentifiers -Wl,-dead_strip \
+            -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip \
             native/lineage24/enforcing/devfix/test_phone_ui.m "$work/libdrop.a" \
             -o "$work/test-ui"
           "$work/test-ui"
+          "$work/GawaiPreview" --check-host || test "$?" -eq 71
+
+  macos-phone:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build universal Phone objects and run host tests
+        run: |
+          set -eu
+          (
+            cd scripts
+            python3 -B -m unittest test_measure test_mac_host
+          )
+          (
+            cd native/lineage24/enforcing/devfix
+            python3 -B -m unittest test_preview test_apk_disk
+          )
+          work=$(mktemp -d)
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+          rustc --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort \
+            --target x86_64-apple-darwin native/lineage24/enforcing/devfix/apk_disk.rs -o "$work/libdrop-x86_64.a"
+          rustc --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort \
+            --target aarch64-apple-darwin native/lineage24/enforcing/devfix/apk_disk.rs -o "$work/libdrop-arm64.a"
+          lipo -create "$work/libdrop-x86_64.a" "$work/libdrop-arm64.a" -o "$work/libdrop.a"
+          clang -O2 -arch x86_64 -arch arm64 -fobjc-arc -Wall -Wextra -Werror \
+            -framework QuartzCore -framework Cocoa -framework Virtualization \
+            -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip \
+            native/lineage24/enforcing/devfix/preview.m "$work/libdrop.a" \
+            -o "$work/GawaiPreview"
+          lipo -info "$work/GawaiPreview"
+          clang -O2 -fobjc-arc -Wall -Wextra -Werror \
+            -framework QuartzCore -framework Cocoa -framework Virtualization \
+            -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip \
+            native/lineage24/enforcing/devfix/test_phone_ui.m "$work/libdrop-arm64.a" \
+            -o "$work/test-ui"
+          "$work/test-ui"
+          "$work/GawaiPreview" --check-host || test "$?" -eq 71
+          /bin/bash --version | grep -F 'version 3.2'
+          if /bin/bash -c 'set -eu; empty=(); printf "%s\n" "${empty[@]}"'; then
+            echo "stock /bin/bash did not reject an empty array under set -u" >&2
+            exit 1
+          fi
+          /bin/bash scripts/test_preview_nounset.sh
+          grep -F 'androidboot.selinux=enforcing' native/lineage24/enforcing/devfix/preview.m
+          grep -F 'c.networkDevices=@[]' native/lineage24/enforcing/devfix/preview.m

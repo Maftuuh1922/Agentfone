@@ -1,8 +1,10 @@
 #include <sys/clonefile.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #import <Cocoa/Cocoa.h>
 #import <Virtualization/Virtualization.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -65,6 +67,92 @@ static NSURL *monitorAPK(void){
     return [NSBundle.mainBundle URLForResource:@"Gawai-GPS-Monitor" withExtension:@"apk"];
 }
 static BOOL validMonitor(NSURL *url){return url && matches(url,@"f1199d72fb877ffc96eb3db6d6c88ad9ad6281b63228eef5f7815499c8245b22");}
+
+static NSURL *asset(NSString *name);
+static NSPipe *serialPipe;
+static NSFileHandle *serialLog;
+static unsigned long long serialBytes;
+static BOOL androidReady;
+static NSString *serialTail;
+static IOPMAssertionID awakeAssertion;
+static BOOL shuttingDown;
+
+static BOOL intelGuestSupported(void){
+#if defined(__x86_64__)
+    return YES;
+#else
+    return NO;
+#endif
+}
+static NSString *hostArch(void){
+#if defined(__arm64__)
+    return @"arm64";
+#else
+    return @"x86_64";
+#endif
+}
+static NSURL *sessionDir(void){
+    return [asset(@"preview5") URLByAppendingPathComponent:@"phone-v1"];
+}
+static NSURL *sessionDisk(void){
+    return [sessionDir() URLByAppendingPathComponent:@"data.img"];
+}
+static void rotateSerialIfNeeded(void){
+    if(serialBytes<4*1024*1024 || !serialLog)return;
+    [serialLog closeFile];
+    NSURL *log=[sessionDir() URLByAppendingPathComponent:@"serial.log"];
+    NSURL *old=[sessionDir() URLByAppendingPathComponent:@"serial.log.1"];
+    [[NSFileManager defaultManager] removeItemAtURL:old error:nil];
+    [[NSFileManager defaultManager] moveItemAtURL:log toURL:old error:nil];
+    [[NSFileManager defaultManager] createFileAtPath:log.path contents:nil attributes:@{NSFilePosixPermissions:@0600}];
+    serialLog=[NSFileHandle fileHandleForWritingAtPath:log.path];
+    serialBytes=0;
+}
+static void noteSerialText(NSString *text){
+    if(!text.length)return;
+    serialTail=[(serialTail?:@"") stringByAppendingString:text];
+    if(serialTail.length>8000)serialTail=[serialTail substringFromIndex:serialTail.length-8000];
+    if([serialTail containsString:@"sys.boot_completed=1"] || [serialTail containsString:@"Boot is finished"])
+        androidReady=YES;
+}
+static void startSerialCapture(void){
+    serialPipe=[NSPipe pipe];
+    serialBytes=0;androidReady=NO;serialTail=@"";
+    NSFileManager *fm=NSFileManager.defaultManager;
+    [fm createDirectoryAtURL:sessionDir() withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil];
+    NSURL *log=[sessionDir() URLByAppendingPathComponent:@"serial.log"];
+    if(![fm fileExistsAtPath:log.path])
+        [fm createFileAtPath:log.path contents:nil attributes:@{NSFilePosixPermissions:@0600}];
+    serialLog=[NSFileHandle fileHandleForWritingAtPath:log.path];
+    [serialLog seekToEndOfFile];
+    serialPipe.fileHandleForReading.readabilityHandler=^(NSFileHandle *handle){
+        NSData *chunk=handle.availableData;
+        if(!chunk.length)return;
+        rotateSerialIfNeeded();
+        [serialLog writeData:chunk];
+        serialBytes+=chunk.length;
+        NSString *text=[[NSString alloc] initWithData:chunk encoding:NSUTF8StringEncoding];
+        if(!text)text=[[NSString alloc] initWithData:chunk encoding:NSISOLatin1StringEncoding];
+        noteSerialText(text);
+    };
+}
+static void setKeepAwake(BOOL on){
+    if(on && !awakeAssertion){
+        IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,
+            kIOPMAssertionLevelOn, CFSTR("Gawai Phone testing"), &awakeAssertion);
+    }else if(!on && awakeAssertion){
+        IOPMAssertionRelease(awakeAssertion);awakeAssertion=0;
+    }
+}
+static unsigned long long fileSize(NSURL *url){
+    struct stat st; if(lstat(url.fileSystemRepresentation,&st) || !S_ISREG(st.st_mode))return 0;
+    return (unsigned long long)st.st_size;
+}
+static unsigned long long volumeFreeBytes(NSURL *url){
+    NSDictionary *info=[[NSFileManager defaultManager] attributesOfFileSystemForPath:url.path error:nil];
+    return [info[NSFileSystemFreeSize] unsignedLongLongValue];
+}
+
 static NSURL *makeMedia(NSURL *source,BOOL pair){
     if(pair && (![source isEqual:gpsAPK()] || !validGPS(source) || !validMonitor(monitorAPK())))return nil;
     if(!source.isFileURL)return nil;
@@ -89,6 +177,74 @@ static VZUSBMassStorageDevice *usbDisk(NSURL *image,NSError **err){
     return [[VZUSBMassStorageDevice alloc]initWithConfiguration:c];
 }
 
+// One user-chosen file on a read-only FAT image. The guest never sees the Mac path.
+static BOOL writeTransferImage(NSURL *source, NSURL *image){
+    if(!source.isFileURL)return NO;
+    int in=open(source.fileSystemRepresentation,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK);
+    if(in<0)return NO;
+    struct stat st; if(fstat(in,&st)||!S_ISREG(st.st_mode)||st.st_size<=0||st.st_size>32*1024*1024){close(in);return NO;}
+    NSString *ext=source.pathExtension.uppercaseString;
+    if(ext.length<1 || ext.length>3)ext=@"BIN";
+    while(ext.length<3)ext=[ext stringByAppendingString:@" "];
+    char name[11]={'T','R','A','N','S','F','E','R',(char)[ext characterAtIndex:0],(char)[ext characterAtIndex:1],(char)[ext characterAtIndex:2]};
+    const uint32_t bytes=(uint32_t)st.st_size;
+    const uint16_t spc=8, fatSectors=64, rootSectors=32, reserved=1, fats=2;
+    const uint32_t clusters=(bytes+spc*512-1)/(spc*512);
+    // 8192 clusters * 8 sectors * 512 bytes covers the 32 MiB prompt.
+    if(clusters<1 || clusters>8192){close(in);return NO;}
+    const uint32_t dataSectors=clusters*spc;
+    const uint32_t total=reserved+fats*fatSectors+rootSectors+dataSectors;
+    const uint32_t lba=2048;
+    int out=open(image.fileSystemRepresentation,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+    if(out<0){close(in);return NO;}
+    if(ftruncate(out,(off_t)(lba+total)*512)){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+    unsigned char sector[512]; memset(sector,0,sizeof sector);
+    // Same partitioned layout as the APK USB disk. Android mounts sda1, not a bare superfloppy.
+    sector[450]=0x0e;
+    sector[454]=(unsigned char)(lba&0xff); sector[455]=(unsigned char)((lba>>8)&0xff);
+    sector[456]=(unsigned char)((lba>>16)&0xff); sector[457]=(unsigned char)((lba>>24)&0xff);
+    sector[458]=(unsigned char)(total&0xff); sector[459]=(unsigned char)((total>>8)&0xff);
+    sector[460]=(unsigned char)((total>>16)&0xff); sector[461]=(unsigned char)((total>>24)&0xff);
+    sector[510]=0x55; sector[511]=0xaa;
+    if(write(out,sector,512)!=512){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+    memset(sector,0,sizeof sector);
+    if(lseek(out,(off_t)lba*512,SEEK_SET)<0){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+    sector[0]=0xeb;sector[1]=0x3c;sector[2]=0x90; memcpy(sector+3,"MSDOS5.0",8);
+    sector[11]=0;sector[12]=2; sector[13]=(unsigned char)spc; sector[14]=1; sector[16]=2;
+    sector[17]=0;sector[18]=2; sector[21]=0xf8; sector[22]=(unsigned char)fatSectors; sector[24]=63; sector[26]=255;
+    sector[19]=(unsigned char)(total&0xff); sector[20]=(unsigned char)((total>>8)&0xff);
+    if(total>65535){
+        sector[32]=(unsigned char)(total&0xff); sector[33]=(unsigned char)((total>>8)&0xff);
+        sector[34]=(unsigned char)((total>>16)&0xff); sector[35]=(unsigned char)((total>>24)&0xff);
+    }
+    sector[28]=(unsigned char)(lba&0xff); sector[29]=(unsigned char)((lba>>8)&0xff);
+    sector[30]=(unsigned char)((lba>>16)&0xff); sector[31]=(unsigned char)((lba>>24)&0xff);
+    memcpy(sector+43,"GAWAI      ",11); memcpy(sector+54,"FAT16   ",8); sector[510]=0x55;sector[511]=0xaa;
+    if(write(out,sector,512)!=512){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+    unsigned char *fat=calloc(fatSectors,512); if(!fat){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+    fat[0]=0xf8;fat[1]=0xff;fat[2]=0xff;fat[3]=0xff;
+    for(uint32_t c=0;c<clusters;c++){
+        uint16_t next=(c+1==clusters)?0xffff:(uint16_t)(c+3);
+        fat[(c+2)*2]=(unsigned char)(next&0xff); fat[(c+2)*2+1]=(unsigned char)(next>>8);
+    }
+    for(int copy=0;copy<2;copy++) if(write(out,fat,fatSectors*512)!=(ssize_t)fatSectors*512){free(fat);close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+    free(fat);
+    unsigned char root[512]; memset(root,0,sizeof root);
+    memcpy(root,name,11); root[11]=0x21; root[26]=2; root[27]=0;
+    root[28]=(unsigned char)(bytes&0xff); root[29]=(unsigned char)((bytes>>8)&0xff);
+    root[30]=(unsigned char)((bytes>>16)&0xff); root[31]=(unsigned char)((bytes>>24)&0xff);
+    if(write(out,root,512)!=512){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+    unsigned char zero[512]; memset(zero,0,sizeof zero);
+    for(int i=1;i<rootSectors;i++) if(write(out,zero,512)!=512){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+    unsigned char buf[65536]; uint32_t left=bytes;
+    while(left){
+        ssize_t n=read(in,buf,left>sizeof buf?sizeof buf:left);
+        if(n<=0){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+        if(write(out,buf,(size_t)n)!=n){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
+        left-=(uint32_t)n;
+    }
+    close(in); fsync(out); close(out); chmod(image.fileSystemRepresentation,0400); return YES;
+}
 
 @interface Aim : NSView
 @end
@@ -116,6 +272,16 @@ static VZUSBMassStorageDevice *usbDisk(NSURL *image,NSError **err){
 - (void)mouseDown:(NSEvent *)event {
     [self.window makeFirstResponder:self];
     [super mouseDown:event];
+}
+- (void)mouseEntered:(NSEvent *)event {(void)event;[self.window makeFirstResponder:self];}
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    // The guest view otherwise swallows Command shortcuts before the menu sees them.
+    if((event.modifierFlags & NSEventModifierFlagCommand) && event.type==NSEventTypeKeyDown){
+        NSString *chars=event.charactersIgnoringModifiers.lowercaseString;
+        if([chars isEqualToString:@"b"] || [chars isEqualToString:@"1"] || [chars isEqualToString:@"2"])
+            return NO;
+    }
+    return [super performKeyEquivalent:event];
 }
 @end
 
@@ -155,16 +321,19 @@ static NSInteger indexOfValue(const NSInteger *choices, NSInteger value){
 }
 static GWProfile selectedProfile(void){
     NSUserDefaults *p=prefs();
+    if([p boolForKey:@"EcoProfile"]) return (GWProfile){360,2048,2};
     NSInteger width=[p objectForKey:@"DisplayWidth"]?[p integerForKey:@"DisplayWidth"]:([p boolForKey:@"Detail"]?540:432);
     NSInteger memory=[p objectForKey:@"MemoryMiB"]?[p integerForKey:@"MemoryMiB"]:([p boolForKey:@"ExtraRAM"]?3072:2560);
     return (GWProfile){widths[indexOfValue(widths,width)],memories[indexOfValue(memories,memory)],
         ([p boolForKey:@"ExtraCore"] && VZVirtualMachineConfiguration.maximumAllowedCPUCount>=3)?3:2};
 }
 static NSString *describeProfile(GWProfile p){
-    return [NSString stringWithFormat:@"%ld inti   ·   %ld × %ld   ·   %ld MiB",(long)p.cores,(long)p.width,(long)(p.width*16/9),(long)p.memoryMiB];
+    BOOL land=[prefs() boolForKey:@"Landscape"];
+    NSInteger w=land?p.width*16/9:p.width, h=land?p.width:p.width*16/9;
+    return [NSString stringWithFormat:@"%ld inti   ·   %ld × %ld   ·   %ld MiB",(long)p.cores,(long)w,(long)h,(long)p.memoryMiB];
 }
 
-@interface Navigation : NSObject
+@interface Navigation : NSObject <NSWindowDelegate>
 @property(nonatomic) GWProfile activeProfile;
 @property(nonatomic, weak) VZVirtualMachineView *display;
 @property(nonatomic) BOOL handlingBack;
@@ -185,6 +354,15 @@ static NSString *describeProfile(GWProfile p){
 @property(nonatomic,strong) NSURL *imageURL;
 @property(nonatomic,strong) Tool *package;
 @property(nonatomic) BOOL gpsPair;
+@property(nonatomic) BOOL scrollHeld;
+@property(nonatomic) NSPoint scrollPoint;
+@property(nonatomic,strong) NSTimer *awakeTimer;
+@property(nonatomic,strong) NSTimer *readyTimer;
+@property(nonatomic,copy) NSString *usbStatus;
+@property(nonatomic) BOOL closeApproved;
+- (void)layoutPhone;
+- (void)refreshPointer;
+- (void)syncPower;
 @end
 @implementation Navigation
 - (void)tell:(NSString *)title detail:(NSString *)text {
@@ -194,21 +372,23 @@ static NSString *describeProfile(GWProfile p){
 - (void)refreshUSB {
     [self syncPower];
     [self refreshPower];
-    NSString *hint=self.busy?@"Menyiapkan USB…":self.device?@"Lepas USB APK":@"Kirim APK melalui USB  ⌘O";
+    NSString *hint=self.usbStatus.length?self.usbStatus:(self.busy?@"Menyiapkan USB…":self.device?@"Lepas USB  ⌘O":@"Kirim APK melalui USB  ⌘O");
     self.package.toolTip=hint;[self.package setAccessibilityLabel:hint];
     self.package.contentTintColor=self.device?NSColor.systemMintColor:NSColor.labelColor;
     self.package.image=[NSImage imageWithSystemSymbolName:self.device?@"eject.fill":@"shippingbox" accessibilityDescription:hint];
 }
 - (void)finishUSB:(NSString *)failure {
-    self.busy=NO;[self refreshUSB];
+    self.busy=NO;
+    self.usbStatus=failure?[@"USB gagal: " stringByAppendingString:failure]:(self.device?@"USB terpasang · instalasi tetap manual":@"USB dilepas");
+    [self refreshUSB];
     if(failure)[self tell:@"USB APK belum siap" detail:failure];
     else if(self.device && self.gpsPair)[self tell:@"Dua APK siap di USB GAWAI" detail:@"Buka Files › ☰ › GAWAI di Android. Pilih GPSTEST.APK lalu MONITOR.APK jika kamu ingin memasangnya. Lepas USB (⏏) setelah selesai. Tidak ada izin yang diberikan otomatis."];
-    else if(self.device)[self tell:@"USB terhubung ke mesin virtual" detail:@"Cek Files › GAWAI › INSTALL.APK di Android. Instalasi tetap perlu persetujuanmu. Setelah selesai, lepaskan USB dengan tombol ⏏."];
+    else if(self.device)[self tell:@"USB terhubung ke mesin virtual" detail:@"Cek Files › GAWAI di Android. Pengiriman bukan pemasangan. Instalasi tetap perlu persetujuanmu. Setelah selesai, lepaskan USB dengan tombol ⏏."];
 }
 - (void)attachPackage:(NSURL *)source withMonitor:(BOOL)pair {
     if(self.busy || self.device || !source)return;
     self.gpsPair=pair;
-    self.busy=YES;[self refreshUSB];
+    self.busy=YES;self.usbStatus=@"Menyalin APK ke USB baca-saja…";[self refreshUSB];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{@autoreleasepool{
         NSURL *image=makeMedia(source,pair);
         dispatch_async(dispatch_get_main_queue(),^{
@@ -234,7 +414,7 @@ static NSString *describeProfile(GWProfile p){
         if(vm.state!=VZVirtualMachineStateRunning || !vm.usbControllers.count){[self tell:@"USB belum siap" detail:@"Tunggu sampai Android menyala."];return;}
         if(self.device){
             if(sender!=self.package){[self tell:@"USB masih terhubung" detail:@"Selesaikan instalasi, lalu lepaskan USB dari panel samping sebelum memilih APK lain."];return;}
-            self.busy=YES;[self refreshUSB];
+            self.busy=YES;self.usbStatus=@"Melepas USB…";[self refreshUSB];
             [vm.usbControllers.firstObject detachDevice:self.device completionHandler:^(NSError *e){
                 if(!e){self.device=nil;removeMedia(self.imageURL);self.imageURL=nil;}
                 [self finishUSB:e.localizedDescription];
@@ -269,7 +449,11 @@ static NSString *describeProfile(GWProfile p){
     NSPoint p=[self.display.superview convertPoint:point fromView:nil];
     BOOL show=!self.manualPause && !self.changing && NSPointInRect(p,self.display.frame) && ![NSUserDefaults.standardUserDefaults boolForKey:@"HidePointer"];
     self.aim.hidden=!show;
-    if(show)[self.aim setFrameOrigin:NSMakePoint(round(p.x)-2,round(p.y)-23)];
+    if(show){
+        CGFloat x=MIN(MAX(round(p.x)-2,NSMinX(self.display.frame)),NSMaxX(self.display.frame)-18);
+        CGFloat y=MIN(MAX(round(p.y)-23,NSMinY(self.display.frame)),NSMaxY(self.display.frame)-4);
+        [self.aim setFrameOrigin:NSMakePoint(x,y)];
+    }
 }
 - (void)refreshPointer {
     NSWindow *w=self.display.window;
@@ -308,14 +492,38 @@ static NSString *describeProfile(GWProfile p){
     [self.locationMenu popUpMenuPositioningItem:nil atLocation:origin inView:anchor];
     [self refreshPointer];
 }
+- (NSEvent *)mouse:(NSEventType)type at:(NSPoint)windowPoint {
+    return [NSEvent mouseEventWithType:type location:windowPoint modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.display.window.windowNumber
+        context:nil eventNumber:0 clickCount:1 pressure:type==NSEventTypeLeftMouseUp?0:1];
+}
+- (void)scrollDrag:(NSEvent *)e ending:(BOOL)ending {
+    NSPoint loc=e.locationInWindow;
+    if(!self.scrollHeld){
+        self.scrollHeld=YES;self.scrollPoint=loc;
+        [self.display mouseDown:[self mouse:NSEventTypeLeftMouseDown at:loc]];
+    }
+    NSPoint next=NSMakePoint(self.scrollPoint.x+e.scrollingDeltaX, self.scrollPoint.y+e.scrollingDeltaY);
+    NSRect bounds=self.display.bounds;
+    NSPoint view=[self.display convertPoint:next fromView:nil];
+    view.x=MIN(MAX(view.x,NSMinX(bounds)+2),NSMaxX(bounds)-2);
+    view.y=MIN(MAX(view.y,NSMinY(bounds)+2),NSMaxY(bounds)-2);
+    next=[self.display convertPoint:view toView:nil];
+    [self.display mouseDragged:[self mouse:NSEventTypeLeftMouseDragged at:next]];
+    self.scrollPoint=next;
+    if(ending){
+        [self.display mouseUp:[self mouse:NSEventTypeLeftMouseUp at:next]];
+        self.scrollHeld=NO;
+    }
+}
 - (void)installPointer {
     NSWindow *w=self.display.window;
     self.aim=[[Aim alloc]initWithFrame:NSMakeRect(0,0,20,25)];
     self.aim.hidden=YES;self.aim.wantsLayer=YES;
     [self.display.superview addSubview:self.aim];
-    NSEventMask mask=NSEventMaskMouseMoved|NSEventMaskLeftMouseDown|NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp|NSEventMaskMouseExited|NSEventMaskMouseEntered|NSEventMaskRightMouseDown|NSEventMaskRightMouseUp|NSEventMaskRightMouseDragged|NSEventMaskScrollWheel;
+    NSEventMask mask=NSEventMaskMouseMoved|NSEventMaskLeftMouseDown|NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp|NSEventMaskMouseExited|NSEventMaskMouseEntered|NSEventMaskRightMouseDown|NSEventMaskRightMouseUp|NSEventMaskRightMouseDragged|NSEventMaskScrollWheel|NSEventMaskFlagsChanged;
     [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e){
-        if(e.window==w && w.keyWindow)[self pointAt:e.locationInWindow];else self.aim.hidden=YES;
+        if(e.window==w && w.keyWindow)[self pointAt:e.locationInWindow];else if(e.type!=NSEventTypeFlagsChanged)self.aim.hidden=YES;
         if(e.window==w && w.keyWindow && !w.attachedSheet && e.type==NSEventTypeRightMouseDown){
             self.handlingBack=NSPointInRect([self.display convertPoint:e.locationInWindow fromView:nil],self.display.bounds);
             if(self.handlingBack){[self back:nil];return nil;}
@@ -325,39 +533,110 @@ static NSString *describeProfile(GWProfile p){
             return nil;
         }
         if(e.window==w && w.keyWindow && e.type==NSEventTypeScrollWheel && ![prefs() boolForKey:@"WheelVolume"] && NSPointInRect([self.display convertPoint:e.locationInWindow fromView:nil],self.display.bounds)){
-            if(e.momentumPhase==NSEventPhaseNone && fabs(e.scrollingDeltaY)>.1 && e.timestamp-self.lastWheel>.15){
-                self.lastWheel=e.timestamp;
-                NSButton *b=[NSButton new];b.tag=e.scrollingDeltaY>0?126:125;b.identifier=e.scrollingDeltaY>0?@"\uF700":@"\uF701";[self send:b];
-            }
+            BOOL ending=e.phase==NSEventPhaseEnded || e.phase==NSEventPhaseCancelled || e.momentumPhase==NSEventPhaseEnded
+                || (e.phase==NSEventPhaseNone && e.momentumPhase==NSEventPhaseNone);
+            if(fabs(e.scrollingDeltaY)>0.05 || fabs(e.scrollingDeltaX)>0.05 || ending)
+                [self scrollDrag:e ending:ending && self.scrollHeld];
             return nil;
         }
         return e;
     }];
-    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:w queue:nil usingBlock:^(NSNotification *n){(void)n;self.handlingBack=NO;self.aim.hidden=YES;}];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:w queue:nil usingBlock:^(NSNotification *n){(void)n;self.handlingBack=NO;self.aim.hidden=YES;if(self.scrollHeld){[self.display mouseUp:[self mouse:NSEventTypeLeftMouseUp at:self.scrollPoint]];self.scrollHeld=NO;}}];
 }
 // Key chords stay inside VZ. Do not post Command-Tab or Command-H to the Mac.
 - (void)emit:(unsigned short)key text:(NSString *)chars meta:(BOOL)meta {
+    [self emit:key text:chars flags:meta?(NSEventModifierFlagCommand|0x08):0];
+}
+- (void)emit:(unsigned short)key text:(NSString *)chars flags:(NSEventModifierFlags)flags {
     VZVirtualMachineView *view=self.display;
     NSWindow *window=view.window;
     if(!window || window.attachedSheet || self.changing || self.manualPause || vm.state!=VZVirtualMachineStateRunning)return;
     [window makeFirstResponder:view];
-    NSEventModifierFlags flags=meta?(NSEventModifierFlagCommand|0x08):0;
+    BOOL meta=(flags & NSEventModifierFlagCommand)!=0;
+    BOOL option=(flags & NSEventModifierFlagOption)!=0;
     NSEvent *(^event)(NSEventType,unsigned short,NSEventModifierFlags,NSString *)=
         ^NSEvent *(NSEventType type,unsigned short code,NSEventModifierFlags mask,NSString *value){
             return [NSEvent keyEventWithType:type location:NSZeroPoint modifierFlags:mask
                 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
                 context:nil characters:value charactersIgnoringModifiers:value isARepeat:NO keyCode:code];
         };
-    if(meta)[view flagsChanged:event(NSEventTypeFlagsChanged,55,flags,@"")];
+    // VZ delivers USB HID from key codes. Modifier flagsChanged alone left Option-Tab as a plain Tab.
+    if(meta){
+        [view flagsChanged:event(NSEventTypeFlagsChanged,55,flags,@"")];
+        [view keyDown:event(NSEventTypeKeyDown,55,flags,@"")];
+    }
+    if(option){
+        [view flagsChanged:event(NSEventTypeFlagsChanged,58,flags,@"")];
+        [view keyDown:event(NSEventTypeKeyDown,58,flags,@"")];
+    }
+    BOOL shift=(flags & NSEventModifierFlagShift)!=0;
+    if(shift && key!=56){
+        [view flagsChanged:event(NSEventTypeFlagsChanged,56,flags,@"")];
+        [view keyDown:event(NSEventTypeKeyDown,56,flags,@"")];
+    }
     [view keyDown:event(NSEventTypeKeyDown,key,flags,chars)];
     [view keyUp:event(NSEventTypeKeyUp,key,flags,chars)];
-    if(meta)[view flagsChanged:event(NSEventTypeFlagsChanged,55,0,@"")];
+    if(shift && key!=56){
+        [view keyUp:event(NSEventTypeKeyUp,56,0,@"")];
+        [view flagsChanged:event(NSEventTypeFlagsChanged,56,0,@"")];
+    }
+    if(option){
+        [view keyUp:event(NSEventTypeKeyUp,58,0,@"")];
+        [view flagsChanged:event(NSEventTypeFlagsChanged,58,0,@"")];
+    }
+    if(meta){
+        [view keyUp:event(NSEventTypeKeyUp,55,0,@"")];
+        [view flagsChanged:event(NSEventTypeFlagsChanged,55,0,@"")];
+    }
+}
+static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
+    *shift=NO;
+    if(ch>='A' && ch<='Z'){ch=(unichar)(ch-'A'+'a');*shift=YES;}
+    switch(ch){
+        case 'a':*code=0;return YES; case 's':*code=1;return YES; case 'd':*code=2;return YES;
+        case 'f':*code=3;return YES; case 'h':*code=4;return YES; case 'g':*code=5;return YES;
+        case 'z':*code=6;return YES; case 'x':*code=7;return YES; case 'c':*code=8;return YES;
+        case 'v':*code=9;return YES; case 'b':*code=11;return YES; case 'q':*code=12;return YES;
+        case 'w':*code=13;return YES; case 'e':*code=14;return YES; case 'r':*code=15;return YES;
+        case 'y':*code=16;return YES; case 't':*code=17;return YES; case '1':*code=18;return YES;
+        case '2':*code=19;return YES; case '3':*code=20;return YES; case '4':*code=21;return YES;
+        case '6':*code=22;return YES; case '5':*code=23;return YES; case '=':*code=24;return YES;
+        case '9':*code=25;return YES; case '7':*code=26;return YES; case '-':*code=27;return YES;
+        case '8':*code=28;return YES; case '0':*code=29;return YES; case ']':*code=30;return YES;
+        case 'o':*code=31;return YES; case 'u':*code=32;return YES; case '[':*code=33;return YES;
+        case 'i':*code=34;return YES; case 'p':*code=35;return YES; case 'l':*code=37;return YES;
+        case 'j':*code=38;return YES; case '\'':*code=39;return YES; case 'k':*code=40;return YES;
+        case ';':*code=41;return YES; case '\\':*code=42;return YES; case ',':*code=43;return YES;
+        case '/':*code=44;return YES; case 'n':*code=45;return YES; case 'm':*code=46;return YES;
+        case '.':*code=47;return YES; case ' ':*code=49;return YES;
+        case '!':*code=18;*shift=YES;return YES; case '@':*code=19;*shift=YES;return YES;
+        case '#':*code=20;*shift=YES;return YES; case '$':*code=21;*shift=YES;return YES;
+        case '%':*code=23;*shift=YES;return YES; case '^':*code=22;*shift=YES;return YES;
+        case '&':*code=26;*shift=YES;return YES; case '*':*code=28;*shift=YES;return YES;
+        case '(':*code=25;*shift=YES;return YES; case ')':*code=29;*shift=YES;return YES;
+        case '_':*code=27;*shift=YES;return YES; case '+':*code=24;*shift=YES;return YES;
+        case '{':*code=33;*shift=YES;return YES; case '}':*code=30;*shift=YES;return YES;
+        case '|':*code=42;*shift=YES;return YES; case ':':*code=41;*shift=YES;return YES;
+        case '"':*code=39;*shift=YES;return YES; case '<':*code=43;*shift=YES;return YES;
+        case '>':*code=47;*shift=YES;return YES; case '?':*code=44;*shift=YES;return YES;
+        case '~':*code=50;*shift=YES;return YES; case '`':*code=50;return YES;
+        default:return NO;
+    }
 }
 - (void)send:(NSButton *)button {[self emit:(unsigned short)button.tag text:button.identifier meta:NO];}
 - (void)home:(id)sender {(void)sender;[self emit:4 text:@"h" meta:YES];}
-- (void)recent:(id)sender {(void)sender;[self emit:48 text:@"\t" meta:YES];}
+- (void)recent:(id)sender {(void)sender;[self emit:48 text:@"\t" flags:NSEventModifierFlagOption];}
 - (void)androidSettings:(id)sender {(void)sender;[self emit:34 text:@"i" meta:YES];}
 - (void)notifications:(id)sender {(void)sender;[self emit:45 text:@"n" meta:YES];}
+- (void)wakeScreen:(id)sender {
+    (void)sender;
+    // Shift wakes many Android builds and does not insert a character.
+    [self emit:56 text:@"" flags:NSEventModifierFlagShift];
+    NSPoint loc=self.display.window.mouseLocationOutsideOfEventStream;
+    [self.display mouseMoved:[NSEvent mouseEventWithType:NSEventTypeMouseMoved location:loc modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:self.display.window.windowNumber
+        context:nil eventNumber:0 clickCount:0 pressure:0]];
+}
 - (void)refreshPower {
     BOOL paused=vm.state==VZVirtualMachineStatePaused;
     BOOL ready=!self.changing && vm.state==VZVirtualMachineStateRunning;
@@ -373,7 +652,9 @@ static NSString *describeProfile(GWProfile p){
     for(NSNumber *k in @[@53,@721,@722,@724,@717,@49]){
         NSButton *b=[self.rail viewWithTag:k.integerValue];b.enabled=ready;
     }
-    self.display.window.title=paused?@"Gawai  ·  Dijeda":@"Gawai  ·  Phone";
+    NSString *state=paused?@"Dijeda":(androidReady?@"Siap":@"Menyalakan");
+    if(self.usbStatus.length)state=[state stringByAppendingFormat:@"  ·  %@",self.usbStatus];
+    if(!shuttingDown)self.display.window.title=[@"Gawai  ·  Phone  ·  " stringByAppendingString:state];
     if(paused || self.changing)self.aim.hidden=YES;
 }
 - (void)togglePause:(id)sender {
@@ -389,8 +670,9 @@ static NSString *describeProfile(GWProfile p){
     if(!window)return;
     // A partially visible VM can still be running a user-observed test.
     [self refreshPower];
+    BOOL testing=[prefs() boolForKey:@"KeepRunning"] || [prefs() boolForKey:@"TestingMode"];
     BOOL covered=!self.manualPause && !window.miniaturized && !(window.occlusionState & NSWindowOcclusionStateVisible)
-        && [prefs() boolForKey:@"PauseCovered"] && !self.busy;
+        && [prefs() boolForKey:@"PauseCovered"] && !self.busy && !testing;
     if(!covered){
         [self.coveredTimer invalidate];self.coveredTimer=nil;self.coveredReady=NO;
     }else if(!self.coveredReady && !self.coveredTimer){
@@ -402,7 +684,7 @@ static NSString *describeProfile(GWProfile p){
         }];
     }
     if(self.changing || self.busy)return;
-    BOOL pause=self.manualPause || self.coveredReady || (window.miniaturized && ![prefs() boolForKey:@"KeepRunning"]);
+    BOOL pause=self.manualPause || self.coveredReady || (window.miniaturized && !testing);
     if(pause?!vm.canPause:!vm.canResume)return;
     self.changing=YES;[self refreshPower];
     void (^done)(NSError *)=^(NSError *error){
@@ -432,7 +714,7 @@ static NSString *describeProfile(GWProfile p){
 }
 - (void)restoreProfile:(id)sender {
     (void)sender;
-    for(NSString *key in @[@"DisplayWidth",@"MemoryMiB",@"ExtraRAM",@"Detail",@"ExtraCore"])[prefs() removeObjectForKey:key];
+    for(NSString *key in @[@"DisplayWidth",@"MemoryMiB",@"ExtraRAM",@"Detail",@"ExtraCore",@"EcoProfile",@"Landscape"])[prefs() removeObjectForKey:key];
     [self refreshProfile];
 }
 - (void)option:(NSControl *)control {
@@ -449,13 +731,26 @@ static NSString *describeProfile(GWProfile p){
         [prefs() setBool:on forKey:control.identifier];
         [self refreshPointer];
         self.display.capturesSystemKeys=[prefs() boolForKey:@"CaptureKeys"];
+        if([control.identifier isEqual:@"KeepAwake"] || [control.identifier isEqual:@"TestingMode"])
+            [self applyTestingPower];
         [self syncPower];
+    }
+}
+- (void)applyTestingPower {
+    BOOL keep=[prefs() boolForKey:@"KeepAwake"] || [prefs() boolForKey:@"TestingMode"];
+    setKeepAwake(keep);
+    [self.awakeTimer invalidate];self.awakeTimer=nil;
+    if(keep){
+        __weak Navigation *weakNav=self;
+        self.awakeTimer=[NSTimer scheduledTimerWithTimeInterval:20 repeats:YES block:^(NSTimer *timer){
+            (void)timer; Navigation *nav=weakNav; if(nav)[nav wakeScreen:nil];
+        }];
     }
 }
 - (void)settings:(id)sender {
     (void)sender;
     if(self.panel){[self.panel makeKeyAndOrderFront:nil];return;}
-    NSPanel *p=[[NSPanel alloc]initWithContentRect:NSMakeRect(0,0,460,518) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    NSPanel *p=[[NSPanel alloc]initWithContentRect:NSMakeRect(0,0,460,700) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     self.panel=p;p.releasedWhenClosed=NO;p.title=@"Pengaturan Gawai";p.hidesOnDeactivate=NO;
     p.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     NSView *root=p.contentView;
@@ -465,41 +760,53 @@ static NSString *describeProfile(GWProfile p){
         l.textColor=size>=15?NSColor.systemMintColor:size<13?NSColor.secondaryLabelColor:NSColor.labelColor;
         [l sizeToFit];[l setFrameOrigin:NSMakePoint(x,y)];[root addSubview:l];
     };
-    text(@"Performa",22,474,16);
+    text(@"Performa",22,656,16);
     NSButton *reset=[NSButton buttonWithTitle:@"Pulihkan standar" target:self action:@selector(restoreProfile:)];
-    reset.tag=715;reset.frame=NSMakeRect(294,469,145,31);[root addSubview:reset];
-    text([@"Aktif:  " stringByAppendingString:describeProfile(self.activeProfile)],22,448,12);
+    reset.tag=715;reset.frame=NSMakeRect(294,651,145,31);[root addSubview:reset];
+    text([@"Aktif:  " stringByAppendingString:describeProfile(self.activeProfile)],22,630,12);
     NSArray *keys=@[@"ExtraCore",@"DisplayWidth",@"MemoryMiB"];
     NSArray *titles=@[@"Prosesor",@"Layar",@"Memori"];
     NSArray *choices=@[@[@"2 inti",@"3 inti"],@[@"360 × 640",@"432 × 768",@"540 × 960"],@[@"2 GiB",@"2,5 GiB",@"3 GiB"]];
     for(NSInteger i=0;i<3;i++){
-        CGFloat y=404-i*38;text(titles[i],22,y+6,13);
+        CGFloat y=586-i*38;text(titles[i],22,y+6,13);
         NSSegmentedControl *s=[NSSegmentedControl segmentedControlWithLabels:choices[i] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(option:)];
         s.frame=NSMakeRect(112,y,326,29);s.identifier=keys[i];s.tag=i==2?710:703+i;
         if(i==0)[s setEnabled:(VZVirtualMachineConfiguration.maximumAllowedCPUCount>=3) forSegment:1];
         [s setAccessibilityLabel:titles[i]];[root addSubview:s];
     }
     NSTextField *summary=[NSTextField labelWithString:@""];
-    summary.tag=716;summary.frame=NSMakeRect(22,299,413,20);summary.font=[NSFont systemFontOfSize:13];
+    summary.tag=716;summary.frame=NSMakeRect(22,481,413,20);summary.font=[NSFont systemFontOfSize:13];
     [root addSubview:summary];[self refreshProfile];
-    text(@"Eksperimental: 360 × 640 dan 2 GiB. Aplikasi bisa lebih sering dimuat ulang.",22,276,11);
-    NSBox *division=[NSBox new];division.boxType=NSBoxSeparator;division.frame=NSMakeRect(22,260,414,1);[root addSubview:division];
-    text(@"Lanjutan",22,229,16);
+    text(@"Eksperimental: 360 × 640 dan 2 GiB. Aplikasi bisa lebih sering dimuat ulang.",22,458,11);
+    NSBox *division=[NSBox new];division.boxType=NSBoxSeparator;division.frame=NSMakeRect(22,442,414,1);[root addSubview:division];
+    text(@"Lanjutan",22,411,16);
     NSArray *names=@[@"Tampilkan kursor kontras di layar Android",@"Jeda mesin saat jendela diminimalkan",@"Kirim tombol sistem ke Android",@"Gunakan roda mouse untuk volume"];
     keys=@[@"HidePointer",@"KeepRunning",@"CaptureKeys",@"WheelVolume"];
     for(NSInteger i=0;i<4;i++){
         NSButton *b=[NSButton checkboxWithTitle:names[i] target:self action:@selector(option:)];
         b.tag=i+705;b.identifier=keys[i];b.state=([prefs() boolForKey:keys[i]]!=(i<2))?NSControlStateValueOn:NSControlStateValueOff;
-        b.frame=NSMakeRect(22,194-i*28,365,24);[root addSubview:b];
+        b.frame=NSMakeRect(22,376-i*28,365,24);[root addSubview:b];
     }
     NSButton *eco=[NSButton checkboxWithTitle:@"Jeda jika tertutup penuh selama 15 detik" target:self action:@selector(option:)];
-    eco.identifier=@"PauseCovered";eco.tag=713;eco.frame=NSMakeRect(22,82,365,24);
+    eco.identifier=@"PauseCovered";eco.tag=713;eco.frame=NSMakeRect(22,264,365,24);
     eco.state=[prefs() boolForKey:eco.identifier]?NSControlStateValueOn:NSControlStateValueOff;
     eco.toolTip=@"Jeda juga menghentikan tes Android. Mesin lanjut saat jendela terlihat kembali.";
     [root addSubview:eco];
-    text(@"Layar tidur? Tekan ☀. Durasi: Settings › Display › Screen timeout.",22,56,12);
-    text(@"⌘1 Beranda   ·   ⌘2 Terbaru   ·   ⌘P Jeda   ·   ⌘B Navigasi",22,38,12);
-    text(@"LineageOS 24   ·   Softpipe (CPU)   ·   Offline",22,12,12);
+    NSArray *moreNames=@[@"Tetap nyala selama pengujian",@"Mode pengujian: jangan jeda otomatis",@"Profil hemat 360 × 640 · 2 GiB · 2 inti",@"Tata letak lanskap pada boot berikutnya"];
+    NSArray *moreKeys=@[@"KeepAwake",@"TestingMode",@"EcoProfile",@"Landscape"];
+    for(NSInteger i=0;i<4;i++){
+        NSButton *b=[NSButton checkboxWithTitle:moreNames[i] target:self action:@selector(option:)];
+        b.tag=730+i;b.identifier=moreKeys[i];
+        b.state=[prefs() boolForKey:moreKeys[i]]?NSControlStateValueOn:NSControlStateValueOff;
+        b.frame=NSMakeRect(22,232-i*28,414,24);[root addSubview:b];
+    }
+    unsigned long long disk=fileSize(sessionDisk());
+    unsigned long long free=volumeFreeBytes(sessionDir());
+    text([NSString stringWithFormat:@"Disk sesi: %.2f GiB   ·   ruang Mac tersisa: %.2f GiB", disk/1024.0/1024.0/1024.0, free/1024.0/1024.0/1024.0],22,112,12);
+    text(@"Layar tidur Android: Settings › Display. ☀ mengirim Shift, bukan spasi.",22,88,12);
+    text(@"⌘1 Beranda   ·   ⌘2 Terbaru (Option-Tab)   ·   ⌘P Jeda   ·   ⌘B Navigasi",22,64,12);
+    text(@"Kamera, Bluetooth, biometrik: tidak tersedia di profil ini.",22,40,12);
+    text(@"LineageOS 24   ·   Softpipe (CPU)   ·   Offline   ·   SELinux enforcing",22,16,12);
     [p center];[p makeKeyAndOrderFront:nil];
 }
 - (NSMenu *)toolsMenu {
@@ -523,12 +830,14 @@ static NSString *describeProfile(GWProfile p){
 }
 - (void)layoutPhone {
     NSView *root=self.display.superview;
+    BOOL land=[prefs() boolForKey:@"Landscape"];
     CGFloat gap=self.rail.hidden?0:56, w=NSWidth(root.bounds)-gap,h=NSHeight(root.bounds);
-    CGFloat scale=MIN(w/9,h/16);
-    self.display.frame=NSMakeRect((w-9*scale)/2,(h-16*scale)/2,9*scale,16*scale);
+    CGFloat rw=land?16:9, rh=land?9:16;
+    CGFloat scale=MIN(w/rw,h/rh);
+    self.display.frame=NSMakeRect((w-rw*scale)/2,(h-rh*scale)/2,rw*scale,rh*scale);
     self.resume.frame=NSMakeRect(round(NSMidX(self.display.frame))-101,round(NSMidY(self.display.frame))-21,202,42);
     self.rail.frame=NSMakeRect(w,0,56,h);[self refreshPointer];
-    self.display.window.contentMinSize=NSMakeSize(243+gap,432);
+    self.display.window.contentMinSize=NSMakeSize((land?432:243)+gap,land?243:432);
 }
 - (void)toggleRail:(id)sender {
     (void)sender;NSWindow *w=self.display.window;NSRect f=w.frame;
@@ -541,10 +850,187 @@ static NSString *describeProfile(GWProfile p){
     }
     [self layoutPhone];[w makeFirstResponder:self.display];
 }
+- (void)pasteToGuest:(id)sender {
+    (void)sender;
+    NSString *text=[[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+    if(!text.length){[self tell:@"Papan klip kosong" detail:@"Salin teks di Mac, lalu pilih Tempel ke Android."];return;}
+    if(text.length>500){[self tell:@"Teks terlalu panjang" detail:@"Tempel paling banyak 500 karakter sekali kirim."];return;}
+    for(NSUInteger i=0;i<text.length;i++){
+        unichar ch=[text characterAtIndex:i];
+        if(ch=='\n' || ch=='\r'){[self emit:36 text:@"\r" meta:NO];continue;}
+        if(ch=='\t'){[self emit:48 text:@"\t" meta:NO];continue;}
+        if(ch<32 || ch>126)continue;
+        unsigned short code=0; BOOL shift=NO;
+        if(!keyForASCII(ch,&code,&shift))continue;
+        NSString *one=[NSString stringWithCharacters:&ch length:1];
+        [self emit:code text:one flags:shift?NSEventModifierFlagShift:0];
+    }
+}
+- (void)sendFile:(id)sender {
+    (void)sender;
+    if(self.busy || self.device || self.manualPause)return;
+    if(@available(macOS 15.0,*)){
+        if(vm.state!=VZVirtualMachineStateRunning){[self tell:@"USB belum siap" detail:@"Tunggu sampai Android menyala."];return;}
+        NSOpenPanel *browser=[NSOpenPanel openPanel];browser.canChooseDirectories=NO;browser.allowsMultipleSelection=NO;
+        browser.prompt=@"Kirim berkas";browser.message=@"Hanya berkas ini yang disalin ke USB baca-saja, hingga 32 MiB.";
+        [browser beginSheetModalForWindow:self.display.window completionHandler:^(NSModalResponse response){
+            if(response!=NSModalResponseOK)return;
+            self.busy=YES;self.usbStatus=@"Menyalin berkas…";[self refreshUSB];
+            NSURL *source=browser.URL;
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^{
+                NSFileManager *fm=NSFileManager.defaultManager;
+                NSURL *tmp=[fm.temporaryDirectory URLByAppendingPathComponent:[@"gw-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
+                [fm createDirectoryAtURL:tmp withIntermediateDirectories:NO attributes:@{NSFilePosixPermissions:@0700} error:nil];
+                NSURL *image=[tmp URLByAppendingPathComponent:@"package.img"];
+                BOOL ok=writeTransferImage(source,image);
+                dispatch_async(dispatch_get_main_queue(),^{
+                    if(!ok){[fm removeItemAtURL:tmp error:nil];[self finishUSB:@"Pilih satu berkas lokal hingga 32 MiB."];return;}
+                    NSError *error=nil; VZUSBMassStorageDevice *disk=usbDisk(image,&error);
+                    VZUSBController *controller=vm.usbControllers.firstObject;
+                    if(controller && disk){
+                        [controller attachDevice:disk completionHandler:^(NSError *e){
+                            if(e){removeMedia(image);[self finishUSB:e.localizedDescription];return;}
+                            self.imageURL=image;self.device=disk;self.usbStatus=@"Berkas di USB · buka Files › GAWAI";[self finishUSB:nil];
+                        }];
+                    }else{removeMedia(image);[self finishUSB:@"USB tidak tersedia."];}
+                });
+            });
+        }];
+    }else [self tell:@"Perlu macOS 15" detail:@"USB virtual memerlukan macOS 15 atau lebih baru."];
+}
+- (BOOL)copyDisk:(NSURL *)from to:(NSURL *)to replace:(BOOL)replace {
+    NSFileManager *fm=NSFileManager.defaultManager;
+    if(!replace && [fm fileExistsAtPath:to.path])return NO;
+    if(replace)[fm removeItemAtURL:to error:nil];
+    return clonefile(from.fileSystemRepresentation,to.fileSystemRepresentation,CLONE_NOFOLLOW)==0 && chmod(to.fileSystemRepresentation,0600)==0;
+}
+- (void)backupData:(id)sender {
+    (void)sender;
+    if(vm.state==VZVirtualMachineStateRunning){[self tell:@"Jeda atau matikan Android dulu" detail:@"Cadangan dibuat dari disk yang tidak sedang ditulis."];return;}
+    NSURL *dest=[sessionDir() URLByAppendingPathComponent:@"data-backup.img"];
+    if([self copyDisk:sessionDisk() to:dest replace:YES])[self tell:@"Cadangan siap" detail:dest.path];
+    else [self tell:@"Cadangan gagal" detail:@"Periksa ruang disk dan izin folder sesi."];
+}
+- (void)restoreData:(id)sender {
+    (void)sender;
+    if(vm.state!=VZVirtualMachineStateStopped && vm.state!=VZVirtualMachineStatePaused){[self tell:@"Matikan Android dulu" detail:@"Pemulihan menimpa salinan cadangan, bukan disk yang sedang dipakai jika mesin masih menulis."];return;}
+    NSAlert *alert=[NSAlert new];alert.messageText=@"Pulihkan cadangan?";
+    alert.informativeText=@"Disk sesi saat ini akan diganti dengan data-backup.img. Cadangan lama tidak dihapus.";
+    [alert addButtonWithTitle:@"Pulihkan"];[alert addButtonWithTitle:@"Batal"];
+    if([alert runModal]!=NSAlertFirstButtonReturn)return;
+    NSURL *backup=[sessionDir() URLByAppendingPathComponent:@"data-backup.img"];
+    NSURL *aside=[sessionDir() URLByAppendingPathComponent:@"data-before-restore.img"];
+    if(!fileSize(backup)){[self tell:@"Cadangan tidak ada" detail:backup.path];return;}
+    [self copyDisk:sessionDisk() to:aside replace:YES];
+    if([self copyDisk:backup to:sessionDisk() replace:YES])[self tell:@"Pemulihan selesai" detail:@"Buka ulang Gawai Phone untuk memakai disk yang dipulihkan."];
+    else [self tell:@"Pemulihan gagal" detail:@"Disk aktif tidak diubah jika penyalinan gagal di langkah terakhir."];
+}
+- (void)resetData:(id)sender {
+    (void)sender;
+    NSAlert *alert=[NSAlert new];alert.messageText=@"Reset data Android?";
+    alert.informativeText=@"Disk sesi akan diganti dari seed. Salinan lama disimpan sebagai data-before-reset.img.";
+    [alert addButtonWithTitle:@"Reset"];[alert addButtonWithTitle:@"Batal"];
+    if([alert runModal]!=NSAlertFirstButtonReturn)return;
+    NSURL *seed=[asset(@"preview5") URLByAppendingPathComponent:@"seed.img"];
+    NSURL *aside=[sessionDir() URLByAppendingPathComponent:@"data-before-reset.img"];
+    [self copyDisk:sessionDisk() to:aside replace:YES];
+    if([self copyDisk:seed to:sessionDisk() replace:YES])[self tell:@"Reset selesai" detail:@"Buka ulang Gawai Phone."];
+    else [self tell:@"Reset gagal" detail:@"Seed atau izin disk tidak valid."];
+}
+- (void)expandData:(id)sender {
+    (void)sender;
+    [self tell:@"Perluas disk" detail:@"Disk sesi saat ini 2 GiB. Perluasan ke 4 GiB membutuhkan boot ulang dan belum diaktifkan otomatis agar data lama tidak rusak. Cadangkan dulu, lalu minta perluasan pada salinan."];
+}
+- (void)captureShot:(id)sender {
+    (void)sender;
+    NSView *view=self.display;
+    NSBitmapImageRep *rep=[view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:rep];
+    NSData *png=[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    NSURL *out=[sessionDir() URLByAppendingPathComponent:@"screenshot.png"];
+    [png writeToURL:out atomically:YES];
+    [self tell:@"Tangkapan layar" detail:out.path];
+}
+- (void)showDiagnostics:(id)sender {
+    (void)sender;
+    NSString *ready=androidReady?@"Android melaporkan boot selesai.":@"Belum ada tanda boot selesai di log serial.";
+    NSString *tail=serialTail.length?serialTail:@"(log serial masih kosong)";
+    if(tail.length>1200)tail=[tail substringFromIndex:tail.length-1200];
+    NSMutableString *safe=[NSMutableString string];
+    for(NSString *line in [tail componentsSeparatedByString:@"\n"]){
+        if([line rangeOfString:@"avc:"].location!=NSNotFound || [line rangeOfString:@"boot"].location!=NSNotFound
+           || [line rangeOfString:@"ANR"].location!=NSNotFound || [line rangeOfString:@"Fatal"].location!=NSNotFound
+           || [line rangeOfString:@"vold"].location!=NSNotFound)
+            [safe appendFormat:@"%@\n",line];
+    }
+    [self tell:@"Diagnostik host" detail:[NSString stringWithFormat:@"%@\nLog: %@\nHost: %@\nGuest x86_64 VZ: %@\n\nCuplikan tersaring:\n%@",
+        ready, [sessionDir() URLByAppendingPathComponent:@"serial.log"].path, hostArch(),
+        intelGuestSupported()?@"didukung":@"ditolak di Apple Silicon", safe.length?safe:@"(tidak ada baris boot/avc/vold/ANR)"]];
+}
+- (void)showFeatures:(id)sender {
+    (void)sender;
+    [self tell:@"Fitur perangkat" detail:@"Tersedia: layar sentuh virtual, keyboard, USB APK baca-saja, GPS tiruan lewat APK pengguna.\nTidak tersedia: kamera, Bluetooth, mikrofon sampai izin Mac diberikan, biometrik, jaringan bawaan, ADB.\nAudio keluaran dicoba lewat virtio-sound dan masih perlu uji di Mac."];
+}
+- (void)flutterHelp:(id)sender {
+    (void)sender;
+    [self tell:@"Flutter dan debugger" detail:@"Hot reload membutuhkan ADB. Build ini tidak membuka port debug. Setelah jalur ADB localhost tersedia, jalankan flutter run dari Mac dan sambungkan ulang setelah Android dimulai ulang. Jangan membuka ADB ke jaringan umum."];
+}
+- (BOOL)windowShouldClose:(NSWindow *)sender {
+    (void)sender;
+    if(self.closeApproved)return YES;
+    if(self.busy){
+        [self tell:@"Transfer masih berjalan" detail:@"Batalkan atau selesaikan USB sebelum menutup. Data sesi tidak dihapus."];
+        return NO;
+    }
+    [self requestGuestStop:YES];
+    return NO;
+}
+- (void)requestGuestStop:(BOOL)thenQuit {
+    if(shuttingDown)return;
+    shuttingDown=YES;
+    self.display.window.title=@"Gawai  ·  Mematikan Android…";
+    void (^finish)(void)=^{
+        shuttingDown=NO;self.closeApproved=YES;setKeepAwake(NO);
+        if(thenQuit)[NSApp terminate:nil];
+    };
+    if(!vm || vm.state==VZVirtualMachineStateStopped){finish();return;}
+    NSError *error=nil;
+    if(vm.canRequestStop && [vm requestStopWithError:&error]){
+        // Poll instead of a single 20 s timer. refreshPower used to rewrite the title while the guest was still stopping.
+        __block NSInteger waits=0;
+        [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer){
+            waits++;
+            if(vm.state==VZVirtualMachineStateStopped){[timer invalidate];finish();return;}
+            if(waits<60)return;
+            [timer invalidate];
+            NSAlert *alert=[NSAlert new];alert.messageText=@"Android belum selesai mati";
+            alert.informativeText=@"Menunggu lebih lama melindungi data. Paksa berhenti hanya jika tamu tidak merespons.";
+            [alert addButtonWithTitle:@"Tunggu"];[alert addButtonWithTitle:@"Paksa berhenti"];[alert addButtonWithTitle:@"Batal"];
+            NSModalResponse r=[alert runModal];
+            if(r==NSAlertSecondButtonReturn && vm.canStop){
+                [vm stopWithCompletionHandler:^(NSError *e){(void)e;finish();}];
+            }else if(r==NSAlertThirdButtonReturn){shuttingDown=NO;self.display.window.title=@"Gawai  ·  Phone";}
+            else {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                    if(vm.state==VZVirtualMachineStateStopped)finish();
+                    else {shuttingDown=NO;[self tell:@"Masih berjalan" detail:@"Android belum berhenti. Jendela tetap terbuka."];}
+                });
+            }
+        }];
+        return;
+    }
+    NSAlert *alert=[NSAlert new];alert.messageText=@"Tidak bisa meminta Android mati";
+    alert.informativeText=error.localizedDescription?:@"Tamu tidak menerima permintaan berhenti.";
+    [alert addButtonWithTitle:@"Paksa berhenti"];[alert addButtonWithTitle:@"Batal"];
+    if([alert runModal]==NSAlertFirstButtonReturn && vm.canStop)
+        [vm stopWithCompletionHandler:^(NSError *e){(void)e;finish();}];
+    else shuttingDown=NO;
+}
 - (void)install:(VZVirtualMachineView *)display {
     self.activeProfile=selectedProfile();
     self.display=display;[self installPointer];
     NSWindow *window=display.window;
+    window.delegate=self;
     self.resume=[NSButton buttonWithTitle:@"▶   Lanjutkan Android   ⌘P" target:self action:@selector(togglePause:)];
     self.resume.bezelStyle=NSBezelStyleRounded;self.resume.tag=725;self.resume.hidden=YES;
     self.resume.bezelColor=NSColor.systemTealColor;[display.superview addSubview:self.resume];
@@ -556,15 +1042,15 @@ static NSString *describeProfile(GWProfile p){
     NSButton *toggle=icon(@"sidebar.right",@"Buka atau tutup navigasi  ⌘B",self,@selector(toggleRail:));
     toggle.frame=NSMakeRect(0,0,40,25);accessory.view=toggle;accessory.layoutAttribute=NSLayoutAttributeRight;
     [window addTitlebarAccessoryViewController:accessory];
-    NSArray *labels=@[@"Kembali · Esc, klik kanan, atau ⌘[",@"Beranda  ⌘1",@"Aplikasi terbaru  ⌘2",@"Bangunkan layar · Spasi",@"Jeda Android  ⌘P",@"Setelan Android, notifikasi dan tombol lain"];
+    NSArray *labels=@[@"Kembali · Esc, klik kanan, atau ⌘[",@"Beranda  ⌘1",@"Aplikasi terbaru  ⌘2",@"Bangunkan layar · Shift",@"Jeda Android  ⌘P",@"Setelan Android, notifikasi dan tombol lain"];
     NSArray *symbols=@[@"chevron.backward",@"house",@"square.on.square",@"sun.max",@"pause.fill",@"ellipsis.circle"];
     const int tags[]={53,721,722,49,723,724};
-    SEL actions[]={@selector(send:),@selector(home:),@selector(recent:),@selector(send:),@selector(togglePause:),@selector(tools:)};
+    SEL actions[]={@selector(send:),@selector(home:),@selector(recent:),@selector(wakeScreen:),@selector(togglePause:),@selector(tools:)};
     for(NSUInteger i=0;i<labels.count;i++){
         Tool *b=icon(symbols[i],labels[i],self,actions[i]);b.tag=tags[i];
         if(i==0)b.identifier=@"\033";
         if(i==1)b.contentTintColor=NSColor.systemMintColor;
-        if(i==3)b.identifier=@" ";
+        if(i==3)b.identifier=@"";
         if(i==4)self.power=b;
         b.frame=NSMakeRect(10,NSHeight(bar.bounds)-48-i*40-(i>=3?18:0),36,35);
         b.autoresizingMask=NSViewMinYMargin;[bar addSubview:b];
@@ -575,7 +1061,7 @@ static NSString *describeProfile(GWProfile p){
     NSBox *section=[NSBox new];section.boxType=NSBoxSeparator;section.frame=NSMakeRect(14,155,28,1);[bar addSubview:section];
     self.package=icon(@"shippingbox",@"Kirim APK",self,@selector(chooseAPK:));
     self.package.tag=711;self.package.frame=NSMakeRect(10,59,36,36);[bar addSubview:self.package];[self refreshUSB];
-    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n){(void)n;removeMedia(self.imageURL);}];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationWillTerminateNotification object:nil queue:nil usingBlock:^(NSNotification *n){(void)n;removeMedia(self.imageURL);setKeepAwake(NO);}];
     Tool *gear=icon(@"gearshape",@"Pengaturan  ⌘,",self,@selector(settings:));
     gear.frame=NSMakeRect(10,14,36,36);gear.contentTintColor=NSColor.systemMintColor;[bar addSubview:gear];
     NSBox *line=[NSBox new];line.boxType=NSBoxSeparator;line.frame=NSMakeRect(14,NSHeight(bar.bounds)-136,28,1);
@@ -588,6 +1074,27 @@ static NSString *describeProfile(GWProfile p){
     for(NSString *name in @[NSWindowDidMiniaturizeNotification,NSWindowDidDeminiaturizeNotification,NSWindowDidChangeOcclusionStateNotification]){
         [NSNotificationCenter.defaultCenter addObserverForName:name object:window queue:nil usingBlock:^(NSNotification *n){(void)n;[self syncPower];}];
     }
+    [self applyTestingPower];
+    __weak Navigation *weakNav=self;
+    self.readyTimer=[NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *timer){
+        (void)timer; [weakNav refreshPower];
+    }];
+}
+@end
+
+@interface PhoneApp : NSObject <NSApplicationDelegate>
+@property(nonatomic,weak) Navigation *nav;
+@end
+@implementation PhoneApp
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+    (void)sender;
+    if(!self.nav || self.nav.closeApproved || !vm)return NSTerminateNow;
+    if(self.nav.busy){
+        [self.nav tell:@"Transfer masih berjalan" detail:@"Batalkan atau selesaikan USB sebelum menutup. Data sesi tidak dihapus."];
+        return NSTerminateCancel;
+    }
+    [self.nav requestGuestStop:YES];
+    return NSTerminateCancel;
 }
 @end
 
@@ -604,6 +1111,7 @@ static BOOL validMedia(void){
     return YES;
 }
 static int bootPhone(BOOL check,GWProfile profile){
+    if(!check && !intelGuestSupported())return 71;
     if(profile.width!=widths[indexOfValue(widths,profile.width)] ||
        profile.memoryMiB!=memories[indexOfValue(memories,profile.memoryMiB)] ||
        profile.cores<2 || profile.cores>3 || (NSUInteger)profile.cores>VZVirtualMachineConfiguration.maximumAllowedCPUCount)return 64;
@@ -630,6 +1138,7 @@ static int bootPhone(BOOL check,GWProfile profile){
             if(chmod(session.fileSystemRepresentation,0600))return 8;
         }else if(!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_uid!=geteuid()||st.st_size!=2147483648LL||(st.st_mode&077))return 8;
         dataURL=session;
+        if(volumeFreeBytes(phone)<512*1024*1024)return 9;
     }
     NSURL *rd=[folder URLByAppendingPathComponent:@"phone-init-v1.img"];
     NSURL *media=[folder URLByAppendingPathComponent:@"phone-vz-v2.iso"];
@@ -647,8 +1156,18 @@ static int bootPhone(BOOL check,GWProfile profile){
     c.networkDevices=@[];c.directorySharingDevices=@[];
     if(@available(macOS 15.0,*))c.usbControllers=@[[[VZXHCIControllerConfiguration alloc]init]];
     c.entropyDevices=@[[[VZVirtioEntropyDeviceConfiguration alloc] init]];
+    c.memoryBalloonDevices=@[[[VZVirtioTraditionalMemoryBalloonDeviceConfiguration alloc] init]];
+    if(@available(macOS 12.0,*)){
+        VZVirtioSoundDeviceConfiguration *sound=[[VZVirtioSoundDeviceConfiguration alloc] init];
+        VZVirtioSoundDeviceOutputStreamConfiguration *output=[[VZVirtioSoundDeviceOutputStreamConfiguration alloc] init];
+        output.sink=[[VZHostAudioOutputStreamSink alloc] init];
+        sound.streams=@[output];
+        c.audioDevices=@[sound];
+    }
     VZVirtioConsoleDeviceSerialPortConfiguration *port=[[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
-    port.attachment=[[VZFileHandleSerialPortAttachment alloc] initWithFileHandleForReading:nil fileHandleForWriting:NSFileHandle.fileHandleWithStandardOutput];
+    if(!check)startSerialCapture();
+    NSFileHandle *serialWrite=(!check && serialPipe)?serialPipe.fileHandleForWriting:NSFileHandle.fileHandleWithStandardOutput;
+    port.attachment=[[VZFileHandleSerialPortAttachment alloc] initWithFileHandleForReading:nil fileHandleForWriting:serialWrite];
     c.serialPorts=@[port];
     NSError *err=nil;
     VZDiskImageStorageDeviceAttachment *disk=[[VZDiskImageStorageDeviceAttachment alloc] initWithURL:media readOnly:YES error:&err];
@@ -656,11 +1175,14 @@ static int bootPhone(BOOL check,GWProfile profile){
     NSURL *gfx=[folder URLByAppendingPathComponent:@"driver.img"];
     VZDiskImageStorageDeviceAttachment *data=[[VZDiskImageStorageDeviceAttachment alloc] initWithURL:dataURL readOnly:check error:&err]; if(!data)return 8; VZDiskImageStorageDeviceAttachment *driver=[[VZDiskImageStorageDeviceAttachment alloc] initWithURL:gfx readOnly:YES error:&err];if(!driver.readOnly)return 10; c.storageDevices=@[[[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:disk],[[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:driver],[[VZVirtioBlockDeviceConfiguration alloc] initWithAttachment:data]];
     VZVirtioGraphicsDeviceConfiguration *gpu=[[VZVirtioGraphicsDeviceConfiguration alloc]init];
-    VZVirtioGraphicsScanoutConfiguration *screen=profile.width==540?
+    BOOL land=!check && [prefs() boolForKey:@"Landscape"];
+    NSInteger pixW=land?profile.width*16/9:profile.width, pixH=land?profile.width:profile.width*16/9;
+    VZVirtioGraphicsScanoutConfiguration *screen=profile.width==540 && !land?
         [[VZVirtioGraphicsScanoutConfiguration alloc]initWithWidthInPixels:540 heightInPixels:960]:
-        profile.width==360?[[VZVirtioGraphicsScanoutConfiguration alloc]initWithWidthInPixels:360 heightInPixels:640]:
+        profile.width==360 && !land?[[VZVirtioGraphicsScanoutConfiguration alloc]initWithWidthInPixels:360 heightInPixels:640]:
+        land?[[VZVirtioGraphicsScanoutConfiguration alloc]initWithWidthInPixels:pixW heightInPixels:pixH]:
         [[VZVirtioGraphicsScanoutConfiguration alloc]initWithWidthInPixels:432 heightInPixels:768];
-    if(screen.widthInPixels!=profile.width || screen.heightInPixels!=profile.width*16/9 ||
+    if(screen.widthInPixels!=pixW || screen.heightInPixels!=pixH ||
        c.CPUCount!=(NSUInteger)profile.cores || c.memorySize!=((uint64_t)profile.memoryMiB<<20))return 66;
     gpu.scanouts=@[screen];
     c.graphicsDevices=@[gpu]; c.keyboards=@[[[VZUSBKeyboardConfiguration alloc]init]]; c.pointingDevices=@[[[VZUSBScreenCoordinatePointingDeviceConfiguration alloc] init]];
@@ -671,18 +1193,19 @@ static int bootPhone(BOOL check,GWProfile profile){
     vm=[[VZVirtualMachine alloc]initWithConfiguration:c];
     [NSApplication sharedApplication]; [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     static NSWindow *window;
+    BOOL compact=[prefs() boolForKey:@"Compact"];
     CGFloat h=MIN(640,floor((NSScreen.mainScreen.visibleFrame.size.height-56)/16)*16);
-    NSRect r=NSMakeRect(0,0,h*9/16+([prefs() boolForKey:@"Compact"]?0:56),h);
+    NSRect r=land?NSMakeRect(0,0,h+ (compact?0:56), h*9/16):NSMakeRect(0,0,h*9/16+(compact?0:56),h);
     window=[[NSWindow alloc]initWithContentRect:r styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     window.title=@"Gawai  ·  Phone";
     window.backgroundColor=[NSColor colorWithSRGBRed:.075 green:.09 blue:.12 alpha:1];
     window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
-    VZVirtualMachineView *view=[[PhoneDisplay alloc]initWithFrame:NSMakeRect(0,0,h*9/16,h)];
+    VZVirtualMachineView *view=[[PhoneDisplay alloc]initWithFrame:NSMakeRect(0,0,land?h:h*9/16,land?h*9/16:h)];
     view.virtualMachine=vm;[window.contentView addSubview:view];
     window.acceptsMouseMovedEvents=YES;
     if(@available(macOS 14.0,*))view.automaticallyReconfiguresDisplay=NO;
     static Navigation *nav;nav=[Navigation new];[nav install:view];
-
+    static PhoneApp *app;app=[PhoneApp new];app.nav=nav;NSApp.delegate=app;
 
     window.releasedWhenClosed=NO;
     [window center];[window makeKeyAndOrderFront:nil];[window makeFirstResponder:view];
@@ -696,7 +1219,16 @@ static int bootPhone(BOOL check,GWProfile profile){
     [menu insertItemWithTitle:@"Uji GPS…" action:@selector(location:) keyEquivalent:@"l" atIndex:2].target=nav;
     [menu insertItemWithTitle:@"Kembali di Android" action:@selector(back:) keyEquivalent:@"[" atIndex:2].target=nav;
     NSMenuItem *both=[menu insertItemWithTitle:@"Kirim kedua APK GPS" action:@selector(chooseAPK:) keyEquivalent:@"" atIndex:5];both.target=nav;both.tag=718;
-    [menu insertItem:NSMenuItem.separatorItem atIndex:8];
+    [menu insertItemWithTitle:@"Tempel teks ke Android" action:@selector(pasteToGuest:) keyEquivalent:@"v" atIndex:6].target=nav;
+    [menu insertItemWithTitle:@"Kirim satu berkas…" action:@selector(sendFile:) keyEquivalent:@"" atIndex:7].target=nav;
+    [menu insertItemWithTitle:@"Cadangkan data…" action:@selector(backupData:) keyEquivalent:@"" atIndex:8].target=nav;
+    [menu insertItemWithTitle:@"Pulihkan cadangan…" action:@selector(restoreData:) keyEquivalent:@"" atIndex:9].target=nav;
+    [menu insertItemWithTitle:@"Reset data…" action:@selector(resetData:) keyEquivalent:@"" atIndex:10].target=nav;
+    [menu insertItemWithTitle:@"Tangkapan layar" action:@selector(captureShot:) keyEquivalent:@"s" atIndex:11].target=nav;
+    [menu insertItemWithTitle:@"Diagnostik…" action:@selector(showDiagnostics:) keyEquivalent:@"d" atIndex:12].target=nav;
+    [menu insertItemWithTitle:@"Fitur perangkat…" action:@selector(showFeatures:) keyEquivalent:@"" atIndex:13].target=nav;
+    [menu insertItemWithTitle:@"Flutter / debugger…" action:@selector(flutterHelp:) keyEquivalent:@"" atIndex:14].target=nav;
+    [menu insertItem:NSMenuItem.separatorItem atIndex:15];
     item.submenu=menu;
     NSMenuItem *phone=[NSMenuItem new];[bar addItem:phone];
     NSMenu *controls=[[NSMenu alloc]initWithTitle:@"Android"];
@@ -706,12 +1238,17 @@ static int bootPhone(BOOL check,GWProfile profile){
     [controls addItem:NSMenuItem.separatorItem];
     [controls addItemWithTitle:@"Kontrol lainnya" action:nil keyEquivalent:@""].submenu=nav.toolsMenu;
     phone.submenu=controls; NSApp.mainMenu=bar;
-    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:window queue:nil usingBlock:^(NSNotification *n){ (void)n; [NSApp terminate:nil]; }];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:window queue:nil usingBlock:^(NSNotification *n){ (void)n; if(nav.closeApproved)[NSApp terminate:nil]; }];
     [vm startWithCompletionHandler:^(NSError *e){if(e){NSLog(@"%@",e);exit(3);}[nav syncPower];fprintf(stderr,"started window=%ld\n",(long)window.windowNumber);}];
     return 0;
 }
 
 int main(int argc,char **argv){@autoreleasepool {
+    if(argc==2 && !strcmp(argv[1],"--check-host")){
+        printf("host=%s vz_intel_guest=%s selinux=enforcing network=off\n",
+            hostArch().UTF8String, intelGuestSupported()?"yes":"no");
+        return intelGuestSupported()?0:71;
+    }
     if(argc==2 && !strcmp(argv[1],"--check-usb")){
         if(@available(macOS 15.0,*)){
             if(!validGPS(gpsAPK()) || !validMonitor(monitorAPK()) || !validDrive(driveAPK()))return 67;
@@ -742,6 +1279,12 @@ int main(int argc,char **argv){@autoreleasepool {
         return count?0:64;
     }
     if(argc>1)return 64;
+    if(!intelGuestSupported()){
+        [NSApplication sharedApplication];
+        NSAlert *a=[NSAlert new];a.messageText=@"Gawai Phone di Apple Silicon";
+        a.informativeText=@"Image Android x86_64 ini tidak bisa dijalankan dengan Virtualization.framework di Mac Apple Silicon. Aplikasi terbuka untuk pemeriksaan host. Boot tamu ARM menjadi jalur terpisah.";
+        [a runModal];return 71;
+    }
     [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     NSWindow *splash=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,324,96) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     splash.releasedWhenClosed=NO;splash.title=@"Gawai Phone";
@@ -757,7 +1300,7 @@ int main(int argc,char **argv){@autoreleasepool {
             [busy stopAnimation:nil];[splash orderOut:nil];
             int rc=valid?bootPhone(NO,selectedProfile()):65;
             if(rc){NSAlert *a=[NSAlert new];a.messageText=@"Gawai tidak dapat dimulai";
-                a.informativeText=rc==6?@"Periksa apakah sesi lain masih aktif.":rc==65?@"Pemeriksaan integritas Android gagal.":[NSString stringWithFormat:@"Periksa disk dan konfigurasi mesin (kode %d).",rc];[a runModal];[NSApp terminate:nil];}
+                a.informativeText=rc==6?@"Periksa apakah sesi lain masih aktif.":rc==65?@"Pemeriksaan integritas Android gagal.":rc==9?@"Ruang Mac kurang dari 512 MiB.":rc==71?@"Apple Silicon tidak bisa mem-boot tamu x86_64 dengan Virtualization.framework.":[NSString stringWithFormat:@"Periksa disk dan konfigurasi mesin (kode %d).",rc];[a runModal];[NSApp terminate:nil];}
         });
     }});
     [NSApp run];return 0;
