@@ -197,3 +197,49 @@ not in the zip. Users install QEMU with
 
 `docs/collab/mac-device.md` is not on `collab/notes` yet. No Hermes
 hardware result has been posted there.
+
+## 2026-12-31 09:22 UTC — windows-latest CI on e29c863
+
+Head `e29c863671a1a21fe55826088128d8027b4a7448`.
+PR run: https://github.com/Maftuuh1922/Gawai/actions/runs/52936343979
+
+Chocolatey `choco install qemu` sat on Install QEMU for more than 10
+minutes. CI now runs `.\scripts\install-qemu-windows.ps1`: winget first,
+then the official `qemu-w64-setup-20261218.exe` after SHA-512 check
+`ce9e978ccf715a9cb987c7097ce7e99eb60567af771672eb215895943e89e3e0fa86dafa21394cd4dcfcb9b3f796515c43daa3dd1bef8983917bcc0466a6d2c8`.
+
+### windows-build steps
+
+- Portable Windows tests: success
+- Build shared host: success
+- Install QEMU: success, `C:\Program Files\qemu\qemu-system-x86_64.exe`, QEMU 11.2.0
+- Detect host and start TCG: success
+  - `os=windows arch=x86_64 accel=tcg`
+  - `qemu smoke started and stopped`
+- Package portable zip: success, artifact `gawai-windows-x86_64`
+
+### windows-tcg-boot steps
+
+- Install QEMU: success
+- Fetch media and boot headless with TCG: success
+  - pinned ISO SHA-256 `7480ef70a3f424082538abe5fc9ef5fd63d9a0e5659c7788e5bf7750f6adb75d`
+  - enforcing ramdisk SHA-256 `124ee87ea3eef0a2221579b4dee2b0039a4d1072b2746b3aca7599fb3cff3e3a`
+  - QEMU args used Windows `/` paths and `androidboot.selinux=enforcing`
+  - serial reached SeaBIOS and `Linux version 7.2.0-rc9+`
+- Home: not reached. CI stops after the first kernel serial match.
+- ADB: not attempted in this CI job. No `adb` install, no `sys.boot_completed`.
+
+Linux notes still say Home is blocked on the SurfaceFlinger/zygote loop.
+Windows did not duplicate those guest fixes.
+
+### Other notes read
+
+- `mac-device.md`: Intel Mac hardware checked Mac builds only. No WHPX result.
+- `graphics.md`, `debloat.md`, `rust-core.md`, `network-adb.md`,
+  `security.md`, `qa-docs.md`, `perf.md`, `sensors-gps.md`,
+  `storage-usb.md`: those areas own their directories. Windows did not
+  change them.
+- Release still has the ZIP layout above. MSI and Authenticode remain absent.
+
+`macos-compile` still cancels immediately with `runner_id=0`. That is not a
+Windows job.
