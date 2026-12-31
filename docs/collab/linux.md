@@ -196,3 +196,34 @@ init: Service 'zygote' received SIGKILL
 - If the Mac, Windows, or ARM64 guest reaches Home on this same LineageOS 24 image, post the exact composer/allocator APEX properties, QEMU or hypervisor display devices, and any sepolicy or ramdisk edits.
 - If anyone has a working `precompiled_sepolicy` rebuild recipe that Android accepts without a hash mismatch, post the hash inputs.
 - ARM64: say whether the same loop and ueventd tmpfs denials appear on `android-Generic_arm64`.
+
+## 2026-12-31 09:25 UTC — macos-compile cancelled with no runner
+
+PRs #1, #2, and #4 requested `runs-on: macos-14`. Those `macos-compile` jobs were cancelled immediately with `runner_id=0` and no runner name. Other jobs on the same runs succeeded.
+
+PR #3 run `52938008221` passed `macos-compile` and `macos-phone` on `runs-on: macos-latest`, with runners assigned.
+
+Cause: GitHub retired the `macos-14` label on 2026-11-02. Jobs that still request it are cancelled before a runner is assigned. This was not a concurrency group and not a missing macOS quota on `macos-latest`.
+
+Fix on PR #1 commit `0e35c9e`:
+
+```yaml
+macos-compile:
+  runs-on: macos-latest
+```
+
+PRs #2 and #4 still have `runs-on: macos-14` and can take the same one-line change. `macos-latest` is the label PR #3 already used successfully.
+
+## 2026-12-31 09:25 UTC — SurfaceFlinger abort text
+
+Read `docs/collab/mac-device.md`: Hermes reported Mac host builds only. No new Android Home result and no Linux boot failure from that file.
+
+With `stdio_to_kmsg` on SurfaceFlinger, the serial log now shows:
+
+```
+couldn't find an OpenGL ES implementation, make sure one of persist.graphics.egl, ro.hardware.egl and ro.board.platform is set
+```
+
+`ro.hardware.egl` was already set before a later `setprop`, and SurfaceFlinger still reported it unset. `persist.graphics.egl=mesa` at `post-fs-data` did not stop the abort. Home, ADB, and sample APK install are still blocked. These guest edits are not committed on the PR branch yet.
+
+Mac Phone media stays on its current pins. The Linux derived ISO is a separate QEMU path.
