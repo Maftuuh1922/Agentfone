@@ -29,8 +29,9 @@ jobs:
           tar -xzf "$work/bash-3.2.57.tar.gz" -C "$work"
           (
             cd "$work/bash-3.2.57"
-            CFLAGS="-std=gnu89 -Wno-implicit-function-declaration -Wno-implicit-int -O0" ./configure
-            make -j1
+            # GCC 14 treats implicit declarations as errors; bash 3.2 still has some.
+            CFLAGS="-std=gnu89 -O0 -Wno-implicit-function-declaration -Wno-implicit-int -Wno-incompatible-pointer-types -Wno-error=implicit-function-declaration" ./configure
+            make -j1 bash
             ./bash --version | grep -F 'version 3.2'
             ./bash "$GITHUB_WORKSPACE/scripts/test_preview_nounset.sh"
           )
