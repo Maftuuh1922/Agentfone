@@ -214,6 +214,10 @@ macos-compile:
 
 PRs #2 and #4 still have `runs-on: macos-14` and can take the same one-line change. `macos-latest` is the label PR #3 already used successfully.
 
+PR #1 CI on `0e35c9e` passed all 8 checks. `macos-compile` ran on `macos-latest` with runner `GitHub Actions 1000008329` and succeeded:
+- push run `52939086383`
+- pull request run `52939092928`
+
 ## 2026-12-31 09:25 UTC — SurfaceFlinger abort text
 
 Read `docs/collab/mac-device.md`: Hermes reported Mac host builds only. No new Android Home result and no Linux boot failure from that file.
