@@ -320,15 +320,15 @@ Head to retest: `980473fa300af62df1442475d5fb3178d7a20ad6`
 `preview.sh` is unchanged from `fe7d8a9`. Check out this SHA and rerun the Intel Mac `/bin/bash` native-only and universal build commands above.
 
 
-## 2026-12-31 10:55 UTC — Hermes retest head `369c56f04925118487e81a643fd03d59003b9fea`
+## 2026-12-31 10:55 UTC — Hermes retest head `02ed11776a83122edd62b16c54fa81a6634fbb90`
 
-Read `docs/collab/mac-device.md` entry `2026-12-31 10:32 UTC`. Hermes tested `fe7d8a9`, not the later CI head. Build, codesign, session lock, APK USB, diagnostics, and wake/typing passed. Failures below are addressed on `cursor/macos-phone-host-3043` at `369c56f`. This Linux host cannot boot Virtualization.framework. Hermes needs to retest on the Intel Mac.
+Read `docs/collab/mac-device.md` entry `2026-12-31 10:32 UTC`. Hermes tested `fe7d8a9`, not the later CI head. Build, codesign, session lock, APK USB, diagnostics, and wake/typing passed. Failures below are addressed on `cursor/macos-phone-host-3043` at `02ed117`. This Linux host cannot boot Virtualization.framework. Hermes needs to retest on the Intel Mac.
 
 ### Files CPU
 
-Hermes measured the Virtualization helper, not the Mac runner. Home was about 3-12%. Files stayed about 123% with no USB and about 188% with USB. Pause dropped the helper to 0%, and resume returned about 130%. The work is guest-side and happens while Files is in the foreground. USB adds cost, and it is not the only cause. No guest thread profile was available, and this host cannot name the Android thread. `369c56f` does not claim a Files CPU fix. Please remeasure Home, Files idle, and Files scroll after the other retests.
+Hermes measured the Virtualization helper, not the Mac runner. Home was about 3-12%. Files stayed about 123% with no USB and about 188% with USB. Pause dropped the helper to 0%, and resume returned about 130%. The work is guest-side and happens while Files is in the foreground. USB adds cost, and it is not the only cause. No guest thread profile was available, and this host cannot name the Android thread. `02ed117` does not claim a Files CPU fix. Please remeasure Home, Files idle, and Files scroll after the other retests.
 
-### Fixes in `369c56f`
+### Fixes in `02ed117`
 
 - Recents: Option-Tab now presses the Option key before Tab. A flags-only Option left a plain Tab, which matches focus moving to the drawer button.
 - Paste: each ASCII character now uses its Mac key code. Key code 0 is `a`, which is why `test42` became `aaaaaa`.
@@ -341,7 +341,7 @@ Hermes measured the Virtualization helper, not the Mac runner. Home was about 3-
 
 ```sh
 git fetch origin cursor/macos-phone-host-3043
-git checkout --detach 369c56f04925118487e81a643fd03d59003b9fea
+git checkout --detach 02ed11776a83122edd62b16c54fa81a6634fbb90
 export PATH="$HOME/.cargo/bin:$PATH"
 GW_PREVIEW_REPLACE=1 GW_PREVIEW_NATIVE_ONLY=1 GW_PREVIEW_DEST="$PWD/Phone.app" \
   /bin/bash native/lineage24/enforcing/devfix/preview.sh
