@@ -7,6 +7,11 @@ class Preview(unittest.TestCase):
             self.assertIn(k,src)
         for k in ('drm.debug=', 'permissive', '260LL*NSEC', 'blank.img'):
             self.assertNotIn(k,src)
+        self.assertIn('requestStopWithError', src)
+        self.assertIn('startSerialCapture', src)
+        self.assertIn('--check-host', src)
+        self.assertNotIn('androidboot.adb', src)
+        self.assertNotIn('insecure_adb', src)
     def test_preview_pixel_budget(self):
         import re
         w,h=map(int,re.search(r'WidthInPixels:(\d+) heightInPixels:(\d+)',Path('preview.m').read_text()).groups())
@@ -18,6 +23,9 @@ class Preview(unittest.TestCase):
         for k in ('NSEventTypeKeyDown','NSEventTypeKeyUp','[view keyDown:', '[view keyUp:', 'makeFirstResponder:view','@"Tab"','@"Enter"','@"Esc"'):
             self.assertTrue(k in src,k)
         self.assertNotIn('CGEventPost',src)
+        self.assertIn('NSEventModifierFlagOption', src)
+        self.assertIn('wakeScreen:', src)
+        self.assertNotIn('Bangunkan layar · Spasi', src)
     def test_checked_profiles(self):
         src=Path('preview.m').read_text()
         self.assertTrue('bootPhone(NO,selectedProfile())' in src, 'UI selections do not reach the guest')
@@ -60,3 +68,11 @@ class Preview(unittest.TestCase):
         self.assertIn('VZXHCIControllerConfiguration',src)
         self.assertIn('detachDevice:',src)
         self.assertNotIn('NSSavePanel',src)
+    def test_host_limits(self):
+        src=Path('preview.m').read_text()
+        self.assertIn('intelGuestSupported', src)
+        self.assertIn('KeepAwake', src)
+        self.assertIn('scrollDrag:', src)
+        self.assertIn('data-backup.img', src)
+        self.assertIn('VZVirtioSoundDeviceConfiguration', src)
+        self.assertIn('Kamera, Bluetooth', src)

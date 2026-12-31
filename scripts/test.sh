@@ -6,7 +6,7 @@ cd "$root"
 
 (
   cd scripts
-  python3 -B -m unittest test_lineage_metrics test_measure test_gps_session
+  python3 -B -m unittest test_lineage_metrics test_measure test_gps_session test_mac_host
 )
 
 (
@@ -32,6 +32,18 @@ java -ea -cp "$java_tmp" dev.gawai.gps.PlanTest
 
 if [ "$(uname -s)" = Darwin ]; then
   echo "macOS host compile/UI tests still need media for --check; UI tests run from preview.sh"
+  if command -v clang >/dev/null 2>&1; then
+    work=$(mktemp -d "${TMPDIR:-/tmp}/gawai-mac.XXXXXX")
+    rustc --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort \
+      native/lineage24/enforcing/devfix/apk_disk.rs -o "$work/libdrop.a"
+    clang -O2 -fobjc-arc -Wall -Wextra -Werror \
+      -framework QuartzCore -framework Cocoa -framework Virtualization \
+      -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip \
+      native/lineage24/enforcing/devfix/test_phone_ui.m "$work/libdrop.a" \
+      -o "$work/test-ui"
+    "$work/test-ui"
+    rm -rf "$work"
+  fi
 fi
 
 cargo test --manifest-path "$root/Cargo.toml" --workspace

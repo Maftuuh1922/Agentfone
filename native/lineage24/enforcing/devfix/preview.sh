@@ -82,16 +82,15 @@ mkdir -p "$b/Contents/MacOS" "$b/Contents/Resources"
 bin="$b/Contents/MacOS/GawaiPreview"
 cp ../../gps/out/Gawai-GPS-Test.apk ../../gps/monitor/out/Gawai-GPS-Monitor.apk ../../gps/drive/out/Gawai-GPS-Drive.apk "$b/Contents/Resources/"
 "$rustc_bin" --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort apk_disk.rs -o "$w/libdrop.a"
-arch=(-arch x86_64)
-if [ "$(uname -m)" != x86_64 ]; then
-  echo "warning: compiling for the host architecture; booting still requires Intel" >&2
+arch=(-arch x86_64 -arch arm64)
+if [ "${GW_PREVIEW_NATIVE_ONLY:-}" = 1 ]; then
   arch=()
 fi
-clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -Wl,-dead_strip preview.m "$w/libdrop.a" -o "$bin"
+clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip preview.m "$w/libdrop.a" -o "$bin"
 printf %s abcdefgh > "$w/input"
-clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -Wl,-dead_strip test_media.m "$w/libdrop.a" -o "$w/test-media"
+clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip test_media.m "$w/libdrop.a" -o "$w/test-media"
 "$w/test-media" "$w/input"
-clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -Wl,-dead_strip test_phone_ui.m "$w/libdrop.a" -o "$w/test-ui"
+clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip test_phone_ui.m "$w/libdrop.a" -o "$w/test-ui"
 "$w/test-ui"
 p="$b/Contents/Info.plist"
 plutil -create xml1 "$p"
@@ -100,8 +99,17 @@ plutil -insert CFBundleExecutable -string GawaiPreview "$p"
 plutil -insert CFBundleIdentifier -string local.gawai.enforcing.phone "$p"
 plutil -insert CFBundleVersion -string 8 "$p"
 plutil -insert CFBundlePackageType -string APPL "$p"
-codesign -f -s "$identity" --entitlements ../../vz.plist "$b"
+plutil -insert CFBundleShortVersionString -string 8.1 "$p"
+plutil -insert LSMinimumSystemVersion -string 13.0 "$p"
+plutil -insert NSHighResolutionCapable -bool true "$p"
+plutil -insert NSMicrophoneUsageDescription -string 'Gawai memakai mikrofon hanya jika kamu menyalakan rekaman di Android.' "$p"
+sign=( -f -s "$identity" --entitlements ../../vz.plist )
+if [ "$identity" != "-" ]; then
+  sign+=( --options runtime --timestamp )
+fi
+codesign "${sign[@]}" "$b"
 codesign --verify --strict "$b"
+"$bin" --check-host || test "$?" -eq 71
 "$bin" --check-usb
 "$bin" --check-profiles
 mkdir -p "$(dirname "$app")"

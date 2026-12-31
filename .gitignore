@@ -17,6 +17,7 @@
 !/docs/VERIFY.md
 !/docs/NETWORK_REVIEW.md
 !/docs/SMOKE.md
+!/docs/MAC_HOST.md
 !/crates/gawai-apk/Cargo.toml
 !/crates/gawai-apk/src/lib.rs
 !/crates/gawai-apk/src/main.rs
@@ -105,6 +106,9 @@
 !/scripts/install-macos.sh
 !/scripts/install-windows.ps1
 !/scripts/make_enforcing_ramdisk.py
+!/scripts/measure_mac.py
+!/scripts/test_mac_host.py
+!/scripts/notarize-macos.sh
 
 # Do not walk generated content.
 run-*/

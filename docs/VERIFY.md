@@ -9,7 +9,7 @@ Mac, record one session id and one git revision, then collect:
 3. Cold boot and reboot time from icon click to first successful tap
    (`scripts/measure_boot.py`).
 4. Recents: open two apps, press the rail button and Command-2, pick the other
-   card, return without losing position.
+   card, return without losing position. The host now sends Option-Tab.
 5. Pointer: enter/leave, drag, menus, resize, pause/resume, four corners.
 6. Scroll: Files, Settings, a long list. Volume must not change unless the
    volume option is on.
@@ -17,7 +17,8 @@ Mac, record one session id and one git revision, then collect:
 8. GPS: select GPS Test or GPS Drive as the mock app yourself, grant Monitor
    precise location yourself, collect three fresh mock fixes.
 9. Close the window and confirm Android shutdown is requested before the Mac
-   process exits. Repeat with a copied data disk.
+   process exits. Repeat with a copied data disk. USB transfer must block close.
+10. Apple Silicon: the universal app opens and refuses the x86_64 VZ guest.
 10. Clean-account install using `scripts/doctor.sh` and the media guide.
 
 Store the JSON outputs next to the serial log. `readiness.py` must see the
