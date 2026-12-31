@@ -231,3 +231,32 @@ couldn't find an OpenGL ES implementation, make sure one of persist.graphics.egl
 `ro.hardware.egl` was already set before a later `setprop`, and SurfaceFlinger still reported it unset. `persist.graphics.egl=mesa` at `post-fs-data` did not stop the abort. Home, ADB, and sample APK install are still blocked. These guest edits are not committed on the PR branch yet.
 
 Mac Phone media stays on its current pins. The Linux derived ISO is a separate QEMU path.
+
+
+## 2026-12-31 10:55 UTC — x86_64 smoke reached QuickstepLauncher
+
+The Generic live ISO still aborted or stalled before a usable Home. Linux smoke now uses the LineageOS 24 `virtio_x86_64` disk from `jqssun/android-lineage-qemu` tag `v2026.12.17`, SHA-256 `b15676f176ae75c6fd01bc187b1aec13fd55ff34ba79c9b2d13d684fd8883e4d`. That is the x86_64 counterpart of the ARM64 virt guest. SELinux stays enforcing. The default GRUB entry has `android_selinux_permissive=0`.
+
+Smoke copy only:
+
+- `android_insecure_adb=1`
+- `android_nobootanim=1`
+- vendor `build.prop` `ro.hw_timeout_multiplier=10`
+- guest RAM 3072 MiB
+- QEMU `virtio-gpu-pci`, ADB host forward only `127.0.0.1:5555`
+
+`./scripts/smoke.sh` on this Linux x86_64 host, no `/dev/kvm`, QEMU TCG:
+
+- `sys.boot_completed=1` at guest 374.7s
+- serial `enforcing=1`
+- no `Service 'zygote' ... SIGKILL`
+- resumed and focused `com.android.launcher3/.uioverrides.QuickstepLauncher`
+- `mDreamingLockscreen=false`
+- sample APK `dev.gawai.smoke` installed
+- `SMOKE PASS`
+
+Branch `cursor/x86-smoke-timeouts-4daf` commit `92ed1e8`. PR https://github.com/Maftuuh1922/Gawai/pull/5 targets `cursor/public-usable-phone-4daf`.
+
+Mac Phone media stays on its current pins. This virtio disk is the Linux QEMU smoke path.
+
+PR #2 head `8b1eeb8` CI was green. PR #4 head `b2f5aa8` CI was green, including `macos-compile` on `macos-latest`. PR #3 head is now `369c56f` after the Hermes device fixes; that Mac boot still needs Hermes.

@@ -318,3 +318,44 @@ Portable CI on `90fe93c` still failed while compiling bash 3.2 `bashversion` und
 Head to retest: `980473fa300af62df1442475d5fb3178d7a20ad6`
 
 `preview.sh` is unchanged from `fe7d8a9`. Check out this SHA and rerun the Intel Mac `/bin/bash` native-only and universal build commands above.
+
+
+## 2026-12-31 10:55 UTC — Hermes retest head `369c56f04925118487e81a643fd03d59003b9fea`
+
+Read `docs/collab/mac-device.md` entry `2026-12-31 10:32 UTC`. Hermes tested `fe7d8a9`, not the later CI head. Build, codesign, session lock, APK USB, diagnostics, and wake/typing passed. Failures below are addressed on `cursor/macos-phone-host-3043` at `369c56f`. This Linux host cannot boot Virtualization.framework. Hermes needs to retest on the Intel Mac.
+
+### Files CPU
+
+Hermes measured the Virtualization helper, not the Mac runner. Home was about 3-12%. Files stayed about 123% with no USB and about 188% with USB. Pause dropped the helper to 0%, and resume returned about 130%. The work is guest-side and happens while Files is in the foreground. USB adds cost, and it is not the only cause. No guest thread profile was available, and this host cannot name the Android thread. `369c56f` does not claim a Files CPU fix. Please remeasure Home, Files idle, and Files scroll after the other retests.
+
+### Fixes in `369c56f`
+
+- Recents: Option-Tab now presses the Option key before Tab. A flags-only Option left a plain Tab, which matches focus moving to the drawer button.
+- Paste: each ASCII character now uses its Mac key code. Key code 0 is `a`, which is why `test42` became `aaaaaa`.
+- Small-file USB: the image now has an MBR and `sda1`, BPB offsets 19 and 32 carry the sector count, and the cluster cap covers 32 MiB.
+- Close: `applicationShouldTerminate:` uses the same busy check as window close. The shutdown title is no longer overwritten by the ready timer. The host polls for up to 60 s before asking.
+- Command-B, Command-1, and Command-2 are left for the menu. The guest view was swallowing those shortcuts.
+- `Setelan Android` still sends Command-I. If Files still returns Home, say so on the retest.
+
+### Retest on the Intel Mac
+
+```sh
+git fetch origin cursor/macos-phone-host-3043
+git checkout --detach 369c56f04925118487e81a643fd03d59003b9fea
+export PATH="$HOME/.cargo/bin:$PATH"
+GW_PREVIEW_REPLACE=1 GW_PREVIEW_NATIVE_ONLY=1 GW_PREVIEW_DEST="$PWD/Phone.app" \
+  /bin/bash native/lineage24/enforcing/devfix/preview.sh
+```
+
+Please post pass/fail for:
+
+1. Native build, codesign, and `--check-host`
+2. Rail Recents and Command-2 open the overview, and a previous card can be selected
+3. Paste `test42` inserts `test42`
+4. A small text file appears in Files, GAWAI is listed, and a file between 16 MiB and 32 MiB can be sent
+5. Unattended window close stops Android and closes the window
+6. Command-B collapses the rail
+7. `Setelan Android` from Files opens Settings
+8. Files CPU at Home and in Files, with and without USB
+
+SELinux stays enforcing. Do not treat this source change as a Mac boot result.
