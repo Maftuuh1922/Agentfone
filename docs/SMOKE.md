@@ -17,6 +17,14 @@ live image, boots headless, waits for Home/`sys.boot_completed`, checks ADB on
 `127.0.0.1:5555`, installs a sample APK, then shuts the guest down. Any failed
 step exits nonzero.
 
+ARM64 uses the same gates:
+
+```sh
+./scripts/smoke_arm64.sh
+```
+
+See [ARM64.md](ARM64.md).
+
 ## Debian 13 x86_64 without KVM
 
 This path is the supported fallback. If `/dev/kvm` is missing, Gawai warns and

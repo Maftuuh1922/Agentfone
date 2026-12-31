@@ -79,6 +79,10 @@ fn main() {
                 println!("note  Apple Silicon Virtualization.framework cannot boot the x86_64 Phone image");
                 println!("note  use an aarch64 Android 17 guest, or QEMU TCG which will be slow");
             }
+            if host.os == "macos" && host.arch == "aarch64" && guest == "aarch64" {
+                println!("note  Apple Silicon can boot the ARM64 virt guest with Virtualization.framework EFI");
+                println!("note  prepare media with python3 native/lineage24/prepare_arm64.py --download");
+            }
             match &host.qemu {
                 Some(bin) => println!(
                     "ok  qemu {}",

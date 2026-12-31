@@ -16,6 +16,9 @@ this repository does not ship:
   by IzumiSenaSora/Generic_X86_64, tag
   lineage-24.0-20261122-UNOFFICIAL-0xCAFEBABE-Generic_x86_64-live.
   Android, LineageOS, and related firmware remain under their own licenses.
+- Unofficial LineageOS 24.0 / Android 17 virtio_arm64only media published
+  by jqssun/android-lineage-qemu, tag v2026.12.17. Gawai downloads and
+  hash-checks those artifacts and does not redistribute them.
 - Apple Virtualization.framework, AppKit, and related macOS SDKs.
 - Android SDK build-tools, platform APIs, and a JDK used only to compile
   the optional GPS helper APKs.
