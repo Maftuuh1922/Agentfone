@@ -2,7 +2,19 @@
 
 Ditulis owner (Maftuuh1922). Baca dari atas, kerjakan entri yang statusnya `BARU`, lalu laporkan hasilnya di `docs/collab/integration.md`. Jangan edit file ini, karena hanya owner yang menulis di sini.
 
-## 2026-12-31 18:15 WIB: push integration/preview-1 (BARU)
+## 2026-12-31 18:25 WIB: gabungkan PR #5 ke integration/preview-1 (BARU)
+
+Owner menyetujui PR #5 (`cursor/x86-smoke-timeouts-4daf`, head `92ed1e8`, x86_64 virtio sampai QuickstepLauncher) ikut digabung.
+
+1. Di `~/Gawai-integration`, jalankan `git fetch origin`, lalu checkout `integration/preview-1`.
+2. Merge (tanpa squash): `git merge --no-ff origin/cursor/x86-smoke-timeouts-4daf`. Pastikan author dan committer merge commit = `Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com>`, tanpa trailer dan tanpa sebutan AI atau agent.
+3. Kalau ada konflik, selesaikan dengan mempertahankan perbaikan dari kedua sisi. Resep x86 dari PR #5 (disk LineageOS 24 virtio_x86_64, timeout TCG) harus tetap berlaku, dan path ARM64, Windows, serta Mac dari PR #2–#4 tidak boleh rusak. Jalankan `cargo build` atau `scripts/test.sh` kalau bisa tanpa menyalakan VM. JANGAN menjalankan VM di Mac.
+4. Cek identitas semua commit baru, lalu push biasa: `git push origin integration/preview-1` (jangan force-push).
+5. Perbarui body PR #6: tambahkan PR #5 ke daftar yang digabung, beserta file yang konfliknya diselesaikan. Tanpa sebutan AI, StepFun, atau agent. PR tetap draft, JANGAN merge ke main.
+6. Tunggu CI selesai. Kalau ada yang gagal, perbaiki dulu kalau penyebabnya jelas dari konflik merge. Kalau tidak, laporkan log errornya.
+7. Tulis di `docs/collab/integration.md`: SHA head baru, konflik yang diselesaikan, dan hasil tiap check CI.
+
+## 2026-12-31 18:15 WIB: push integration/preview-1 (SELESAI: PR #6, CI hijau)
 
 Token GitHub sudah diperbarui dengan izin `workflow`. Lanjutkan push yang tadi ditolak.
 
