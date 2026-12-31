@@ -94,6 +94,7 @@
 !/native/lineage24/prepare_arm64.py
 !/native/lineage24/arm64/vz_boot.m
 !/native/lineage24/arm64/vz_boot.sh
+!/native/lineage24/prepare_virtio_x86.py
 !/native/lineage24/vz.plist
 !/scripts/lineage_metrics.py
 !/scripts/test_lineage_metrics.py
@@ -105,6 +106,7 @@
 !/scripts/test_measure.py
 !/scripts/gps_session.py
 !/scripts/test_gps_session.py
+!/scripts/test_prepare_virtio_x86.py
 !/scripts/smoke.sh
 !/scripts/smoke_arm64.sh
 !/scripts/test_prepare_arm64.py
