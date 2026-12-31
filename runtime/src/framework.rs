@@ -3,6 +3,32 @@ use super::{Dex, File, Path, Read, ZipArchive, ACT, VIEW};
 pub const BUTTON: &str = "Landroid/widget/Button;";
 pub const LAYOUT: &str = "Landroid/widget/LinearLayout;";
 const MAX: u64 = 128 * 1024 * 1024;
+// Decode just the executed path. The translation flag is fixed to false.
+// Retain the original code units, not the DEX images or borrowed string data.
+pub struct TextGetter(Vec<usize>);
+impl TextGetter {
+    pub fn run<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let mut zero = None;
+        let mut value = None;
+        for &word in &self.0 {
+            let a = word >> 8;
+            match word & 255 {
+                0x55 => {
+                    zero = Some(a & 15);
+                    value = None;
+                }
+                0x38 if zero == Some(a) => {}
+                0x54 => {
+                    value = Some(a & 15);
+                    zero = None;
+                }
+                0x11 if value == Some(a) => return Some(text),
+                _ => return None,
+            }
+        }
+        None
+    }
+}
 pub struct Framework {
     images: Vec<Dex>,
 }
@@ -72,14 +98,6 @@ impl Framework {
         );
         Some(f)
     }
-    // After onCreate the fixture can only dispatch TextView.setText/getText.
-    pub fn keep_text_class(&mut self) -> Option<()> {
-        let (dex, _) = self.class(VIEW)?;
-        let idx = self.images.iter().position(|d| std::ptr::eq(d, dex))?;
-        self.images.swap(0, idx);
-        self.images.truncate(1);
-        Some(())
-    }
     fn class(&self, name: &str) -> Option<(&Dex, usize)> {
         for d in &self.images {
             for i in 0..d.u32(96)? {
@@ -140,7 +158,8 @@ impl Framework {
     }
     // Execute the no-translation path of the platform getter. Field slots are
     // supplied by the host; follow the DEX branch, not a fixed file offset.
-    pub fn get_text<'a>(&self, text: &'a str) -> Option<&'a str> {
+    pub fn text_getter(&self) -> Option<TextGetter> {
+        let mut path = Vec::new();
         let (_, d, c) = self.lookup(VIEW, "getText", "", "Ljava/lang/CharSequence;")?;
         let this = d.u16(c)?.checked_sub(1)?;
         let mut pc = c + 16;
@@ -152,6 +171,7 @@ impl Framework {
                 return None;
             }
             let w = d.u16(pc)?;
+            path.push(w);
             let a = w >> 8;
             match w & 255 {
                 op @ (0x55 | 0x54) if a >> 4 == this && pc + 4 <= end => {
@@ -180,7 +200,7 @@ impl Framework {
                     }
                     pc += 2 * delta as usize;
                 }
-                0x11 if object == Some(a) => return Some(text),
+                0x11 if object == Some(a) => return Some(TextGetter(path)),
                 _ => return None,
             }
         }
@@ -215,7 +235,7 @@ impl Framework {
             let op = d.u16(code + 16)? & 255;
             println!("{owner}->{m}({arg})V code={code:#x} first={op:#04x}");
         }
-        if self.get_text("probe")? != "probe" {
+        if self.text_getter()?.run("probe")? != "probe" {
             return None;
         }
         println!("getText executed (translation disabled)");

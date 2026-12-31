@@ -1,30 +1,53 @@
 use fontdue::{Font, FontSettings};
 pub const W: usize = 360;
 pub const H: usize = 640;
+#[derive(Default)]
 pub struct Frame {
     pub pixels: Vec<u32>,
-    font: Font,
+    // Geometry and image resources are immutable for a session.
+    painted: Option<Vec<String>>,
+    glyphs: std::collections::HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>,
+    font: Option<Box<Font>>,
 }
 impl Frame {
     pub fn new() -> Option<Self> {
-        let path = if cfg!(target_os = "macos") {
-            "/System/Library/Fonts/Supplemental/Arial.ttf"
-        } else {
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-        };
-        let font = Font::from_bytes(
-            std::fs::read(path).ok()?,
-            FontSettings {
-                scale: 26.,
-                load_substitutions: false,
-                ..FontSettings::default()
-            },
-        )
-        .ok()?;
         Some(Self {
             pixels: vec![0; W * H],
-            font,
+            painted: None,
+            glyphs: Default::default(),
+            font: None,
         })
+    }
+    #[cfg(target_os = "macos")]
+    pub fn swap_surface(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.pixels, &mut other.pixels);
+        std::mem::swap(&mut self.painted, &mut other.painted);
+    }
+    fn ensure_glyph(&mut self, a: char, size: f32) -> Option<()> {
+        let key = (a, size.to_bits());
+        if self.glyphs.contains_key(&key) {
+            return Some(());
+        }
+        if self.font.is_none() {
+            let path = if cfg!(target_os = "macos") {
+                "/System/Library/Fonts/Supplemental/Arial.ttf"
+            } else {
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+            };
+            let font = Font::from_bytes(
+                std::fs::read(path).ok()?,
+                FontSettings {
+                    scale: 26.,
+                    load_substitutions: false,
+                    ..FontSettings::default()
+                },
+            )
+            .ok()?;
+            self.font = Some(Box::new(font));
+        }
+        self.glyphs
+            .insert(key, self.font.as_ref()?.rasterize(a, size));
+        Some(())
     }
     fn rect(&mut self, [x, y, w, h]: [usize; 4], color: u32) {
         for j in y..y.saturating_add(h).min(H) {
@@ -74,12 +97,12 @@ impl Frame {
         let y = (t + h / 2) as i32 + (size * 0.35) as i32;
         let width: f32 = s
             .chars()
-            .map(|a| self.font.metrics(a, size).advance_width)
+            .map(|a| self.glyphs[&(a, size.to_bits())].0.advance_width)
             .sum();
         let mut pen = l as f32 + ((w as f32 - width) / 2.).max(0.);
         for a in s.chars() {
-            let (g, alpha) = self.font.rasterize(a, size);
-            for (i, v) in alpha.into_iter().enumerate() {
+            let (g, alpha) = &self.glyphs[&(a, size.to_bits())];
+            for (i, v) in alpha.iter().copied().enumerate() {
                 let x = pen.round() as i32 + g.xmin + (i % g.width) as i32;
                 let row = y - g.ymin - g.height as i32 + (i / g.width) as i32;
                 if (l..(l + w).min(W)).contains(&(x as usize))
@@ -103,8 +126,59 @@ impl Frame {
         widgets: &[crate::layout::Widget],
         images: &std::collections::HashMap<String, Vec<u8>>,
     ) -> Option<()> {
-        self.pixels.fill(0xfafafa);
+        let mut dirty = [W, H, 0, 0];
+        if let Some(previous) = &self.painted {
+            for (v, old) in widgets.iter().zip(previous) {
+                if &v.text != old {
+                    let [x, y, w, h] = v.rect;
+                    dirty = [
+                        dirty[0].min(x),
+                        dirty[1].min(y),
+                        dirty[2].max(x.saturating_add(w).min(W)),
+                        dirty[3].max(y.saturating_add(h).min(H)),
+                    ];
+                }
+            }
+        } else {
+            dirty = [0, 0, W, H]
+        }
+        self.painted = Some(widgets.iter().map(|v| v.text.clone()).collect());
+        if dirty[0] >= dirty[2] || dirty[1] >= dirty[3] {
+            return Some(());
+        }
+        // Expand to the full bounds of intersecting widgets before repainting
+        // in z-order, including any backgrounds beneath transparent text.
+        let intersects = |[x, y, w, h]: [usize; 4], d: [usize; 4]| {
+            x < d[2] && y < d[3] && x.saturating_add(w) > d[0] && y.saturating_add(h) > d[1]
+        };
+        for _round in 0..16 {
+            let before = dirty;
+            for v in widgets {
+                let [x, y, w, h] = v.rect;
+                if intersects(v.rect, dirty) {
+                    dirty = [
+                        dirty[0].min(x),
+                        dirty[1].min(y),
+                        dirty[2].max(x.saturating_add(w).min(W)),
+                        dirty[3].max(y.saturating_add(h).min(H)),
+                    ];
+                }
+            }
+            if dirty == before {
+                break;
+            }
+            if _round == 15 {
+                dirty = [0, 0, W, H]
+            }
+        }
+        self.rect(
+            [dirty[0], dirty[1], dirty[2] - dirty[0], dirty[3] - dirty[1]],
+            0xfafafa,
+        );
         for v in widgets {
+            if !intersects(v.rect, dirty) {
+                continue;
+            }
             let [x, y, w, h] = v.rect;
             if w == 0 || h == 0 || x >= W || y >= H {
                 continue;
@@ -123,8 +197,24 @@ impl Frame {
             if let Some(path) = &v.src {
                 self.image(images.get(path)?, v.rect)?;
             }
-            self.text(&v.text, v.size.clamp(1., 128.), v.rect, v.color & 0xffffff);
+            let size = v.size.clamp(1., 128.);
+            if !v.text.is_empty() && v.text.bytes().all(|b| b.is_ascii_digit()) {
+                for digit in '0'..='9' {
+                    self.ensure_glyph(digit, size)?;
+                }
+            }
+            for a in v.text.chars() {
+                self.ensure_glyph(a, size)?;
+            }
+            self.text(&v.text, size, v.rect, v.color & 0xffffff);
+            // Retain only a small working set, never the full parsed font.
+            if self.glyphs.len() > 256
+                || self.glyphs.values().map(|(_, v)| v.len()).sum::<usize>() > 256 * 1024
+            {
+                self.glyphs = Default::default();
+            }
         }
+        self.font = None;
         Some(())
     }
     pub fn save(&self, path: &str) -> Option<()> {
@@ -143,5 +233,43 @@ impl Frame {
             .collect();
         out.write_image_data(&bytes).ok()?;
         out.finish().ok()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn numeric_update_reuses_glyphs_and_matches_full_draw() {
+        let mut f = Frame::new().unwrap();
+        let images = std::collections::HashMap::new();
+        let mut v = crate::layout::Widget {
+            kind: "TextView".into(),
+            id: 1,
+            rect: [5, 5, 80, 60],
+            text: "0".into(),
+            size: 32.,
+            color: 0,
+            background: None,
+            src: None,
+            click: None,
+        };
+        f.draw(std::slice::from_ref(&v), &images).unwrap();
+        assert!(f.font.is_none());
+        assert!(f.glyphs.contains_key(&('9', 32f32.to_bits())));
+        v.text = "99".into();
+        f.draw(std::slice::from_ref(&v), &images).unwrap();
+        let mut reference = Frame::new().unwrap();
+        reference.draw(&[v], &images).unwrap();
+        assert!(f.pixels == reference.pixels);
+    }
+    #[test]
+    fn unchanged_frame_skips_paint_and_releases_font() {
+        let mut f = Frame::new().unwrap();
+        let images = std::collections::HashMap::new();
+        f.draw(&[], &images).unwrap();
+        f.pixels[0] = 123;
+        f.draw(&[], &images).unwrap();
+        assert_eq!(f.pixels[0], 123);
+        assert!(f.font.is_none() && f.glyphs.is_empty());
     }
 }

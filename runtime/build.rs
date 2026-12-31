@@ -8,5 +8,6 @@ fn main() {
             .compile("phone_window");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=CoreGraphics");
+        println!("cargo:rustc-link-lib=framework=QuartzCore");
     }
 }

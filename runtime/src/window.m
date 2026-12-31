@@ -1,19 +1,26 @@
 #import <AppKit/AppKit.h>
 
-// A single fixed-size view. Retain only a copied image, never Rust memory.
+#import <QuartzCore/QuartzCore.h>
+#import <malloc/malloc.h>
+
+typedef void (*ReleaseFrame)(void *);
+typedef struct { void *token; ReleaseFrame release; } Lease;
+static void releasePixels(void *info, const void *data, size_t size) {
+    (void)data;
+    (void)size;
+    Lease *lease = info;
+    lease->release(lease->token);
+    free(lease);
+}
+
 @interface PhoneCanvas : NSView
-@property(strong) NSImage *frameImage;
+
 @property BOOL pending;
 @property NSPoint press;
 @end
 @implementation PhoneCanvas
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
-- (void)drawRect:(NSRect)dirty {
-    [self.frameImage drawInRect:self.bounds fromRect:NSZeroRect
-                     operation:NSCompositingOperationCopy fraction:1
-                respectFlipped:YES hints:nil];
-}
 - (void)mouseDown:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     if (NSPointInRect(point, self.bounds)) {
@@ -24,7 +31,7 @@
 @end
 
 // Called from main only. Return on each down event, before dequeuing mouse-up.
-int phone_next(const uint32_t *pixels, size_t w, size_t h, size_t *x, size_t *y) {
+int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t w, size_t h, size_t *x, size_t *y) {
     static NSWindow *window;
     static PhoneCanvas *view;
     @autoreleasepool {
@@ -39,25 +46,42 @@ int phone_next(const uint32_t *pixels, size_t w, size_t h, size_t *x, size_t *y)
             window.releasedWhenClosed = NO;
             window.title = @"Phone | API 37";
             view = [[PhoneCanvas alloc] initWithFrame:rect];
+            view.layer = [CALayer layer];
+            view.wantsLayer = YES;
             window.contentView = view;
             [window center];
             [window makeKeyAndOrderFront:nil];
         }
-        NSBitmapImageRep *bitmap = [[NSBitmapImageRep alloc]
-            initWithBitmapDataPlanes:NULL pixelsWide:w pixelsHigh:h bitsPerSample:8
-            samplesPerPixel:3 hasAlpha:NO isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace
-            bytesPerRow:w * 3 bitsPerPixel:24];
-        unsigned char *dst = bitmap.bitmapData;
-        if (!dst) return -1;
-        for (size_t i = 0; i < w * h; i++) {
-            *dst++ = pixels[i] >> 16;
-            *dst++ = pixels[i] >> 8;
-            *dst++ = pixels[i];
+        if (token) {
+            Lease *lease = malloc(sizeof(*lease));
+            if (!lease) { release(token); return -1; }
+            *lease = (Lease){token, release};
+            CGDataProviderRef provider = CGDataProviderCreateWithData(lease, pixels,
+                w * h * sizeof(uint32_t), releasePixels);
+            if (!provider) { releasePixels(lease, pixels, 0); return -1; }
+            CGColorSpaceRef rgb = CGColorSpaceCreateDeviceRGB();
+            CGImageRef image = rgb ? CGImageCreate(w, h, 8, 32, w * sizeof(uint32_t), rgb,
+                kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst,
+                provider, NULL, false, kCGRenderingIntentDefault) : NULL;
+            CGDataProviderRelease(provider);
+            if (rgb) CGColorSpaceRelease(rgb);
+            if (!image) return -1;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            const char *scale = getenv("PHONE_SCALE");
+            view.layer.contentsScale = scale && strcmp(scale, "2") == 0 ? 2 : 1;
+            view.layer.contentsGravity = kCAGravityResize;
+            view.layer.contents = (__bridge id)image;
+            [CATransaction commit];
+            CGImageRelease(image);
+            [NSApp updateWindows];
+            static BOOL trimmed;
+            if (!trimmed) {
+                trimmed = YES;
+                fprintf(stderr, "layer %.0fx display %.0fx\n", view.layer.contentsScale, window.backingScaleFactor);
+                malloc_zone_pressure_relief(NULL, 0);
+            }
         }
-        view.frameImage = [[NSImage alloc] initWithSize:view.bounds.size];
-        [view.frameImage addRepresentation:bitmap];
-        view.needsDisplay = YES;
-        [NSApp updateWindows];
         while (window.visible) {
             @autoreleasepool {
                 NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny

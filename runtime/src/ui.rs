@@ -273,10 +273,21 @@ impl App {
         None
     }
 }
+#[cfg(target_os = "macos")]
+static SPARE: std::sync::Mutex<Option<Frame>> = std::sync::Mutex::new(None);
+#[cfg(target_os = "macos")]
+extern "C" fn recycle(token: *mut std::ffi::c_void) {
+    // SAFETY: exactly one release per non-null Box transferred to phone_next.
+    let frame = unsafe { Box::from_raw(token.cast::<Frame>()) };
+    if let Ok(mut spare) = SPARE.lock() {
+        *spare = Some(*frame);
+    }
+}
 struct Session<'a> {
     app: App,
     dex: &'a Dex,
-    framework: &'a Framework,
+    getter: super::framework::TextGetter,
+    displayed: Option<Vec<String>>,
     frame: Frame,
     images: HashMap<String, Vec<u8>>,
     focus: Option<usize>,
@@ -288,9 +299,21 @@ impl Session<'_> {
             .widgets
             .iter()
             .filter(|w| w.kind == "TextView" || (w.kind == "EditText" && !w.text.is_empty()))
-            .map(|v| self.framework.get_text(&v.text))
+            .map(|v| self.getter.run(&v.text))
             .collect::<Option<Vec<_>>>()?;
-        self.frame.draw(&self.app.widgets, &self.images)?;
+        let labels: Vec<_> = self.app.widgets.iter().map(|w| w.text.clone()).collect();
+        if self.displayed.as_ref() != Some(&labels) {
+            #[cfg(target_os = "macos")]
+            if self.frame.pixels.is_empty() {
+                let mut surface = match SPARE.lock().ok()?.take() {
+                    Some(frame) => frame,
+                    None => Frame::new()?,
+                };
+                self.frame.swap_surface(&mut surface);
+            }
+            self.frame.draw(&self.app.widgets, &self.images)?;
+            self.displayed = Some(labels);
+        }
         println!("{}", texts.join(" | "));
         io::stdout().flush().ok()
     }
@@ -311,6 +334,8 @@ impl Session<'_> {
     fn window(&mut self) -> Option<()> {
         extern "C" {
             fn phone_next(
+                token: *mut std::ffi::c_void,
+                release: extern "C" fn(*mut std::ffi::c_void),
                 pixels: *const u32,
                 w: usize,
                 h: usize,
@@ -320,12 +345,20 @@ impl Session<'_> {
         }
         loop {
             let (mut x, mut y) = (0, 0);
-            if self.frame.pixels.len() != W * H {
-                return None;
-            }
-            // SAFETY: main thread, fixed-length frame copied synchronously by AppKit.
-            // Both output slots stay live until the function returns; no callback.
-            match unsafe { phone_next(self.frame.pixels.as_ptr(), W, H, &mut x, &mut y) } {
+            let (token, data) = if self.frame.pixels.is_empty() {
+                (std::ptr::null_mut(), std::ptr::null())
+            } else {
+                if self.frame.pixels.len() != W * H {
+                    return None;
+                }
+                let mut frame = Box::<Frame>::default();
+                self.frame.swap_surface(&mut frame);
+                let data = frame.pixels.as_ptr();
+                (Box::into_raw(frame).cast(), data)
+            };
+            // SAFETY: the provider owns the immutable frame until its one
+            // release callback. Output pointers live only for this call.
+            match unsafe { phone_next(token, recycle, data, W, H, &mut x, &mut y) } {
                 1 if x < W && y < H => self.tap(x, y)?,
                 0 => return Some(()),
                 _ => return None,
@@ -334,7 +367,7 @@ impl Session<'_> {
     }
 }
 pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
-    let mut f = Framework::open_ui(jar)?;
+    let f = Framework::open_ui(jar)?;
     f.resolve(ACT, "onCreate", BUNDLE)?;
     f.resolve(ACT, "setContentView", "I")?;
     f.resolve(VIEW, "setText", "Ljava/lang/CharSequence;")?;
@@ -365,11 +398,13 @@ pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
         }
     }
     drop((root, z, res));
-    f.keep_text_class()?;
+    let getter = f.text_getter()?;
+    drop(f);
     let mut s = Session {
         app,
         dex: &d,
-        framework: &f,
+        getter,
+        displayed: None,
         frame: Frame::new()?,
         images,
         focus: None,
