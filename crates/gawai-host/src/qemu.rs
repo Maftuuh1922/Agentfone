@@ -33,6 +33,104 @@ pub fn guest_dir(root: &Path, guest_arch: &str) -> PathBuf {
     }
 }
 
+pub fn virtio_x86_dir(root: &Path) -> PathBuf {
+    root.join("x86_64")
+}
+
+fn ovmf_code() -> Option<PathBuf> {
+    const CANDIDATES: &[&str] = &[
+        "/usr/share/OVMF/OVMF_CODE_4M.fd",
+        "/usr/share/OVMF/OVMF_CODE.fd",
+        "/usr/share/edk2/x64/OVMF_CODE.fd",
+        "/usr/share/qemu/OVMF_CODE.fd",
+    ];
+    CANDIDATES.iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+fn build_virtio_x86_args(accel: &str, media: &Path, launch: &Launch) -> Result<Vec<String>, String> {
+    let dir = virtio_x86_dir(media);
+    let vda = dir.join("vda.img");
+    let vdb = dir.join("vdb.img");
+    let vars = dir.join("efi_vars.fd");
+    if !vda.is_file() || !vdb.is_file() || !vars.is_file() {
+        return Err(
+            "virtio x86_64 media is missing. Run python3 native/lineage24/prepare_virtio_x86.py --download"
+                .into(),
+        );
+    }
+    let code = ovmf_code().ok_or_else(|| {
+        "x86_64 UEFI firmware was not found. Install ovmf.".to_string()
+    })?;
+    let mut args = vec![
+        "-machine".into(),
+        "q35".into(),
+        "-accel".into(),
+        if accel == "tcg" {
+            "tcg,thread=multi".into()
+        } else {
+            accel.to_string()
+        },
+        "-cpu".into(),
+        if accel == "tcg" { "max".into() } else { "host".into() },
+        "-smp".into(),
+        launch.cpus.to_string(),
+        "-m".into(),
+        launch.memory_mib.to_string(),
+        "-no-reboot".into(),
+        "-vga".into(),
+        "none".into(),
+        "-drive".into(),
+        format!(
+            "if=pflash,format=raw,unit=0,readonly=on,file={}",
+            code.display()
+        ),
+        "-drive".into(),
+        format!("if=pflash,format=raw,unit=1,file={}", vars.display()),
+        "-device".into(),
+        "virtio-blk-pci,drive=gwvda".into(),
+        "-drive".into(),
+        format!("file={},format=raw,if=none,id=gwvda", vda.display()),
+        "-device".into(),
+        "virtio-blk-pci,drive=gwvdb".into(),
+        "-drive".into(),
+        format!("file={},format=raw,if=none,id=gwvdb", vdb.display()),
+        "-device".into(),
+        "virtio-rng-pci".into(),
+        "-device".into(),
+        "qemu-xhci,id=usb".into(),
+        "-device".into(),
+        "usb-kbd,bus=usb.0".into(),
+        "-device".into(),
+        "virtio-gpu-pci".into(),
+    ];
+    if launch.display {
+        args.extend(["-display".into(), "gtk".into()]);
+    } else {
+        args.extend([
+            "-display".into(),
+            "none".into(),
+            "-serial".into(),
+            "stdio".into(),
+            "-monitor".into(),
+            "none".into(),
+        ]);
+    }
+    if launch.adb {
+        args.extend([
+            "-netdev".into(),
+            "user,id=gwadb,hostfwd=tcp:127.0.0.1:5555-:5555".into(),
+            "-device".into(),
+            "virtio-net-pci,netdev=gwadb".into(),
+        ]);
+    } else {
+        args.extend(["-nic".into(), "none".into()]);
+    }
+    if args.iter().any(|a| a.contains("permissive")) {
+        return Err("refusing a kernel command line that loosens SELinux".into());
+    }
+    Ok(args)
+}
+
 pub fn kernel_cmdline(guest_arch: &str, adb: bool) -> String {
     let android_dir = if guest_arch == "aarch64" {
         "android-Generic_arm64"
@@ -79,6 +177,9 @@ pub fn build_args(
 ) -> Result<Vec<String>, String> {
     if guest_arch != "x86_64" && guest_arch != "aarch64" {
         return Err("guest arch must be x86_64 or aarch64".into());
+    }
+    if guest_arch == "x86_64" && virtio_x86_dir(media).join("vda.img").is_file() {
+        return build_virtio_x86_args(accel, media, launch);
     }
     let dir = guest_dir(media, guest_arch);
     let kernel = first_existing(&[
@@ -259,6 +360,33 @@ mod tests {
         let args = build_args("x86_64", "tcg", &root, &launch).unwrap();
         assert!(args.iter().any(|a| a.contains("hostfwd=tcp:127.0.0.1:5555-:5555")));
         assert!(!args.iter().any(|a| a.contains("0.0.0.0")));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn virtio_x86_stays_offline_by_default() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("gawai-x86-{stamp}"));
+        let dir = root.join("x86_64");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("vda.img"), b"vda").unwrap();
+        fs::write(dir.join("vdb.img"), b"vdb").unwrap();
+        fs::write(dir.join("efi_vars.fd"), b"vars").unwrap();
+        match build_args("x86_64", "tcg", &root, &Launch::default()) {
+            Ok(args) => {
+                assert!(args.windows(2).any(|w| w[0] == "-machine" && w[1] == "q35"));
+                assert!(args.iter().any(|a| a == "virtio-gpu-pci"));
+                assert!(args.windows(2).any(|w| w[0] == "-nic" && w[1] == "none"));
+                assert!(!args.iter().any(|a| a.contains("hostfwd")));
+                assert!(!args.iter().any(|a| a.contains("permissive")));
+            }
+            Err(err) => {
+                assert!(err.contains("UEFI firmware"), "{err}");
+            }
+        }
         let _ = fs::remove_dir_all(root);
     }
 }

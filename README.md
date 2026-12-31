@@ -71,7 +71,7 @@ Intel Mac app:
 | Variable | Purpose |
 | --- | --- |
 | `GW_MEDIA_ROOT` | Guest media cache |
-| `GW_MEMORY_MIB` | Guest RAM, default 1536 for a 4 GB host |
+| `GW_MEMORY_MIB` | Guest RAM. Interactive default 1536. Smoke default 3072 |
 | `GW_CPUS` | Guest vCPUs, default 2 |
 | `GW_SMOKE_TIMEOUT` | Smoke wait, default 1800 seconds |
 | `GW_PREVIEW_DEST` | Mac app install path |
