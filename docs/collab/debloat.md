@@ -17,3 +17,7 @@
 - `gawai/debloat` base `b68a3b6cb64acb008295b29deeb068ed7eb3b328`; staged tree `1e1b8b2660c6145609191282828007c56b8d9df7` (not a commit). Paths: `tools/debloat/phone_lite.py`, `tools/debloat/test_phone_lite.py`, `docs/DEBLOAT.md`.
 - `git diff --cached --check` passed. Clean index export: `d=$(mktemp -d "$TMPDIR/review.XXXXXXXX"); git checkout-index -a --prefix="$d/"; cd "$d"; python3 -B -m unittest discover -s tools/debloat` → 18 tests passed, exit 0.
 - Read-only opt-in makefile plan and selected target-files inventory. `python3 -B tools/debloat/phone_lite.py plan "$PINNED_MK"` on the pinned source identified nine package selections and the OpenSSH init copy; planned SHA-256 `0bd446e9f49e7813104165b205b460b2836227ca8caafff763c21c786374bec0`. Needs matched clean builds and enforcing boot; no device savings claimed. Independent review pending; no VM launched or PR opened for this checkpoint.
+
+## 2026-12-31 12:49 UTC · Reviewed handoff
+
+- https://github.com/Maftuuh1922/Gawai/pull/7 open against `cursor/public-usable-phone-4daf`, verified head `c6e57df2b5518609e78b65fdfe0381e44fe06a9f`. Independent review passed. 18 offline tests passed. A real matched target-files pair is still needed to check installation paths and quantify the delta.
