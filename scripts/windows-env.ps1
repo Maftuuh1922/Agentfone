@@ -4,11 +4,17 @@ function Get-GawaiRoot {
 }
 
 function Get-GawaiPython {
-    foreach ($name in @("python3", "python", "py")) {
+    # Prefer python.exe. A single-element return must stay a string; indexing a
+    # PowerShell string yields the first character, which made CI run "C".
+    foreach ($name in @("python", "python3", "py")) {
         $cmd = Get-Command $name -ErrorAction SilentlyContinue
-        if ($cmd) {
-            if ($name -eq "py") { return @("py", "-3") }
-            return @($cmd.Source)
+        if (-not $cmd) { continue }
+        if ($name -eq "py") {
+            return @{ Exe = "py"; Prefix = @("-3") }
+        }
+        $source = $cmd.Source
+        if ($source -and (Test-Path -LiteralPath $source)) {
+            return @{ Exe = $source; Prefix = @() }
         }
     }
     throw "Python 3 is required"
@@ -17,11 +23,8 @@ function Get-GawaiPython {
 function Invoke-GawaiPython {
     param([Parameter(ValueFromRemainingArguments = $true)][string[]]$PythonArgs)
     $py = Get-GawaiPython
-    if ($py.Count -eq 2) {
-        & $py[0] $py[1] @PythonArgs
-    } else {
-        & $py[0] @PythonArgs
-    }
+    $invoke = @($py.Prefix + $PythonArgs)
+    & $py.Exe @invoke
     if ($LASTEXITCODE -ne 0) { throw "python failed: $PythonArgs" }
 }
 
