@@ -18,9 +18,9 @@ Image Android tidak disertakan. SELinux tetap enforcing. Uji asap headless:
 | Host | Backend | Status in this tree |
 | --- | --- | --- |
 | Intel Mac | Virtualization.framework app | Existing Phone UI; needs local media and a Mac to boot |
-| Apple Silicon Mac | Shared QEMU helper | Host builds; x86_64 VZ boot is rejected |
+| Apple Silicon Mac | Virtualization.framework EFI helper | ARM64 media prepared; M-series Home/boot unverified |
 | Linux x86_64 | QEMU KVM or TCG | Host builds and runs; TCG fallback is automatic |
-| Linux aarch64 | QEMU | Host can build; no pinned ARM64 live image yet |
+| Linux aarch64 | QEMU virt KVM or TCG | Pinned LineageOS 24 ARM64 guest; smoke: `./scripts/smoke_arm64.sh` |
 | Windows | QEMU WHPX or TCG | Host is written to build; not run on this Linux agent |
 
 Details: [docs/SUPPORT.md](docs/SUPPORT.md).
@@ -31,6 +31,8 @@ Common: Python 3, Rust, Git.
 
 - **Linux smoke / QEMU:** `qemu-system-x86_64`, `adb`, `bsdtar`, `liblz4`,
   `aapt`, `apksigner`, `zipalign`, JDK `keytool`. See [docs/SMOKE.md](docs/SMOKE.md).
+- **Linux ARM64 / Apple Silicon guest:** `qemu-system-aarch64`, AAVMF or
+  `qemu-efi-aarch64`, `qemu-img`. See [docs/ARM64.md](docs/ARM64.md).
 - **Intel Mac app:** Xcode clang, Virtualization.framework, macOS 15+ for USB.
 - **Windows:** Rust and QEMU on `PATH`.
 
@@ -57,6 +59,7 @@ Headless smoke (build, fetch image, boot, ADB, install APK, shutdown):
 
 ```sh
 ./scripts/smoke.sh
+./scripts/smoke_arm64.sh
 ```
 
 Intel Mac app:
@@ -82,7 +85,8 @@ Intel Mac app:
 - SELinux stays enforcing. The upstream ISO GRUB entry is permissive; Gawai
   does not boot that entry.
 - No public ADB, shared folder, or guest NIC on the default interactive path.
-- ARM-only APKs and Apple Silicon VZ boot of the x86_64 image are unsupported.
+- Apple Silicon cannot boot the x86_64 Phone image. Use the ARM64 guest.
+- ARM64 first boot on TCG is slow. Native AArch64 KVM is the supported fast path.
 - Host unit tests do not prove Home, GPS, or Files performance.
 
 ## License

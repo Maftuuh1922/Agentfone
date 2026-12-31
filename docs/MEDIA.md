@@ -16,6 +16,18 @@ build:
 Review that project's license and your right to download the assets before
 running `python3 native/lineage24/prepare.py --download`.
 
+## ARM64 source
+
+The pinned ARM64 guest is LineageOS 24 `virtio_arm64only`:
+
+- Project: `https://github.com/jqssun/android-lineage-qemu`
+- Tag: `v2026.12.17`
+- UTM zip SHA-256: `0368b4352f31998647d48e1ddb6a907ac455fa4167751993f562070e669791a4`
+- Boot image SHA-256: `60af91e7802d69d277dc53becc9f408e675f7f24c2c51e676f9954ebf9bcf445`
+
+Fetch with `python3 native/lineage24/prepare_arm64.py --download`. Details:
+[ARM64.md](ARM64.md).
+
 ## Local layout
 
 Default root, overridable with `GW_MEDIA_ROOT`:

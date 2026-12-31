@@ -5,7 +5,11 @@ root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 prefix=${PREFIX:-"$HOME/.local"}
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing $1" >&2; exit 2; }; }
 need cargo
-need qemu-system-x86_64
+if [ "$(uname -m)" = aarch64 ] || [ "$(uname -m)" = arm64 ]; then
+  need qemu-system-aarch64
+else
+  need qemu-system-x86_64
+fi
 cargo build --release -p gawai-host -p gawai-apk --manifest-path "$root/Cargo.toml"
 install -d "$prefix/bin"
 install -m 0755 "$root/target/release/gawai" "$prefix/bin/gawai"
