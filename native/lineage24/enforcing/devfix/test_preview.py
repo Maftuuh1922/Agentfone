@@ -68,6 +68,12 @@ class Preview(unittest.TestCase):
         self.assertIn('VZXHCIControllerConfiguration',src)
         self.assertIn('detachDevice:',src)
         self.assertNotIn('NSSavePanel',src)
+    def test_preview_sh_nounset_arch(self):
+        src=Path('preview.sh').read_text()
+        self.assertNotIn('arch=()', src)
+        self.assertIn('arch=(-arch "$host_arch")', src)
+        self.assertIn('libdrop-x86_64.a', src)
+        self.assertIn('libdrop-arm64.a', src)
     def test_host_limits(self):
         src=Path('preview.m').read_text()
         self.assertIn('intelGuestSupported', src)

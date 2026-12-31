@@ -81,21 +81,30 @@ b="$w/Gawai Phone.app"
 mkdir -p "$b/Contents/MacOS" "$b/Contents/Resources"
 bin="$b/Contents/MacOS/GawaiPreview"
 cp ../../gps/out/Gawai-GPS-Test.apk ../../gps/monitor/out/Gawai-GPS-Monitor.apk ../../gps/drive/out/Gawai-GPS-Drive.apk "$b/Contents/Resources/"
-arch=(-arch x86_64 -arch arm64)
-if [ "${GW_PREVIEW_NATIVE_ONLY:-}" = 1 ]; then
-  arch=()
-  "$rustc_bin" --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort apk_disk.rs -o "$w/libdrop.a"
-else
+# Never leave arch empty. Stock macOS /bin/bash 3.2 treats "${arch[@]}" as
+# unbound under set -u when the array has no elements.
+host_arch=$(uname -m)
+case "$host_arch" in
+  x86_64|arm64) ;;
+  *) echo "unsupported host architecture $host_arch" >&2; exit 2 ;;
+esac
+arch=(-arch "$host_arch")
+"$rustc_bin" --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort apk_disk.rs -o "$w/libdrop.a"
+if [ "${GW_PREVIEW_NATIVE_ONLY:-}" != 1 ]; then
   rustup_bin=$(command -v rustup || true)
   if [ -z "$rustup_bin" ] && [ -x "$HOME/.cargo/bin/rustup" ]; then
     rustup_bin="$HOME/.cargo/bin/rustup"
   fi
   if [ -n "$rustup_bin" ]; then
-    "$rustup_bin" target add x86_64-apple-darwin aarch64-apple-darwin >/dev/null
+    "$rustup_bin" target add x86_64-apple-darwin aarch64-apple-darwin >/dev/null || true
   fi
-  "$rustc_bin" --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort --target x86_64-apple-darwin apk_disk.rs -o "$w/libdrop-x86_64.a"
-  "$rustc_bin" --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort --target aarch64-apple-darwin apk_disk.rs -o "$w/libdrop-arm64.a"
-  lipo -create "$w/libdrop-x86_64.a" "$w/libdrop-arm64.a" -o "$w/libdrop.a"
+  if "$rustc_bin" --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort --target x86_64-apple-darwin apk_disk.rs -o "$w/libdrop-x86_64.a" \
+    && "$rustc_bin" --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort --target aarch64-apple-darwin apk_disk.rs -o "$w/libdrop-arm64.a"; then
+    lipo -create "$w/libdrop-x86_64.a" "$w/libdrop-arm64.a" -o "$w/libdrop.a"
+    arch=(-arch x86_64 -arch arm64)
+  else
+    echo "warning: universal Rust targets unavailable; building native $host_arch only" >&2
+  fi
 fi
 clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -framework Cocoa -framework Virtualization -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip preview.m "$w/libdrop.a" -o "$bin"
 printf %s abcdefgh > "$w/input"

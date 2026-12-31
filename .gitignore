@@ -109,6 +109,7 @@
 !/scripts/measure_mac.py
 !/scripts/test_mac_host.py
 !/scripts/notarize-macos.sh
+!/scripts/test_preview_nounset.sh
 
 # Do not walk generated content.
 run-*/

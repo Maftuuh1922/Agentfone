@@ -46,6 +46,8 @@ if [ "$(uname -s)" = Darwin ]; then
   fi
 fi
 
+bash "$root/scripts/test_preview_nounset.sh"
+
 cargo test --manifest-path "$root/Cargo.toml" --workspace
 
 echo "Portable Gawai tests passed"

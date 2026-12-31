@@ -19,6 +19,21 @@ jobs:
           java-version: "21"
       - name: Portable tests
         run: ./scripts/test.sh
+      - name: Bash 3.2 nounset check for preview.sh
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y bison
+          work=$(mktemp -d)
+          curl -fsSL -o "$work/bash-3.2.57.tar.gz" https://ftp.gnu.org/gnu/bash/bash-3.2.57.tar.gz
+          tar -xzf "$work/bash-3.2.57.tar.gz" -C "$work"
+          (
+            cd "$work/bash-3.2.57"
+            CFLAGS="-std=gnu89 -Wno-implicit-function-declaration -Wno-implicit-int -O0" ./configure
+            make -j1
+            ./bash --version | grep -F 'version 3.2'
+            ./bash "$GITHUB_WORKSPACE/scripts/test_preview_nounset.sh"
+          )
       - name: Source isolation invariants
         run: |
           grep -F 'androidboot.selinux=enforcing' native/lineage24/enforcing/devfix/preview.m
@@ -118,5 +133,7 @@ jobs:
             -o "$work/test-ui"
           "$work/test-ui"
           "$work/GawaiPreview" --check-host || test "$?" -eq 71
+          /bin/bash --version
+          /bin/bash scripts/test_preview_nounset.sh
           grep -F 'androidboot.selinux=enforcing' native/lineage24/enforcing/devfix/preview.m
           grep -F 'c.networkDevices=@[]' native/lineage24/enforcing/devfix/preview.m
