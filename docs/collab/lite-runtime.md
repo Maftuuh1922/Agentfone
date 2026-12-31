@@ -41,3 +41,17 @@ Code `b0d4e5e8415bd96628fde79de61faf5eeacb7ad7`; remote tree `edbbf05f675e34cc2b
 Executable SHA-256 `4dc59981b91371bb0016ab12d05ddc2303608f1dba8672ebfcab238249410de1`; local sample log SHA-256 `7fc46367e3f22cfe97e51dd93fe1f6ee4eb161d81235642b321732756f2d6e1b`.
 
 **PARTIAL:** trusted unsigned test fixtures only, fixed class, no API-37-specific method required. No sandbox, full verifier, lifecycle loop, GPU, native code or Binder. Overlapping ranges preclude a reliable per-app cost. The current integration baseline remains blocked by console lock. No claim of Android compatibility, product RAM target or improvement over another runtime. Next discriminating test: render a second view, change it through input, verify against Android and remeasure including display resources.
+
+## 2026-12-31 14:25 UTC — Instabox Linux x86_64 · PR #8 `b0d4e5e8415bd96628fde79de61faf5eeacb7ad7`
+
+**PASS** on 4 vCPU, 7.8 GiB host RAM, Rust 1.99.0. Transferred only the runtime export, local Linux sampler and three controlled APKs. APK hashes matched the Mac fixtures. `cargo test --locked -j2` passed 3/3; `cargo build --release --locked -j2` succeeded. Release binary SHA-256 `4e4e34038733e9f7019d370a4a42aec03d84ca8648e7366e39a92cf42f524a20`. Both greetings matched in one invocation; negative fixture printed `unsupported activity` and exited 1.
+
+**Memory**: same `--hold` protocol as `runtime/measure.py`, with macOS rusage replaced in the lab by `Rss:` and `Pss:` from `/proc/<pid>/smaps_rollup` (KiB / 1024). Verify greeting(s) and READY first. Rotate counts 0/1/2, 1/2/0, 2/0/1; ten observations 200 ms apart per process. Nine distinct PIDs, 90 samples. Median of three run medians (range), MiB:
+
+| Fixtures | RSS | PSS |
+|---:|---:|---:|
+| 0 | 1.7578 (1.7344–1.7852) | 0.4990 (0.4961–0.5137) |
+| 1 | 1.9297 (1.8984–2.0117) | 0.6309 (0.6221–0.6826) |
+| 2 | 1.9375 (1.9375–1.9414) | 0.6758 (0.6387–0.6943) |
+
+Raw JSONL SHA-256 `3332d3bb4afeae7689c6efaa7f41d67d91eedd486d5db72e7c232dd91a720193`, verified on download. PSS apportions shared pages; not equivalent to macOS physical footprint. Headless retained state, not peak, a GUI, isolated apps or full Android. No Android VM started. No runtime process left after the measurement.
