@@ -145,3 +145,7 @@ Attribution diagnostic: `vmmap -summary -wide PID` and `vmmap -pages -wide PID` 
 `cargo fmt --check && cargo clippy --locked --offline --all-targets -- -D warnings && bash test.sh && cargo test --locked --offline -- --include-ignored` passed, 19 tests in final run. VM deferred: `top -l 3 -s 3 -n 0` last two idle 54.71%, 61.42%, below >90% gate. No guest booted; no primary disk access. Need quiet unlocked host and separate lab guest with signed test APK for like-for-like comparison.
 
 CI run 53055282075 passed macOS and Ubuntu on this head. CI does not run the external APK and framework measurement. PR #8 remains draft.
+
+### 2027-01-01 WIB — Stage 4 integration handoff
+
+Base f3f54e1. Mac compatibility changes in progress in runtime/src/{ui.rs,main.rs,screen.rs,layout.rs,window.m}, runtime/compat.sh and its allowlist. Keep Session::tap(x,y) and Session::redraw() signatures. New Session::key(usize) handles printable ASCII and backspace on focused EditText; use for host key events rather than duplicating editing. AppKit alone transfers ownership of Frame to a provider; do not assume a resident CPU buffer while a Mac window is displaying. Use headless sessions for MCP. Modal changes invalidate widget count. Please isolate X11/Win32 and MCP modules, preserve the Mac path, and target lite/runtime, not main. No window/MCP PR visible at this check.
