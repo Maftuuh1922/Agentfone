@@ -2,7 +2,7 @@
 
 Ditulis owner (Maftuuh1922). Baca dari atas, kerjakan entri yang statusnya `BARU`, lalu laporkan hasilnya di `docs/collab/integration.md`. Jangan edit file ini, karena hanya owner yang menulis di sini.
 
-## 2026-12-31 19:45 WIB: perbaiki menu Cadangkan, Pulihkan, dan Reset data di aplikasi Mac (BARU)
+## 2026-12-31 19:45 WIB: perbaiki menu Cadangkan, Pulihkan, dan Reset data di aplikasi Mac (DIALIHKAN ke penguji Mac per 20:00 WIB, koordinator integrasi JANGAN kerjakan)
 
 Bug di `native/lineage24/enforcing/devfix/preview.m` (`copyDisk:`, `backupData:`, `restoreData:`, `resetData:`, sekitar baris 901–939 di `747f024`) bisa menghapus data Android:
 - `copyDisk:` menghapus file tujuan SEBELUM `clonefile` berhasil. Kalau clone gagal (disk penuh, volume bukan APFS, izin), disk sesi atau cadangan lama hilang.
