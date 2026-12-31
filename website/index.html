@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Agentfone — a lightweight Android phone for AI agents</title>
+    <meta
+      name="description"
+      content="Agentfone is a preview of a lightweight Android 17 phone that runs on your computer. Built with Rust for AI agents and Android developers."
+    />
+    <meta name="theme-color" content="#000000" />
+    <meta property="og:title" content="Agentfone" />
+    <meta property="og:image" content="/og.jpg" />
+    <meta property="og:image:type" content="image/jpeg" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" href="/favicon-32.png" type="image/png" sizes="32x32" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="preload" href="/fonts/NotoSansDisplay-Regular.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/fonts/BarlowCondensed-Light.ttf" as="font" type="font/ttf" crossorigin />
+    <link rel="preload" href="/img/hero.webp" as="image" type="image/webp" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="crt-scanlines" aria-hidden="true"></div>
+    <div class="crt-grain" aria-hidden="true"></div>
+
+    <div class="announce">
+      <p>Preview · early access · v0.1 is not released</p>
+      <a href="#start">Get started</a>
+    </div>
+
+    <header class="nav">
+      <a class="brand" href="#top">
+        <span class="badge">
+          <picture>
+            <source srcset="/img/logo.webp" type="image/webp" />
+            <img src="/img/logo.jpg" width="36" height="36" alt="" />
+          </picture>
+        </span>
+        <span>Agentfone</span>
+      </a>
+      <div class="nav-end">
+        <a class="star-btn star-btn-compact" href="https://github.com/Maftuuh1922/Agentfone">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"
+            />
+          </svg>
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M8 .8 9.9 5.4l5 .4-3.8 3.2 1.2 4.9L8 11.4l-4.3 2.5 1.2-4.9L1.1 5.8l5-.4L8 .8Z"
+            />
+          </svg>
+          <span>Star</span>
+          <span class="star-count" data-star-count hidden></span>
+        </a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-nav">
+          Menu
+        </button>
+      </div>
+      <nav id="site-nav" class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#faq">FAQ</a>
+        <a href="#start">Get started</a>
+        <a class="nav-github" href="https://github.com/Maftuuh1922/Agentfone">View on GitHub</a>
+        <a class="star-btn star-btn-nav" href="https://github.com/Maftuuh1922/Agentfone">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"
+            />
+          </svg>
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M8 .8 9.9 5.4l5 .4-3.8 3.2 1.2 4.9L8 11.4l-4.3 2.5 1.2-4.9L1.1 5.8l5-.4L8 .8Z"
+            />
+          </svg>
+          <span>Star on GitHub</span>
+          <span class="star-count" data-star-count hidden></span>
+        </a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section class="hero" id="top" aria-labelledby="hero-title">
+        <figure class="hero-art">
+          <picture>
+            <source srcset="/img/hero.webp" type="image/webp" />
+            <img
+              src="/img/hero.jpg"
+              width="1152"
+              height="864"
+              alt="A hollow-eyed figure with a glitching halo looming over a classical hall as builders raise it"
+            />
+          </picture>
+          <img class="rgb-layer rgb-r" src="/img/hero.jpg" width="1152" height="864" alt="" aria-hidden="true" />
+          <img class="rgb-layer rgb-c" src="/img/hero.jpg" width="1152" height="864" alt="" aria-hidden="true" />
+          <div class="vhs-static" aria-hidden="true"></div>
+          <div class="vhs-slice vhs-slice-a" aria-hidden="true"></div>
+          <div class="vhs-slice vhs-slice-b" aria-hidden="true"></div>
+          <div class="halo-scene" aria-hidden="true">
+            <svg class="halo-orbit" viewBox="0 0 360 96" aria-hidden="true">
+              <ellipse cx="180" cy="48" rx="158" ry="34" />
+            </svg>
+            <div class="halo-ring halo-ring-back" data-halo-ring="back">
+              <span>ANDROID 17</span>
+              <span>RUST</span>
+              <span>AGENTS</span>
+              <span>MCP SOON</span>
+              <span>LIGHT</span>
+              <span>OPEN SOURCE</span>
+            </div>
+          </div>
+          <img class="hero-head-mask" src="/img/hero.jpg" width="1152" height="864" alt="" aria-hidden="true" />
+          <div class="halo-scene halo-scene-front" aria-hidden="true">
+            <svg class="halo-orbit" viewBox="0 0 360 96" aria-hidden="true">
+              <ellipse cx="180" cy="48" rx="158" ry="34" />
+            </svg>
+            <div class="halo-ring halo-ring-front" data-halo-ring="front">
+              <span>ANDROID 17</span>
+              <span>RUST</span>
+              <span>AGENTS</span>
+              <span>MCP SOON</span>
+              <span>LIGHT</span>
+              <span>OPEN SOURCE</span>
+            </div>
+          </div>
+          <button type="button" class="approach" aria-label="Approach: bring the figure closer">
+            <span aria-hidden="true">[ + ]</span> Approach
+          </button>
+        </figure>
+        <div class="hero-copy reveal">
+          <p class="label">Android 17 · Rust · Preview</p>
+          <h1 id="hero-title" class="glitch">Agentfone</h1>
+          <p class="lede">A lightweight Android 17 phone for AI agents and developers.</p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="https://github.com/Maftuuh1922/Agentfone">View on GitHub</a>
+            <a class="btn btn-ghost" href="#start">Get started</a>
+          </div>
+        </div>
+      </section>
+
+      <section class="features" id="features" aria-labelledby="features-title">
+        <div class="section-head reveal">
+          <h2 id="features-title" class="glitch">Features</h2>
+        </div>
+        <div class="feature-grid">
+          <article class="feature reveal">
+            <p class="label">01 Run</p>
+            <h3>Android 17 on your computer</h3>
+            <p>A preview host for LineageOS 24. The default branch today is an Intel Mac Phone window. v0.1 is not released.</p>
+            <figure data-parallax>
+              <picture>
+                <source srcset="/img/run.webp" type="image/webp" />
+                <img src="/img/run.jpg" width="1152" height="864" alt="A hollow-eyed figure holding a phone beneath a network of devices and birds" loading="lazy" />
+              </picture>
+            </figure>
+          </article>
+
+          <article class="feature reveal">
+            <p class="label">02 Agents</p>
+            <h3>A phone agents can drive</h3>
+            <p>Built as a lightweight Android environment for AI agents. MCP support is coming soon.</p>
+            <figure data-parallax>
+              <picture>
+                <source srcset="/img/agents.webp" type="image/webp" />
+                <img src="/img/agents.jpg" width="1152" height="864" alt="A hollow-eyed figure and small winged agents gathered around a glowing phone" loading="lazy" />
+              </picture>
+            </figure>
+          </article>
+
+          <article class="feature reveal">
+            <p class="label">03 Light</p>
+            <h3>Aimed at a light host</h3>
+            <p>The project goal is a very light Android 17 environment. No public benchmarks are published yet.</p>
+            <figure data-parallax>
+              <picture>
+                <source srcset="/img/light.webp" type="image/webp" />
+                <img src="/img/light.jpg" width="1152" height="864" alt="A winged phone hovering above an open book-laptop" loading="lazy" />
+              </picture>
+            </figure>
+          </article>
+
+          <article class="feature reveal">
+            <p class="label">04 Platforms</p>
+            <h3>Mac, Windows, and Linux</h3>
+            <p>Targets Intel and Apple Silicon Macs, Windows, and Linux, on x86_64 and ARM64. Other hosts are still preview work.</p>
+            <figure data-parallax>
+              <picture>
+                <source srcset="/img/platforms.webp" type="image/webp" />
+                <img src="/img/platforms.jpg" width="1152" height="864" alt="A hollow-eyed figure leaping across a laptop, a desktop, and a tower" loading="lazy" />
+              </picture>
+            </figure>
+          </article>
+
+          <article class="feature reveal">
+            <p class="label">05 Developers</p>
+            <h3>A phone beside your editor</h3>
+            <p>Send an APK over read-only USB media on the Mac host. The default guest stays offline, with no network, ADB, or shared folder.</p>
+            <figure data-parallax>
+              <picture>
+                <source srcset="/img/dev.webp" type="image/webp" />
+                <img src="/img/dev.jpg" width="1152" height="864" alt="A hollow-eyed figure reaching toward a winged phone above an open laptop" loading="lazy" />
+              </picture>
+            </figure>
+          </article>
+
+          <article class="feature reveal">
+            <p class="label">06 Open source</p>
+            <h3>Built with Rust</h3>
+            <p>Rust prepares the virtual USB media that carries an APK. The source is on GitHub at Maftuuh1922/Agentfone.</p>
+            <figure data-parallax>
+              <picture>
+                <source srcset="/img/opensource.webp" type="image/webp" />
+                <img src="/img/opensource.jpg" width="1152" height="864" alt="Builders raising a classical hall with scaffolding, gears, and stone" loading="lazy" />
+              </picture>
+            </figure>
+          </article>
+        </div>
+      </section>
+
+      <section class="qualities" id="qualities" aria-labelledby="qualities-title">
+        <div class="qualities-copy reveal">
+          <p class="label">Qualities</p>
+          <h2 id="qualities-title" class="glitch">Seven points, no scores.</h2>
+          <p>
+            A decorative web for the preview. The labels name the project’s aims.
+            No measurements are published.
+          </p>
+        </div>
+        <div class="radar reveal">
+          <svg class="radar-web" viewBox="0 0 400 400" aria-hidden="true">
+            <polygon points="200.00,52.00 315.71,107.72 344.29,232.93 264.21,333.34 135.79,333.34 55.71,232.93 84.29,107.72" />
+            <polygon points="200.00,89.00 286.78,130.79 308.22,224.70 248.16,300.01 151.84,300.01 91.78,224.70 113.22,130.79" />
+            <polygon points="200.00,126.00 257.86,153.86 272.14,216.47 232.11,266.67 167.89,266.67 127.86,216.47 142.14,153.86" />
+            <polygon points="200.00,163.00 228.93,176.93 236.07,208.23 216.05,233.34 183.95,233.34 163.93,208.23 171.07,176.93" />
+            <line x1="200" y1="200" x2="200.00" y2="52.00" />
+            <line x1="200" y1="200" x2="315.71" y2="107.72" />
+            <line x1="200" y1="200" x2="344.29" y2="232.93" />
+            <line x1="200" y1="200" x2="264.21" y2="333.34" />
+            <line x1="200" y1="200" x2="135.79" y2="333.34" />
+            <line x1="200" y1="200" x2="55.71" y2="232.93" />
+            <line x1="200" y1="200" x2="84.29" y2="107.72" />
+            <line x1="200.00" y1="52.00" x2="344.29" y2="232.93" />
+            <line x1="315.71" y1="107.72" x2="264.21" y2="333.34" />
+            <line x1="344.29" y1="232.93" x2="135.79" y2="333.34" />
+            <line x1="264.21" y1="333.34" x2="55.71" y2="232.93" />
+            <line x1="135.79" y1="333.34" x2="84.29" y2="107.72" />
+            <line x1="55.71" y1="232.93" x2="200.00" y2="52.00" />
+            <line x1="84.29" y1="107.72" x2="315.71" y2="107.72" />
+          </svg>
+          <ul class="radar-labels">
+            <li style="--x: 50%; --y: 4%;">Light</li>
+            <li style="--x: 86%; --y: 21%;">Rust</li>
+            <li style="--x: 95%; --y: 60%;">Agents</li>
+            <li style="--x: 70%; --y: 91%;">MCP (soon)</li>
+            <li style="--x: 30%; --y: 91%;">Android 17</li>
+            <li style="--x: 5%; --y: 60%;">Open source</li>
+            <li style="--x: 14%; --y: 21%;">Cross-platform</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="signal reveal" aria-label="Agentfone signal">
+        <figure class="signal-art">
+          <picture>
+            <source srcset="/img/signal.webp" type="image/webp" />
+            <img
+              src="/img/signal.jpg"
+              width="1280"
+              height="720"
+              alt="A hollow-eyed figure holding a phone under a halo, with birds and a lattice of devices"
+              loading="lazy"
+            />
+          </picture>
+          <svg class="radar-reflect" viewBox="0 0 400 400" aria-hidden="true">
+            <polygon points="200.00,52.00 315.71,107.72 344.29,232.93 264.21,333.34 135.79,333.34 55.71,232.93 84.29,107.72" />
+            <polygon points="200.00,89.00 286.78,130.79 308.22,224.70 248.16,300.01 151.84,300.01 91.78,224.70 113.22,130.79" />
+            <polygon points="200.00,126.00 257.86,153.86 272.14,216.47 232.11,266.67 167.89,266.67 127.86,216.47 142.14,153.86" />
+            <line x1="200" y1="200" x2="200.00" y2="52.00" />
+            <line x1="200" y1="200" x2="315.71" y2="107.72" />
+            <line x1="200" y1="200" x2="344.29" y2="232.93" />
+            <line x1="200" y1="200" x2="264.21" y2="333.34" />
+            <line x1="200" y1="200" x2="135.79" y2="333.34" />
+            <line x1="200" y1="200" x2="55.71" y2="232.93" />
+            <line x1="200" y1="200" x2="84.29" y2="107.72" />
+          </svg>
+        </figure>
+        <div class="signal-copy">
+          <p class="label">Signal</p>
+          <p class="signal-line glitch">A phone on your machine. Agents on the other end.</p>
+        </div>
+      </section>
+
+      <section class="start" id="start" aria-labelledby="start-title">
+        <div class="start-copy reveal">
+          <p class="label">Quick start</p>
+          <h2 id="start-title" class="glitch">Start from the repository.</h2>
+          <p>
+            There is no standalone installer, and a Git clone is not enough to boot
+            Android. Guest images are not stored in git. Read the README on the
+            branch you check out.
+          </p>
+          <div class="code-block">
+            <div class="code-head">
+              <span>Clone</span>
+              <button type="button" class="copy" data-copy="clone-cmd">Copy</button>
+            </div>
+            <pre id="clone-cmd"><code>git clone https://github.com/Maftuuh1922/Agentfone.git
+cd Agentfone</code></pre>
+          </div>
+          <p>
+            On the default branch, the documented host is an Intel Mac. Building it
+            needs Clang, Rust, and prepared media whose hashes match the pins.
+            These checks run without starting Android:
+          </p>
+          <div class="code-block">
+            <div class="code-head">
+              <span>Checks that do not boot Android</span>
+              <button type="button" class="copy" data-copy="test-cmd">Copy</button>
+            </div>
+            <pre id="test-cmd"><code>(cd scripts &amp;&amp; python3 -B -m unittest test_lineage_metrics)
+(cd native/lineage24/enforcing/devfix &amp;&amp; python3 -B -m unittest test_preview test_phone_nodes test_trace test_readiness test_probe_status test_disk test_vz_profile)</code></pre>
+          </div>
+          <ul class="limits">
+            <li>Run one virtual machine at a time.</li>
+            <li>Image files, user data, keys, built APKs, and logs are not included.</li>
+            <li>Preview branches may document other hosts. Follow the README for the tree you build.</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="faq" id="faq" aria-labelledby="faq-title">
+        <div class="faq-copy reveal">
+          <p class="label">FAQ</p>
+          <h2 id="faq-title" class="glitch">Questions</h2>
+          <p class="faq-intro">
+            Agentfone is a preview of a lightweight Android 17 phone for AI agents
+            and developers. v0.1 is not released. The answers below follow the
+            repository README and the preview host docs. Some of those pages still
+            use the earlier name Gawai.
+          </p>
+          <div class="faq-list">
+            <details class="faq-item">
+              <summary>
+                <span>How do I get started?</span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <p>
+                There is no standalone installer. Clone
+                <a href="https://github.com/Maftuuh1922/Agentfone">github.com/Maftuuh1922/Agentfone</a>
+                and read the README on the branch you check out. A clone is not
+                enough to boot Android: guest images are not stored in git. On the
+                default branch, the documented host is an Intel Mac and needs Clang,
+                Rust, and prepared media whose hashes match the pins.
+              </p>
+            </details>
+            <details class="faq-item">
+              <summary>
+                <span>What can AI agents do with it?</span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <p>
+                Agentfone is built as a lightweight Android 17 environment for
+                agents and developers. The default guest stays offline, with no
+                network, ADB, or shared folder. On the Mac host, an APK can be sent
+                over read-only USB media. MCP support is coming soon.
+              </p>
+            </details>
+            <details class="faq-item">
+              <summary>
+                <span>Which computers does it run on?</span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <p>
+                The default branch documents an Intel Mac Phone window. Preview
+                branches document Mac, Windows, and Linux, on x86_64 and ARM64,
+                with host-specific limits. On Apple Silicon the Mac app opens and
+                refuses the current x86_64 guest. Other hosts are still preview
+                work. See the
+                <a href="https://github.com/Maftuuh1922/Agentfone/blob/integration/preview-1/docs/SUPPORT.md">preview support matrix</a>.
+              </p>
+            </details>
+            <details class="faq-item">
+              <summary>
+                <span>Is it free and open source?</span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <p>
+                The source is on GitHub. The preview tree includes the
+                <a href="https://github.com/Maftuuh1922/Agentfone/blob/integration/preview-1/LICENSE">Apache License 2.0</a>.
+                The default branch does not currently ship a LICENSE file. There is
+                no paid plan, and v0.1 is not released.
+              </p>
+            </details>
+            <details class="faq-item">
+              <summary>
+                <span>Is MCP supported yet?</span>
+                <span class="faq-toggle" aria-hidden="true">+</span>
+              </summary>
+              <p>
+                Coming soon. The current preview does not ship MCP support.
+              </p>
+            </details>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <section class="footer-star" aria-label="Star Agentfone on GitHub">
+      <p>If this preview is useful, star the repository.</p>
+      <a class="btn star-btn" href="https://github.com/Maftuuh1922/Agentfone">
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.65 7.65 0 0 1 8 3.86c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"
+          />
+        </svg>
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M8 .8 9.9 5.4l5 .4-3.8 3.2 1.2 4.9L8 11.4l-4.3 2.5 1.2-4.9L1.1 5.8l5-.4L8 .8Z"
+          />
+        </svg>
+        <span>Star on GitHub</span>
+        <span class="star-count" data-star-count hidden></span>
+      </a>
+    </section>
+
+    <footer class="site-bar">
+      <p>A lightweight Android 17 phone for AI agents and developers.</p>
+      <div class="site-bar-marks" aria-hidden="true">
+        <span class="mark">
+          <picture>
+            <source srcset="/img/logo.webp" type="image/webp" />
+            <img src="/img/logo.jpg" width="28" height="28" alt="" />
+          </picture>
+        </span>
+        <span class="mark mark-letter">A</span>
+        <span class="mark mark-letter">17</span>
+      </div>
+      <p class="site-bar-links">
+        <a href="https://github.com/Maftuuh1922/Agentfone/blob/integration/preview-1/LICENSE">Apache-2.0 on preview</a>
+        <a href="https://github.com/Maftuuh1922/Agentfone">GitHub</a>
+        <a href="https://github.com/Maftuuh1922/Agentfone/issues">Issues</a>
+      </p>
+    </footer>
+
+    <section class="finale" aria-label="Agentfone">
+      <figure class="finale-art">
+        <picture>
+          <source srcset="/img/footer.webp" type="image/webp" />
+          <img
+            src="/img/footer.jpg"
+            width="1280"
+            height="720"
+            alt="A hollow-eyed figure reclining on a hill while birds and glowing phones cross the sky"
+            loading="lazy"
+          />
+        </picture>
+      </figure>
+      <p class="finale-word" aria-hidden="true">Agentfone</p>
+      <div class="finale-links">
+        <div class="finale-brand">
+          <span class="badge">
+            <picture>
+              <source srcset="/img/logo.webp" type="image/webp" />
+              <img src="/img/logo.jpg" width="36" height="36" alt="" />
+            </picture>
+          </span>
+          <p>Agentfone</p>
+          <p class="finale-note">Preview · v0.1 is not released</p>
+        </div>
+        <nav class="finale-col" aria-label="Agentfone">
+          <p>Agentfone</p>
+          <a href="#top">Overview</a>
+          <a href="#features">Features</a>
+          <a href="#faq">FAQ</a>
+        </nav>
+        <nav class="finale-col" aria-label="Get it">
+          <p>Get it</p>
+          <a href="https://github.com/Maftuuh1922/Agentfone/blob/integration/preview-1/docs/MAC_HOST.md">Mac</a>
+          <a href="https://github.com/Maftuuh1922/Agentfone/blob/integration/preview-1/docs/WINDOWS.md">Windows</a>
+          <a href="https://github.com/Maftuuh1922/Agentfone/blob/integration/preview-1/docs/SUPPORT.md">Linux</a>
+          <a href="https://github.com/Maftuuh1922/Agentfone/releases">Releases</a>
+        </nav>
+        <nav class="finale-col" aria-label="Community">
+          <p>Community</p>
+          <a href="https://github.com/Maftuuh1922/Agentfone">GitHub</a>
+          <a href="https://github.com/Maftuuh1922/Agentfone/issues">Issues</a>
+          <a href="https://github.com/Maftuuh1922/Agentfone/pulls">Pull requests</a>
+          <a href="https://github.com/Maftuuh1922/Agentfone">Star</a>
+        </nav>
+        <nav class="finale-col" aria-label="Project">
+          <p>Project</p>
+          <a href="https://github.com/Maftuuh1922/Agentfone/blob/integration/preview-1/LICENSE">License</a>
+          <a href="https://github.com/Maftuuh1922/Agentfone/blob/integration/preview-1/CONTRIBUTING.md">Contributing</a>
+          <a href="https://github.com/Maftuuh1922/Agentfone/blob/integration/preview-1/SECURITY.md">Security</a>
+        </nav>
+      </div>
+    </section>
+
+    <script src="/app.js" defer></script>
+    <script type="module" src="/portal.js"></script>
+  </body>
+</html>
