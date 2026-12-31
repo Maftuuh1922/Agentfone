@@ -148,3 +148,11 @@ fa0e45ec7acf261f6b35f177512f37c978e71ed93bb4bd50b014adf17ee99c53  menu1.png
 6c0792d3eacf36a6f1d6df6876c10b22cf50dcedac7cc3935488d7322a309d72  still.png
 89dfcd705216e2f841affb48abe220da102cfc34e29841fcf9ac8469819cd546  rebootHome.png
 ```
+
+## 2026-12-31 12:39 UTC — PR #3 Intel retest · `02ed11776a83122edd62b16c54fa81a6634fbb90`
+
+Pinned `refs/pull/3/head` at checkout; checklist `mac.md` at `f86a842`. No product edits. Separate APFS copy of the closed lab disk (2 GiB, inode 3991018), not the installed disk. No backup, restore or reset actions. Other area workers stopped.
+
+1. **PASS — native build/signature/host.** Intel macOS 26.7.5, Bash 3.2.57. `git archive HEAD` plus pinned local build inputs, `./scripts/doctor.sh`, `GW_PREVIEW_REPLACE=1 GW_PREVIEW_NATIVE_ONLY=1 GW_PREVIEW_DEST="$W/Phone.app" /bin/bash native/lineage24/enforcing/devfix/preview.sh` → `Ran 35 tests in 11.247s`, `OK`. `/bin/bash scripts/test_preview_nounset.sh` passed. `codesign --verify --strict --verbose Phone.app` passed; `lipo -info` x86_64. Executable SHA-256 `e311e907d53ebc12d65af64a59b0086bb21c543c1d09ebf4941f95362e2655be`. `--check-host`: `host=x86_64 vz_intel_guest=yes selinux=enforcing network=off`. `HOME="$W/lab" CFFIXED_USER_HOME="$W/lab" "$W/Phone.app/Contents/MacOS/GawaiPreview" --check`: ISO ro, 0 NIC, 0 shares, phone-v1, 360×640, 3 vCPU, 2048 MiB.
+
+**Pre-boot checkpoint:** session locked (`loginwindow`), no VM started. `top -l 4 -s 3 -o cpu -n 5 -stats pid,command,cpu` final three host user/sys/idle (%) `6.90/5.28/87.81`, `6.99/4.48/88.52`, `8.16/5.6/86.77`. WindowServer and WallpaperAerials active. Not a guest measurement. Items 2–8 pending an unlocked desktop and quiet baseline; no prior guest results reused.
