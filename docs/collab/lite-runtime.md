@@ -83,3 +83,36 @@ PR #8 draft, `594fbd1351d3bfd0ec5c170a31ac45659d88e9f8`: [run 52982121190](https
 | after | 101.918 (101.902–102.000) | 100.747 (100.724–100.748) |
 
 Optimizations combined: exact-size DEX reads, release all except the TextView DEX after creation, smaller font rasterization settings. Same strings and interaction, not pixel-identical. No single-change attribution. Final binary `3edfa3b82af2c941ec6d5cd954864a09b6d193a9aa20ddef488c0d0e2e429477`; final JSONL `d784582da3b7f1017fb3611988ef077725e24a637d372f907d07df4386ea2c40`; initial JSONL `7eaacec5ade353f1fee51fd895980c585fa883807331035799ba7566c76e4785` (SHA-256). Same-machine VM control blocked: no KVM or QEMU on Instabox; Mac locked. No VM boot. No product-level RAM claim or cross-host speedup.
+
+### 2026-12-31 — Stage 3 pre-optimization checkpoint (Intel Mac, no window)
+
+Local staged tree `4c2ba82f414d738095625c5c15bffdd5b1649abc`. CourtCounter 1.0 MIT, `madhank93/CourtCounter@7369ae768661822f98e0661d204d6522f22a781c`, source build SHA-256 `a76b799acdb118d3398f533d31e185cb6432ac7c5700331a30c4d9e26d2749f4`. `FRAMEWORK=... python3 measure_court.py "$COURT"` after clean release build. RSS from `ps -o rss= -p PID`, KiB / 1024, 3 launches × 10 observations per phase, 200 ms sleep. Median of per-PID medians 63.141 MiB idle and 63.188 after 5–1. FAIL target. Raw SHA-256 `479afafef89f61c2378a7ba1513e52806fab23bb53401475052557adc5d4275c`.
+
+Before changing loading strategy: separate `vmmap -summary PID` showed 28.6M resident MALLOC_LARGE_REUSABLE and 10.1M empty large regions. XML fixture also exceeded 60 MiB RSS. All five framework images were allocated before dropping four; class_def inspection locates Activity in classes.dex, LayoutInflater/TextView/Button/LinearLayout in classes4.dex. Hypothesis: avoid allocating unused images in UI mode. Compare same APK, release build, sampling and PNG hashes. Mac console locked: no window, no VM. No Linux results for this workload yet.
+Code `522b13f8a3f13e525be097d5f6bd8102f200939f` (lite/runtime). Verified macOS Intel CLI framebuffer, not desktop capture. Source [CourtCounter](https://github.com/madhank93/CourtCounter/tree/7369ae768661822f98e0661d204d6522f22a781c) © 2018 Madhan (MIT). Local unsigned 1.0 (1), min 21 / target 27, compile 35. Original application sources and resources, independent Gradle 8.14 / AGP 8.11.1 harness (`bash court.sh`). Normal release lint failed ExpiredTargetSdkVersion; `assembleRelease -x lintVitalRelease` only for offline lab testing, not publication. No third-party binary or app source committed.
+
+`bash test.sh; FRAMEWORK=... cargo test --offline --locked -- --include-ignored; cargo build --release --offline --locked`. 17 passed with jar. Binary manifest launcher → Activity constructor and onCreate → setContentView ID → resources.arsc → AXML. Resolved `LayoutInflater.inflate(int,ViewGroup)` at `0x2de448` in platform jar; host inflates and rasterizes. Weighted LinearLayout, FrameLayout, limited RelativeLayout (bottom/center), View, TextView, Button, EditText (stdin replacement only), ImageView PNG, dp/sp at scale 1. No fixed button coordinates in renderer. API 37 TextView.getText interpreted with translation disabled. AppCompatActivity constructor/lifecycle, findViewById, setContentView, String.valueOf(int), TextView.setText bound in Rust. No AppCompat menu/theme execution, Android IME, ART, JNI or Binder. No JNI/Binder calls required on tested path. No tinydroid code, assets or text.
+
+`measure_court.py` checks outside click then both teams and reset: 0–0 → 0–0 → 3–0 → 5–0 → 5–1 → 5–4 → 5–6 → 6–6 → 0–0. Math from app DEX (iget, add-int/lit8, iput, nested display calls). Before: separate fresh launch, after: trial 1 after measurement. No native window evidence.
+
+![Launch](lite-runtime/court-before.png) ![After](lite-runtime/court-after.png)
+
+### 2026-12-31 — Selective loading, stage 3 partial
+
+`f9293b02c7880324aae2c60c6826210e1705c04f` tree `da1386a6c3c546fc818acad3dcb85e4e8f7b3c0a`. Same Intel Mac, APK, framework and sampler. `Framework::open_ui` loads classes.dex and classes4.dex only, verifies needed definitions, retains TextView image after inflation. `--framework` still inspects all five. Identical before/after PNGs across revisions (`cmp` both), same scores. Consistent with avoiding the unused framework allocations. All 60 optimized observations below 50 MiB, maximum sampled 34.953 MiB, not launch peak.
+
+| Phase | Per-run median RSS MiB | Median MiB |
+|---|---|---:|
+| idle | 34.828, 34.906, 34.898 | 34.898 |
+| after | 34.879, 34.934, 34.953 | 34.934 |
+
+Artifact SHA-256 (local lab, no binaries uploaded):
+```
+d112aa6cfbf38837a4b41f6d976e44f1aa4cf101252a27bd52de5d67ca741574  court.jsonl
+923376b6c552c2153871b81b3f257374bc0be60de18dd9143603d44b059b2e68  target/court-after.png
+adedd222c72099c2269034af2f436b113e1db2bb16ec6aa98694e21a43618750  target/court-before.png
+b0c85e9a5c341c54f4b99fbfad4560262529dbd17bfec8bfac639cf2f1bfd242  target/release/phone-runtime
+```
+`cargo fmt --check`, `cargo clippy --offline --locked --all-targets -- -D warnings`, release build and 17 tests with framework passed on Intel. [CI 52992154454](https://github.com/Maftuuh1922/Agentfone/actions/runs/52992154454): Ubuntu and macOS passed; CI does not execute the external APK or platform jar.
+
+Pending: Linux RSS/PSS requires restored authorized Instabox SSH access (no active helper in current session); no PSS from macOS ps. Locked console: no interactive `--window`, native screenshot or window RSS. No VM started. VZ requires macOS; compare on this Mac only after unlock, isolated disk, same foreground workload and counters for runtime vs host runner + VZ. No historical VM numbers substituted.
