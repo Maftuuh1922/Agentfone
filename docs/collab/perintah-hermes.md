@@ -24,3 +24,20 @@ Agentfone harus bisa menjalankan aplikasi Android 17 dengan pemakaian RAM sekeci
 - Tanpa force-push. Maksimal 3 sub-agent.
 - Jangan mengarang angka benchmark. Semua angka harus hasil ukur dengan cara ukurnya ditulis.
 - Laporan progres di `docs/collab/lite-runtime.md` (branch `collab/notes`).
+
+## 2026-12-31 21:27 WIB — Tahap 2 runtime ringan (lanjutan PR #8)
+
+Status: BARU. Hasil tahap 1 diterima (DEX interpreter, teks, ~1,9 MiB RSS di Instabox). Angka itu belum sebanding dengan tinydroid karena belum ada framework, layar, input, Binder, maupun JNI.
+
+### Target tahap 2 (urut)
+1. **CI di PR #8**: workflow GitHub Actions untuk `cargo fmt --check`, `clippy`, `cargo test`, dan release build di Linux x86_64 dan macOS. Harus hijau.
+2. **Framework Android 17 asli**: muat `framework.jar`/boot classpath dari image Android 17 (AOSP, API 37) ke interpreter, bukan kelas buatan sendiri. Catat kelas/opcode yang belum didukung.
+3. **Satu Activity tampil**: APK uji dengan TextView + Button tampil di jendela host (Linux: X11/Wayland atau headless framebuffer ke PNG; Mac: jendela native), tombol bisa diklik dan teks berubah. Sertakan screenshot.
+4. **Ukur seperti tinydroid**: RSS dan PSS total proses dengan 1 aplikasi terbuka dan sedang dipakai (idle dan setelah interaksi), metode ukur ditulis. Bandingkan dengan Agentfone mode VM di mesin yang sama.
+
+### Aturan
+- Lanjut di branch `lite/runtime` (PR #8 tetap draft). Mesin VM tetap dipertahankan sebagai cadangan.
+- Clean-room: tidak ada kode, aset, atau teks dari tinydroid.
+- Identitas commit Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com> untuk author dan committer, tanpa trailer, tanpa menyebut AI/agent, tanpa force-push, maksimal 3 sub-agent.
+- Instabox boleh dipakai untuk Linux. Semua angka harus hasil ukur nyata.
+- Laporan di `docs/collab/lite-runtime.md`.
