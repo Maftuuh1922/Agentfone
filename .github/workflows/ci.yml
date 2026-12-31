@@ -62,11 +62,8 @@ jobs:
         run: cargo build --release -p gawai-host -p gawai-apk
       - name: Install QEMU
         shell: pwsh
-        run: |
-          choco install qemu -y --no-progress
-          $qemuDir = "C:\Program Files\qemu"
-          if (-not (Test-Path "$qemuDir\qemu-system-x86_64.exe")) { throw "QEMU install failed" }
-          echo "$qemuDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        timeout-minutes: 15
+        run: .\scripts\install-qemu-windows.ps1
       - name: Detect host and start TCG
         shell: pwsh
         run: |
@@ -94,9 +91,8 @@ jobs:
           python-version: "3.12"
       - name: Install QEMU
         shell: pwsh
-        run: |
-          choco install qemu -y --no-progress
-          echo "C:\Program Files\qemu" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        timeout-minutes: 15
+        run: .\scripts\install-qemu-windows.ps1
       - name: Fetch media and boot headless with TCG
         shell: pwsh
         run: |

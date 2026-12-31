@@ -23,6 +23,9 @@ QEMU is GPL-2.0 and is **not** bundled in the Gawai zip. Install it yourself:
 winget install -e --id SoftwareFreedomConservancy.QEMU
 ```
 
+CI uses `.\scripts\install-qemu-windows.ps1`, which tries winget and then the
+official silent installer after a SHA-512 check.
+
 Or use the official Windows installer from <https://qemu.weilnetz.de/w64/>.
 Gawai looks on `PATH`, then `%ProgramFiles%\qemu\`, then `GW_QEMU`.
 
