@@ -59,3 +59,23 @@ Status: BARU. Hasil tahap 2 diterima (commit ff16217, CI hijau): Activity TextVi
 - Identitas commit Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com> untuk author dan committer, tanpa trailer, tanpa menyebut AI/agent, tanpa force-push, maksimal 3 sub-agent.
 - CI Linux dan macOS harus tetap hijau. Semua angka harus hasil ukur nyata.
 - Laporan di `docs/collab/lite-runtime.md`.
+
+## 2027-01-01 06:00 WIB — Tahap 3b: RAM dengan jendela native Mac
+
+Status: BARU. Jendela native Mac diterima (commit a026793, CI hijau): CourtCounter jalan, klik dan Reset berfungsi. Angka yang adil untuk dibandingkan dengan tinydroid adalah dengan jendela terbuka, yaitu 63,29 MiB RSS (satu pengukuran awal), jadi target < 50 MiB belum tercapai.
+
+### Target (urut)
+1. **Ukur ulang dengan benar**: dengan jendela terbuka, 3 peluncuran × 10 sampel, idle dan setelah interaksi. Laporkan RSS DAN physical footprint (`footprint <pid>` atau `vmmap --summary`, sama seperti kolom Memory di Activity Monitor). Catat juga berapa bagian RSS yang berasal dari framework sistem bersama (AppKit/CoreAnimation/Metal) dan berapa yang milik runtime.
+2. **Pangkas memori jendela**:
+   - Satu `CALayer` yang langsung menampilkan framebuffer (`contents` = CGImage/IOSurface yang dipakai ulang), tanpa view bertingkat, tanpa salinan buffer tambahan per frame.
+   - Gambar ulang hanya saat ada perubahan (dirty region), bukan tiap frame.
+   - Uji pengaruh `contentsScale`/Retina: ukur di 1x dan 2x, pilih yang tetap tajam dengan memori paling kecil.
+   - Lepaskan buffer dan cache font yang tidak dipakai lagi setelah frame pertama.
+3. **Target**: < 50 MiB (RSS dan physical footprint) dengan jendela terbuka di Mac Intel. Kalau tidak tercapai, laporkan rincian memori per komponen beserta usulan berikutnya.
+4. **Perbandingan VM** tetap dijadwalkan saat Mac idle (jalankan saat tidak ada proses berat lain, catat beban CPU saat ukur).
+
+### Aturan
+- Lanjut di `lite/runtime` (PR #8 tetap draft, jangan merge ke `main`). Data Android utama jangan disentuh.
+- Identitas commit Maftuuh1922 <145763168+Maftuuh1922@users.noreply.github.com> untuk author dan committer, tanpa trailer, tanpa menyebut AI/agent, tanpa force-push, maksimal 3 sub-agent.
+- CI macOS dan Ubuntu harus tetap hijau. Semua angka harus hasil ukur nyata, metode ditulis.
+- Laporan di `docs/collab/lite-runtime.md`.
