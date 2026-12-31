@@ -29,7 +29,7 @@ python3 measure_linux.py >samples.jsonl
 target/release/phone-runtime --window "$FRAMEWORK" target/ui.apk
 ```
 
-`--ui` and `--window` share a CPU framebuffer. The manifest selects the launcher Activity. Its DEX calls setContentView(int); resources.arsc selects binary XML. The API 37 LayoutInflater.inflate(int, ViewGroup) definition is required, but measurement, inflation and drawing are Rust bindings, not execution of that method. The runtime interprets the translation-disabled platform TextView.getText branch. It keeps the TextView DEX after startup. CI does not obtain the platform jar; run the ignored tests locally.
+`--ui` and `--window` share a CPU framebuffer. The manifest selects the launcher Activity. Its DEX calls setContentView(int); resources.arsc selects binary XML. The API 37 LayoutInflater.inflate(int, ViewGroup) definition is required, but measurement, inflation and drawing are Rust bindings, not execution of that method. The runtime interprets the translation-disabled platform TextView.getText branch. UI mode loads only classes.dex and classes4.dex for this pinned jar and keeps the TextView DEX after startup. `--framework` inspects all five. CI does not obtain the platform jar; run the ignored tests locally.
 
 Supported subset: FrameLayout, weighted LinearLayout, RelativeLayout (parent bottom/center horizontal only), View, TextView, Button, EditText (click then `edit sample` via stdin, not an IME), PNG ImageView, dp/sp at density and font scale 1. `bounds` lists painted rectangles. No theme engine, accurate text shaping, native keyboard or full resource configuration selection. This is a trusted-input probe, not an APK sandbox. Do not run downloaded binaries.
 

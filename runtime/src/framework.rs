@@ -8,6 +8,12 @@ pub struct Framework {
 }
 impl Framework {
     pub fn open(path: &Path) -> Option<Self> {
+        Self::load(path, false)
+    }
+    pub fn open_ui(path: &Path) -> Option<Self> {
+        Self::load(path, true)
+    }
+    fn load(path: &Path, ui: bool) -> Option<Self> {
         let file = File::open(path).ok()?;
         if file.metadata().ok()?.len() > MAX {
             return None;
@@ -23,6 +29,12 @@ impl Framework {
             };
             if !jar.file_names().any(|s| s == name) {
                 break;
+            }
+            // The pinned API 37 r6 jar stores Activity in 1, LayoutInflater
+            // and the widgets in 4. Require the definitions below; never
+            // substitute a method when a different image changes this split.
+            if ui && !matches!(n, 1 | 4) {
+                continue;
             }
             let entry = jar.by_name(&name).ok()?;
             let size = entry.size();

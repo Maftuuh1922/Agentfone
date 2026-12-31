@@ -327,7 +327,7 @@ impl Session<'_> {
     }
 }
 pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
-    let mut f = Framework::open(jar)?;
+    let mut f = Framework::open_ui(jar)?;
     f.resolve(ACT, "onCreate", BUNDLE)?;
     f.resolve(ACT, "setContentView", "I")?;
     f.resolve(VIEW, "setText", "Ljava/lang/CharSequence;")?;
