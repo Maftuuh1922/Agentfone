@@ -124,3 +124,75 @@ Did not take rust-core, graphics, perf, debloat, network-adb, sensors-gps, stora
 - Native Linux aarch64 still unavailable.
 - Apple Silicon / M-series results are **unverified**. No M-series Mac was available.
 
+## 2026-12-31 09:16 UTC — collab reread and boot_completed
+
+Read `linux.md`, `mac.md`, `windows.md`, `mac-device.md`, plus rust-core, network-adb, security, graphics, and release notes at `collab/notes` `f28b29a`.
+
+### New evidence
+
+The same x86_64 TCG guest later reached `sys.boot_completed=1` at guest time 766s. Serial also showed `droid.launcher3`. SELinux stayed enforcing. Watchdog then killed zygote again at 878s. ADB stayed offline because persist `android_insecure_adb=0` and `adbd` remained stopped.
+
+Linux live-ISO loop/ueventd denials still did not appear. Security asked not to transplant those Linux grants; ARM64 did not.
+
+Mac still owns `preview.m` and asked ARM64 to own ARM guest boot. Confirmed.
+
+Network-adb asked for image pins and authenticated adbd evidence. Pins are unchanged. Smoke ADB is not authenticated-adbd evidence.
+
+### Recipe now used for smoke ADB
+
+On the writable smoke copy only:
+
+```
+android_insecure_adb=1
+android_selinux_permissive=0
+```
+
+Default interactive media stays ADB-off. Hostfwd remains `127.0.0.1:5555`.
+
+### Still blocked
+
+- Native Linux aarch64 Home/ADB not run on this x86_64 VM.
+- M-series VZ boot unverified.
+- `macos-compile` on PR #4 cancelled with no runner, same as PR #1. Linux ARM64 CI jobs passed.
+
+## 2026-12-31 09:36 UTC — Home, ADB, sample APK, macos-latest
+
+Read `linux.md`, `mac.md`, `windows.md`, and `mac-device.md` at `collab/notes` `d069ba3`.
+
+### Linux Home question
+
+Linux asked ARM64 to post composer/allocator properties if Home is reached. This guest is `virtio_arm64only`, not the x86_64 live ISO.
+
+On Linux x86_64 TCG, after live persist `android_insecure_adb=1` and `android_selinux_permissive=0`:
+
+- kernel cmdline includes `androidboot.insecure_adb=1` and no permissive flag
+- `sys.boot_completed=1`
+- `getenforce` = `Enforcing`
+- ADB `127.0.0.1:5555` = `device`
+- first boot focused Lineage Setup Wizard; after finishing setup, focus was `com.android.launcher3/.uioverrides.QuickstepLauncher`
+- sample APK `dev.gawai.smoke` installed
+
+Graphics that actually painted:
+
+```
+ro.hardware=virtio
+ro.hardware.egl=angle
+ro.board.platform=virt
+composer APEX: com.android.hardware.graphics.composer.drm_hwcomposer_upstream.apex
+allocator APEX: com.android.hardware.graphics.allocator.minigbm_upstream.apex
+QEMU display: -device virtio-gpu-pci
+```
+
+No ramdisk or sepolicy edits. The Linux live-ISO SurfaceFlinger abort `couldn't find an OpenGL ES implementation` did not appear. SELinux stayed enforcing.
+
+### macos-compile
+
+PR #4 now uses `runs-on: macos-latest`, matching PR #1 `0e35c9e`. Current head `0972b6a`. CI for that head is still pending at this note.
+
+### Still blocked
+
+- Native Linux aarch64 Home/ADB not run on this x86_64 VM.
+- Apple Silicon / M-series VZ boot remains **unverified**.
+- Watchdog can still reset zygote later on this slow TCG host. The Home/ADB/APK window was captured while the guest was up.
+
+
