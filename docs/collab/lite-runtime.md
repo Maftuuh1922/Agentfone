@@ -149,3 +149,29 @@ CI run 53055282075 passed macOS and Ubuntu on this head. CI does not run the ext
 ### 2027-01-01 WIB — Stage 4 integration handoff
 
 Base f3f54e1. Mac compatibility changes in progress in runtime/src/{ui.rs,main.rs,screen.rs,layout.rs,window.m}, runtime/compat.sh and its allowlist. Keep Session::tap(x,y) and Session::redraw() signatures. New Session::key(usize) handles printable ASCII and backspace on focused EditText; use for host key events rather than duplicating editing. AppKit alone transfers ownership of Frame to a provider; do not assume a resident CPU buffer while a Mac window is displaying. Use headless sessions for MCP. Modal changes invalidate widget count. Please isolate X11/Win32 and MCP modules, preserve the Mac path, and target lite/runtime, not main. No window/MCP PR visible at this check.
+
+### 2027-01-01 WIB — Stage 4: four independent APK builds, Mac compatibility
+
+Runtime `64fe0caa776847dc770183322202d3c84ac25e0a` (tree e31ad296c2a242c7809c0cb6927bc9fcaf23894b), binary SHA-256 `1ac2ede2fba3cb884924d0457f1f730749c7d002836adc14f6ef3b67c746d4f3`. Four Google Developer Training samples, not a representative production corpus. All version 1.0 (1), Apache 2.0 except CC BY 4.0 media. Source https://github.com/google-developer-training/android-fundamentals-apps-v2/tree/a3085245961b11d3372602b47f3891f15d3d1008 . `bash compat.sh` reproduces the lab recipe: verified codeload archive, unmodified app/src/main, private harness Gradle 8.14 / AGP 8.11.1 / compile 35, min 21, target 26; support 27.1.1, constraint-layout 1.1.2. `gradle --no-daemon --max-workers=2 assembleRelease -x lintVitalRelease` unsigned lab only. No third-party binaries committed.
+
+| APK | Result and observed limit | Idle RSS | Idle footprint | After RSS | After footprint |
+|---|---|---:|---:|---:|---:|
+| TwoActivities | Partial: focus and host keys h, i visible. Send stops at launchSecondActivity pc 0000 sget-object LOG_TAG; no Intent or second screen. | 47.00 (46.94–47.13) | 12.43 (12.39–12.45) | 48.87 (48.85–49.17) | 13.78 (13.77–13.95) |
+| DialogForAlert | Partial: XML callback shows title, message, OK and Cancel; OK dismisses. Host alert, opaque listeners, no Toast. | 46.97 (46.87–47.04) | 12.26 (12.23–12.29) | 49.06 (48.94–49.75) | 13.82 (13.80–14.52) |
+| RecyclerView | Failed: constructor pc 0005 invoke-direct LinkedList constructor; adapter, RecyclerView and scroll untested. | N/A | N/A | N/A | N/A |
+| DroidCafe | Failed: onCreate pc 0010 Toolbar check-cast; action bar, image/menu paths not reached. | N/A | N/A | N/A | N/A |
+| CourtCounter (previous control) | Pass for score sequence and reset only | 47.07 (47.06–47.19) | 12.48 (12.42–12.56) | 49.03 (48.98–49.89) | 13.93 (13.85–14.75) |
+
+`PHONE_TRACE=1 target/release/phone-runtime --window "$FRAMEWORK" "$APK"` + `dexdump -d` on project MainActivity.dex for startup failures (exit 1, no window, no screen or RAM to record). Send tested via `--ui` in a separate process. No evidence of JNI or Binder calls reached in these probes; neither implemented. Host substitutes include AppCompat lifecycle, flat constraints, deferred view fields, ASCII input without IME, alert drawing/dismissal. No preview substituted for app execution.
+
+`PHONE_SCALE=1 target/release/phone-runtime --window "$FRAMEWORK" "$APK"`, same jar and paired proc_pid_rusage V0 method as 3b. Three sequential fresh PIDs per running app × two phases × ten readings 200 ms apart, two seconds settling, MiB median (range of PID medians). Background synthetic input at content (100,600) then h,i; alert (180,361) and dismiss (240,365) after sampling; control 5:1 then reset. Verified stdout, window presence, private before/after captures. No concurrent build; busy desktop, not a timing benchmark. 180-row CSV SHA-256 `40a74badbc875da1d90728b6ce1f87b4d68aa8ec7b31298f7567faa057b6cbfe`. Observed maximum RSS 49.168 / 49.746 / 49.895 MiB respectively; not peak. Intermediate input/alert after RSS 57.23/55.11 fell after priming printable glyphs. Control vs 3b median RSS +0.13 idle / +0.21 after, footprint +0.12 / +0.27; small observed differences, not proof of systematic regression.
+
+APK SHA-256:
+- RecyclerView: `1ab3901753a25d120bb7dc19c2ca569259d0cb12332c5d177010920e5289f099`
+- DroidCafe: `b65da5355a9596d0a09c38ffedb663adca180732f96170c9bb93bde76a73739d`
+- TwoActivities: `26a60a7af35d971d15b7c9c31472b1a98034a63879f9aa79102c4f260e4158b4`
+- DialogForAlert: `8ae936b8a5e854f9629d6968f869d2a7282c004da4d7b66c712fa56217b1460f`
+
+`cargo fmt --check && cargo clippy --locked --offline --all-targets -- -D warnings && bash test.sh && cargo test --locked --offline -- --include-ignored`: 21 tests passed in last command. `cargo build --release --locked --offline`. VM deferred: `top -l 3 -s 3 -n 4 -o cpu -stats pid,command,cpu` last two idle 45.12%, 52.89% vs >90% gate. No guest started or primary disk touched. Window/MCP changes assigned separately per db8b55b; no PR at last check.
+
+Independent review passed. CI run 53058604839 passed macOS and Ubuntu on this head; not external APK or Windows GUI coverage. Subsequent CPU idle 44.22%, 41.64%; VM gate still closed.
