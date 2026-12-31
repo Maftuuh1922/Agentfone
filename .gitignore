@@ -17,6 +17,7 @@
 !/docs/VERIFY.md
 !/docs/NETWORK_REVIEW.md
 !/docs/SMOKE.md
+!/docs/ARM64.md
 !/crates/gawai-apk/Cargo.toml
 !/crates/gawai-apk/src/lib.rs
 !/crates/gawai-apk/src/main.rs
@@ -88,6 +89,9 @@
 !/native/lineage24/gps/monitor/build.sh
 !/native/lineage24/gps/monitor/check_apk.py
 !/native/lineage24/prepare.py
+!/native/lineage24/prepare_arm64.py
+!/native/lineage24/arm64/vz_boot.m
+!/native/lineage24/arm64/vz_boot.sh
 !/native/lineage24/vz.plist
 !/scripts/lineage_metrics.py
 !/scripts/test_lineage_metrics.py
@@ -100,6 +104,8 @@
 !/scripts/gps_session.py
 !/scripts/test_gps_session.py
 !/scripts/smoke.sh
+!/scripts/smoke_arm64.sh
+!/scripts/test_prepare_arm64.py
 !/scripts/make_smoke_apk.sh
 !/scripts/install-linux.sh
 !/scripts/install-macos.sh

@@ -33,12 +33,128 @@ pub fn guest_dir(root: &Path, guest_arch: &str) -> PathBuf {
     }
 }
 
+pub fn arm64_dir(root: &Path) -> PathBuf {
+    root.join("arm64")
+}
+
+fn aavmf_code() -> Option<PathBuf> {
+    const CANDIDATES: &[&str] = &[
+        "/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd",
+        "/usr/share/AAVMF/AAVMF_CODE.fd",
+        "/usr/share/qemu-efi-aarch64/QEMU_EFI.fd",
+        "/usr/share/edk2/aarch64/QEMU_EFI.fd",
+        "/opt/homebrew/share/qemu/edk2-aarch64-code.fd",
+        "/usr/local/share/qemu/edk2-aarch64-code.fd",
+        "/usr/share/qemu/edk2-aarch64-code.fd",
+    ];
+    CANDIDATES.iter().map(PathBuf::from).find(|p| p.is_file())
+}
+
+fn build_arm64_args(accel: &str, media: &Path, launch: &Launch) -> Result<Vec<String>, String> {
+    let dir = arm64_dir(media);
+    let vda = dir.join("vda.img");
+    let vdb = dir.join("vdb.img");
+    let vars = dir.join("efi_vars.fd");
+    if !vda.is_file() || !vdb.is_file() || !vars.is_file() {
+        return Err(
+            "ARM64 media is missing. Run python3 native/lineage24/prepare_arm64.py --download"
+                .into(),
+        );
+    }
+    let code = aavmf_code().ok_or_else(|| {
+        "AArch64 UEFI firmware was not found. Install qemu-efi-aarch64 or AAVMF.".to_string()
+    })?;
+    let cpu = if accel == "tcg" {
+        "max,pauth-impdef=on"
+    } else {
+        "host"
+    };
+    let mut args = vec![
+        "-machine".into(),
+        "virt".into(),
+        "-accel".into(),
+        if accel == "tcg" {
+            "tcg,thread=multi".into()
+        } else {
+            accel.to_string()
+        },
+        "-cpu".into(),
+        cpu.into(),
+        "-smp".into(),
+        launch.cpus.to_string(),
+        "-m".into(),
+        launch.memory_mib.to_string(),
+        "-no-reboot".into(),
+        "-drive".into(),
+        format!(
+            "if=pflash,format=raw,unit=0,readonly=on,file={}",
+            code.display()
+        ),
+        "-drive".into(),
+        format!("if=pflash,format=raw,unit=1,file={}", vars.display()),
+        "-device".into(),
+        "virtio-blk-pci,drive=gwvda".into(),
+        "-drive".into(),
+        format!("file={},format=raw,if=none,id=gwvda", vda.display()),
+        "-device".into(),
+        "virtio-blk-pci,drive=gwvdb".into(),
+        "-drive".into(),
+        format!("file={},format=raw,if=none,id=gwvdb", vdb.display()),
+        "-device".into(),
+        "virtio-rng-pci".into(),
+        "-device".into(),
+        "qemu-xhci,id=usb".into(),
+        "-device".into(),
+        "usb-kbd,bus=usb.0".into(),
+        "-device".into(),
+        "virtio-gpu-pci".into(),
+    ];
+    if launch.display {
+        args.extend(["-display".into(), "gtk".into()]);
+    } else {
+        args.extend([
+            "-display".into(),
+            "none".into(),
+            "-serial".into(),
+            "stdio".into(),
+            "-monitor".into(),
+            "none".into(),
+        ]);
+    }
+    if launch.adb {
+        args.extend([
+            "-netdev".into(),
+            "user,id=gwadb,hostfwd=tcp:127.0.0.1:5555-:5555".into(),
+            "-device".into(),
+            "virtio-net-pci,netdev=gwadb".into(),
+        ]);
+    } else {
+        args.extend(["-nic".into(), "none".into()]);
+    }
+    if args.iter().any(|a| a.contains("permissive")) {
+        return Err("refusing a kernel command line that loosens SELinux".into());
+    }
+    Ok(args)
+}
+
 pub fn kernel_cmdline(guest_arch: &str, adb: bool) -> String {
     let android_dir = if guest_arch == "aarch64" {
         "android-Generic_arm64"
     } else {
         "android-Generic_x86_64"
     };
+    if guest_arch == "aarch64" {
+        let mut line = String::from(
+            "console=ttyAMA0 androidboot.console=hvc0 androidboot.hardware=virtio \
+             androidboot.selinux=enforcing androidboot.verifiedbootstate=orange \
+             binder.impl=rust log_buf_len=4M loop.max_part=7 printk.devkmsg=on rw \
+             firmware_class.path=/vendor/firmware/",
+        );
+        if adb {
+            line.push_str(" androidboot.adb.tcp.port=5555 androidboot.insecure_adb=true");
+        }
+        return line;
+    }
     // Match the live ISO GRUB line, but keep SELinux enforcing. The ISO
     // default is permissive; Gawai never boots that entry.
     let mut line = format!(
@@ -79,6 +195,9 @@ pub fn build_args(
 ) -> Result<Vec<String>, String> {
     if guest_arch != "x86_64" && guest_arch != "aarch64" {
         return Err("guest arch must be x86_64 or aarch64".into());
+    }
+    if guest_arch == "aarch64" && arm64_dir(media).join("vda.img").is_file() {
+        return build_arm64_args(accel, media, launch);
     }
     let dir = guest_dir(media, guest_arch);
     let kernel = first_existing(&[
@@ -226,7 +345,10 @@ mod tests {
         let line = kernel_cmdline("x86_64", false);
         assert!(line.contains("androidboot.selinux=enforcing"));
         assert!(!line.contains("permissive"));
-        assert!(kernel_cmdline("aarch64", false).contains("android-Generic_arm64"));
+        let arm = kernel_cmdline("aarch64", false);
+        assert!(arm.contains("androidboot.hardware=virtio"));
+        assert!(arm.contains("androidboot.selinux=enforcing"));
+        assert!(!arm.contains("permissive"));
     }
 
     #[test]
@@ -259,6 +381,34 @@ mod tests {
         let args = build_args("x86_64", "tcg", &root, &launch).unwrap();
         assert!(args.iter().any(|a| a.contains("hostfwd=tcp:127.0.0.1:5555-:5555")));
         assert!(!args.iter().any(|a| a.contains("0.0.0.0")));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn aarch64_virtio_stays_offline_by_default() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("gawai-arm64-{stamp}"));
+        let dir = root.join("arm64");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("vda.img"), b"vda").unwrap();
+        fs::write(dir.join("vdb.img"), b"vdb").unwrap();
+        fs::write(dir.join("efi_vars.fd"), b"vars").unwrap();
+        match build_args("aarch64", "tcg", &root, &Launch::default()) {
+            Ok(args) => {
+                assert!(args.windows(2).any(|w| w[0] == "-machine" && w[1] == "virt"));
+                assert!(args.windows(2).any(|w| w[0] == "-accel" && w[1] == "tcg,thread=multi"));
+                assert!(args.windows(2).any(|w| w[0] == "-nic" && w[1] == "none"));
+                assert!(!args.iter().any(|a| a.contains("hostfwd")));
+                assert!(!args.iter().any(|a| a.contains("permissive")));
+            }
+            Err(err) => {
+                // Firmware may be absent on a minimal unit-test host.
+                assert!(err.contains("UEFI firmware"), "{err}");
+            }
+        }
         let _ = fs::remove_dir_all(root);
     }
 }
