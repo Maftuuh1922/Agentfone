@@ -50,3 +50,15 @@ target/release/phone-runtime --window "$FRAMEWORK" "$COURT" # unlocked Mac only
 ```
 
 The interpreter executes Activity integer field access, literal arithmetic, XML callbacks and nested app display methods. Host bindings cover AppCompatActivity/Activity construction and onCreate, setContentView, findViewById, String.valueOf(int), and TextView.setText. No support library execution, menus, Binder, JNI, ART or system server. Unsupported instructions stop execution. Measurements use steady-state process RSS (macOS ps or Linux smaps_rollup), plus PSS on Linux only. They exclude the window, peak load and VM. No tinydroid code, assets or text used.
+
+## Additional compatibility probes
+
+Run `bash compat.sh` with the same lab JDK, SDK 35 and Gradle 8.14 as CourtCounter. Source: Google Developer Training, android-fundamentals-apps-v2, a3085245961b11d3372602b47f3891f15d3d1008 (Apache 2.0; image/audio assets CC BY 4.0). Only unmodified `app/src/main` enters the private build harness. It uses AGP 8.11.1, min 21, target 26, support 27.1.1 and constraint-layout 1.1.2 rather than upstream build scripts. Not for installation or distribution. Record each local output hash; archives of APKs are not tracked.
+
+Use `PHONE_TRACE=1 target/release/phone-runtime --ui "$FRAMEWORK" "$APK"` to log method, DEX code-unit offset and opcode. Without trace, the following stdin probes exercise the same bindings as the native window:
+
+- TwoActivities: `click 100 600`, `key 104`, `key 105` displays hi. ASCII keys and backspace only, not an IME. Send stops on an unsupported static field; no Intent dispatch.
+- DialogForAlert: `click 180 361` opens the host-rendered alert using the app's resource IDs. `click 240 365` dismisses it. Listener objects are opaque: neither listener bodies nor Toast run. This is not execution of the support library.
+- RecyclerView and DroidCafe reject startup. No fallback preview or memory measurement for a missing window.
+
+The layout binding covers only flat, parent-aligned ConstraintLayout leaves with earlier sibling anchors; it is not a general solver. Pre-inflation view fields are deferred until the XML is available and checked against the concrete widget type. Use trusted lab APKs only.

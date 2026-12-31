@@ -107,6 +107,11 @@ impl Dex {
             && self.ty(self.u16(list + 6)?)? == "Landroid/view/ViewGroup;"
         {
             "ILandroid/view/ViewGroup;"
+        } else if self.u32(list)? == 2
+            && self.ty(self.u16(list + 4)?)? == "I"
+            && self.ty(self.u16(list + 6)?)? == "Landroid/content/DialogInterface$OnClickListener;"
+        {
+            "ILandroid/content/DialogInterface$OnClickListener;"
         } else {
             return None;
         };

@@ -13,6 +13,8 @@ use std::{
     path::Path,
 };
 use zip::ZipArchive;
+const BUILDER: &str = "Landroid/support/v7/app/AlertDialog$Builder;";
+const ALERT: &str = "Landroid/support/v7/app/AlertDialog;";
 const OBJECT: &str = "Landroid/view/View;";
 const BUNDLE: &str = "Landroid/os/Bundle;";
 const COMPAT: &str = "Landroid/support/v7/app/AppCompatActivity;";
@@ -74,6 +76,10 @@ enum Reg {
     Bundle,
     Int(i32),
     View(usize),
+    New(String),
+    Listener,
+    Builder,
+    Pending(u32),
     Text(String),
 }
 struct App {
@@ -83,6 +89,9 @@ struct App {
     fields: HashMap<usize, i32>,
     layout: Option<u32>,
     widgets: Vec<Widget>,
+    refs: HashMap<usize, (u32, String)>,
+    strings: Option<Resources>,
+    modal: Option<usize>,
 }
 impl App {
     fn load(d: &Dex, owner: String) -> Option<Self> {
@@ -122,7 +131,40 @@ impl App {
             fields: HashMap::new(),
             layout: None,
             widgets: vec![],
+            refs: HashMap::new(),
+            strings: None,
+            modal: None,
         })
+    }
+    // Host alert binding. Listeners are opaque; dismiss without running them.
+    fn show_dialog(&mut self, ids: [u32; 4]) -> Option<()> {
+        let strings = self.strings.as_ref()?;
+        let labels = ids
+            .iter()
+            .map(|id| strings.string(*id))
+            .collect::<Option<Vec<_>>>()?;
+        self.modal = Some(self.widgets.len());
+        for (kind, rect, text, bg) in [
+            ("View", [0, 0, W, H], "", Some(0xffb0b0b0)),
+            ("View", [10, 236, 340, 168], "", Some(0xffffffff)),
+            ("TextView", [16, 246, 328, 36], labels[0], None),
+            ("TextView", [16, 282, 328, 54], labels[1], None),
+            ("Button", [70, 344, 100, 44], labels[3], None),
+            ("Button", [190, 344, 100, 44], labels[2], None),
+        ] {
+            self.widgets.push(Widget {
+                kind: kind.into(),
+                rect,
+                text: text.into(),
+                id: 0,
+                size: 14.,
+                color: 0xff111111,
+                background: bg,
+                src: None,
+                click: None,
+            });
+        }
+        Some(())
     }
     fn run(
         &mut self,
@@ -147,6 +189,7 @@ impl App {
         if count == 2 {
             r[n - 1] = input
         }
+        let mut dialog = [0; 4];
         let mut result = None;
         let mut p = code + 16;
         let end = p + 2 * d.u32(code + 12)?;
@@ -159,6 +202,9 @@ impl App {
             let lo = a & 15;
             let hi = a >> 4;
             p += 2;
+            if std::env::var_os("PHONE_TRACE").is_some() {
+                eprintln!("{name} pc={:04x} op={op:02x}", (p - code - 18) / 2);
+            }
             let mut word = || {
                 if p >= end {
                     return None;
@@ -174,6 +220,24 @@ impl App {
                 0x14 => *r.get_mut(a)? = Reg::Int((word()? | (word()? << 16)) as i32),
                 0x15 => *r.get_mut(a)? = Reg::Int((word()? << 16) as i32),
                 0x1a => *r.get_mut(a)? = Reg::Text(d.string(word()?)?.into()),
+                0x22 => *r.get_mut(a)? = Reg::New(d.ty(word()?)?.into()),
+                0x5b => {
+                    let key = word()?;
+                    let field = d.row(80, 8, key)?;
+                    if d.ty(d.u16(field)?)? != self.owner || !matches!(r.get(hi)?, Reg::This) {
+                        return None;
+                    }
+                    let Reg::Pending(id) = r.get(lo)? else {
+                        return None;
+                    };
+                    self.refs
+                        .insert(key, (*id, d.ty(d.u16(field + 2)?)?.into()));
+                }
+                0x1f if matches!(r.get(a)?, Reg::Pending(_)) => {
+                    if !matches!(d.ty(word()?)?, VIEW | "Landroid/widget/EditText;") {
+                        return None;
+                    }
+                }
                 0x1f => {
                     let Reg::View(i) = r.get(a)? else { return None };
                     if d.ty(word()?)? != VIEW || self.widgets.get(*i)?.kind != "TextView" {
@@ -210,11 +274,37 @@ impl App {
                     let first = r.get(args & 15)?.clone();
                     let second = match hi {
                         1 => Reg::Nil,
-                        2 => r.get((args >> 4) & 15)?.clone(),
+                        2 | 3 => r.get((args >> 4) & 15)?.clone(),
                         _ => return None,
                     };
                     result = None;
-                    let ret = if d.method(id).is_some() {
+                    if hi == 3 {
+                        if op != 0x6e {
+                            return None;
+                        }
+                        let (BUILDER, m, "ILandroid/content/DialogInterface$OnClickListener;") =
+                            d.signature(id, BUILDER)?
+                        else {
+                            return None;
+                        };
+                        let (Reg::Builder, Reg::Int(label), Reg::Listener) =
+                            (first, second, r.get((args >> 8) & 15)?)
+                        else {
+                            return None;
+                        };
+                        dialog[match m {
+                            "setPositiveButton" => 2,
+                            "setNegativeButton" => 3,
+                            _ => return None,
+                        }] = label as u32;
+                        result = Some(Reg::Builder);
+                        continue;
+                    }
+                    let ret = if d.signature(id, BUILDER).is_some() {
+                        BUILDER
+                    } else if d.signature(id, ALERT).is_some() {
+                        ALERT
+                    } else if d.method(id).is_some() {
                         "V"
                     } else if d.signature(id, OBJECT).is_some() {
                         OBJECT
@@ -226,6 +316,47 @@ impl App {
                         return None;
                     }
                     match (op, ty, m, t, ret, first, second) {
+                        (
+                            0x70,
+                            BUILDER,
+                            "<init>",
+                            "Landroid/content/Context;",
+                            "V",
+                            Reg::New(ty),
+                            Reg::This,
+                        ) if ty == BUILDER => {
+                            *r.get_mut(args & 15)? = Reg::Builder;
+                            dialog = [0; 4];
+                        }
+                        (0x70, o, "<init>", t, "V", Reg::New(ty), Reg::This)
+                            if ty == o
+                                && t == self.owner
+                                && o.starts_with(&format!(
+                                    "{}$",
+                                    self.owner.strip_suffix(';')?
+                                )) =>
+                        {
+                            *r.get_mut(args & 15)? = Reg::Listener;
+                        }
+                        (0x6e, BUILDER, m, "I", BUILDER, Reg::Builder, Reg::Int(id)) => {
+                            dialog[match m {
+                                "setTitle" => 0,
+                                "setMessage" => 1,
+                                _ => return None,
+                            }] = id as u32;
+                            result = Some(Reg::Builder);
+                        }
+                        (0x6e, BUILDER, "show", "", ALERT, Reg::Builder, Reg::Nil) => {
+                            self.show_dialog(dialog)?
+                        }
+                        (0x6e, o, "findViewById", "I", OBJECT, Reg::This, Reg::Int(id))
+                            if o == self.owner
+                                && self.layout.is_some()
+                                && self.widgets.is_empty()
+                                && id != 0 =>
+                        {
+                            result = Some(Reg::Pending(id as u32))
+                        }
                         (0x70, o, "<init>", "", "V", Reg::This, Reg::Nil) if o == self.parent => {}
                         (0x6f, o, "onCreate", BUNDLE, "V", Reg::This, Reg::Bundle)
                             if o == self.parent => {}
@@ -317,8 +448,28 @@ impl Session<'_> {
         println!("{}", texts.join(" | "));
         io::stdout().flush().ok()
     }
+    fn key(&mut self, key: usize) -> Option<()> {
+        if let Some(i) = self.focus {
+            let text = &mut self.app.widgets.get_mut(i)?.text;
+            match key {
+                8 | 127 => {
+                    text.pop();
+                }
+                32..=126 if text.len() < 128 => text.push(key as u8 as char),
+                _ => {}
+            }
+        }
+        self.redraw()
+    }
     fn tap(&mut self, x: usize, y: usize) -> Option<()> {
         self.focus = None;
+        if let Some(base) = self.app.modal {
+            if layout::hit(self.app.widgets.get(base..)?, x, y).is_some() {
+                self.app.widgets.truncate(base);
+                self.app.modal = None;
+            }
+            return self.redraw();
+        }
         if let Some(i) = layout::hit(&self.app.widgets, x, y) {
             if self.app.widgets.get(i)?.kind == "EditText" {
                 self.focus = Some(i);
@@ -360,6 +511,7 @@ impl Session<'_> {
             // release callback. Output pointers live only for this call.
             match unsafe { phone_next(token, recycle, data, W, H, &mut x, &mut y) } {
                 1 if x < W && y < H => self.tap(x, y)?,
+                2 => self.key(x)?,
                 0 => return Some(()),
                 _ => return None,
             }
@@ -397,7 +549,18 @@ pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
             images.insert(path.clone(), entry(&mut z, path)?);
         }
     }
-    drop((root, z, res));
+    for (id, ty) in app.refs.values() {
+        let view = app.widgets.iter().find(|v| v.id == *id)?;
+        if *ty != format!("Landroid/widget/{};", view.kind) {
+            return None;
+        }
+    }
+    if d.0.windows(BUILDER.len()).any(|s| s == BUILDER.as_bytes()) {
+        app.strings = Some(res)
+    } else {
+        drop(res)
+    }
+    drop((root, z));
     let getter = f.text_getter()?;
     drop(f);
     let mut s = Session {
@@ -419,6 +582,7 @@ pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
     for line in io::stdin().lock().lines() {
         let line = line.ok()?;
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["key", code] => s.key(code.parse().ok()?)?,
             ["edit", text] if text.is_ascii() && text.len() <= 128 => {
                 s.app.widgets.get_mut(s.focus?)?.text = (*text).into();
                 s.redraw()?;

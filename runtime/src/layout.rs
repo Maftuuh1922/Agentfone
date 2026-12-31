@@ -241,7 +241,94 @@ impl Style<'_> {
             align: self.gravity("layout_gravity"),
         })
     }
+    // Flat, parent-aligned children with backward sibling anchors only.
+    fn constraints(&self, w: usize, h: usize) -> Option<Vec<Widget>> {
+        if self.node.children.is_empty() {
+            return None;
+        }
+        let mut out: Vec<Widget> = Vec::new();
+        for node in &self.node.children {
+            let st = Style { node, ..*self };
+            let measured = st.measure(false)?;
+            let mut v = measured.widget;
+            if !node.children.is_empty()
+                || !matches!(
+                    v.kind.as_str(),
+                    "TextView" | "Button" | "EditText" | "ImageView"
+                )
+            {
+                return None;
+            }
+            let parent =
+                |key: &str| matches!(node.attrs.get(key), Some(Value::Int(0) | Value::Ref(0)));
+            let sibling = |key: &str| {
+                let Value::Ref(id) = node.attrs.get(key)? else {
+                    return None;
+                };
+                out.iter()
+                    .find(|other| other.id == *id && *id != 0)
+                    .map(|other| other.rect)
+            };
+            let m = measured.margin;
+            let left = m.before[0] as usize;
+            let top = m.before[1] as usize;
+            let right = w.checked_sub(m.after[0] as usize)?;
+            let bottom = h.checked_sub(m.after[1] as usize)?;
+            let mut width = measured.size[0].ceil() as usize;
+            let height =
+                (measured.size[1].ceil() as usize).max(if v.kind == "EditText" { 44 } else { 1 });
+            let start = parent("layout_constraintStart_toStartOf")
+                || parent("layout_constraintLeft_toLeftOf");
+            let end = parent("layout_constraintEnd_toEndOf")
+                || parent("layout_constraintRight_toRightOf");
+            let x = if let Some([x, ..]) = sibling("layout_constraintEnd_toStartOf") {
+                if !start || st.number("layout_width")? != 0. {
+                    return None;
+                }
+                width = x.checked_sub(left + m.after[0] as usize)?;
+                left
+            } else {
+                match (start, end) {
+                    (true, true) => left + right.checked_sub(left + width)? / 2,
+                    (true, false) => left,
+                    (false, true) => right.checked_sub(width)?,
+                    _ => return None,
+                }
+            };
+            let y = if let Some([_, y, _, height]) = sibling("layout_constraintTop_toBottomOf") {
+                y + height + top
+            } else {
+                match (
+                    parent("layout_constraintTop_toTopOf"),
+                    parent("layout_constraintBottom_toBottomOf"),
+                ) {
+                    (true, true) => top + bottom.checked_sub(top + height)? / 2,
+                    (true, false) => top,
+                    (false, true) => bottom.checked_sub(height)?,
+                    _ => return None,
+                }
+            };
+            if x + width > w || y + height > h {
+                return None;
+            }
+            v.rect = [x, y, width, height];
+            out.push(v);
+        }
+        for (v, node) in out.iter_mut().zip(&self.node.children) {
+            if matches!(
+                node.attrs.get("visibility"),
+                Some(Value::Int(1 | 2 | 4 | 8))
+            ) {
+                v.rect = [0; 4];
+                v.text.clear();
+            }
+        }
+        Some(out)
+    }
     fn layout(&self, w: usize, h: usize) -> Option<Vec<Widget>> {
+        if self.node.name.rsplit('.').next() == Some("ConstraintLayout") {
+            return self.constraints(w, h);
+        }
         let view = self.measure(true)?;
         let mut out = vec![];
         view.place([0.; 2], [w as f32, h as f32], &mut out);
@@ -468,6 +555,30 @@ mod tests {
         assert_eq!(hit(&v, 10, 19), Some(0));
         assert_eq!(hit(&v, 9, 20), Some(0));
         assert_eq!(hit(&v, 120, 99), None);
+    }
+    #[test]
+    fn constraints_place_button_below_label() {
+        let label = node(
+            "TextView",
+            &[
+                ("id", Ref(9)),
+                ("layout_constraintStart_toStartOf", Int(0)),
+                ("layout_constraintTop_toTopOf", Int(0)),
+            ],
+            vec![],
+        );
+        let button = node(
+            "Button",
+            &[
+                ("layout_constraintStart_toStartOf", Int(0)),
+                ("layout_constraintTop_toBottomOf", Ref(9)),
+                ("layout_width", Int(80)),
+                ("layout_height", Int(32)),
+            ],
+            vec![],
+        );
+        let v = layout(&node("ConstraintLayout", &[], vec![label, button])).unwrap();
+        assert_eq!(v[1].rect[1], v[0].rect[3]);
     }
     #[test]
     fn unsupported_layout_does_not_silently_overlay_children() {

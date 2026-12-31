@@ -86,6 +86,12 @@ int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
             @autoreleasepool {
                 NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
                     untilDate:NSDate.distantFuture inMode:NSDefaultRunLoopMode dequeue:YES];
+                if (event && event.type == NSEventTypeKeyDown && event.window == window &&
+                    !(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) &&
+                    event.characters.length == 1) {
+                    *x = [event.characters characterAtIndex:0];
+                    return 2;
+                }
                 if (event) [NSApp sendEvent:event];
                 [NSApp updateWindows];
                 if (view.pending) {

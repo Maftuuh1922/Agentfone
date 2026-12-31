@@ -4,6 +4,7 @@
 !/.gitattributes
 !/.gitignore
 !/runtime/build.rs
+!/runtime/compat.sh
 !/runtime/src/window.m
 !/README.md
 !/native/lineage24/enforcing/candidate.py

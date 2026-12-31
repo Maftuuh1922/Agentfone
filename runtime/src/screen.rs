@@ -127,7 +127,7 @@ impl Frame {
         images: &std::collections::HashMap<String, Vec<u8>>,
     ) -> Option<()> {
         let mut dirty = [W, H, 0, 0];
-        if let Some(previous) = &self.painted {
+        if let Some(previous) = self.painted.as_ref().filter(|v| v.len() == widgets.len()) {
             for (v, old) in widgets.iter().zip(previous) {
                 if &v.text != old {
                     let [x, y, w, h] = v.rect;
@@ -198,6 +198,13 @@ impl Frame {
                 self.image(images.get(path)?, v.rect)?;
             }
             let size = v.size.clamp(1., 128.);
+            // Keep printable glyphs at the default input/alert size. Avoid
+            // parsing a whole font for each previously unseen key.
+            if size == 14. && matches!(v.kind.as_str(), "EditText" | "Button") {
+                for c in ' '..='~' {
+                    self.ensure_glyph(c, size)?;
+                }
+            }
             if !v.text.is_empty() && v.text.bytes().all(|b| b.is_ascii_digit()) {
                 for digit in '0'..='9' {
                     self.ensure_glyph(digit, size)?;
@@ -238,6 +245,24 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn small_text_primes_input_before_releasing_font() {
+        let mut f = Frame::new().unwrap();
+        let v = crate::layout::Widget {
+            kind: "EditText".into(),
+            id: 1,
+            rect: [4, 4, 80, 48],
+            text: String::new(),
+            size: 14.,
+            color: 0,
+            background: None,
+            src: None,
+            click: None,
+        };
+        f.draw(&[v], &Default::default()).unwrap();
+        assert!(f.font.is_none());
+        assert!((' '..='~').all(|c| f.glyphs.contains_key(&(c, 14f32.to_bits()))));
+    }
     #[test]
     fn numeric_update_reuses_glyphs_and_matches_full_draw() {
         let mut f = Frame::new().unwrap();

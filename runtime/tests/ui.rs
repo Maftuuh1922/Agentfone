@@ -17,7 +17,7 @@ fn click_dispatch() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"click 10 10\nclick 180 180\nedit sample\nclick 180 240\n")
+        .write_all(b"click 10 10\nclick 180 180\nedit sample\nkey 33\nkey 8\nclick 180 240\n")
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
@@ -30,6 +30,8 @@ fn click_dispatch() {
             "Ready to explore",
             "Ready to explore",
             "Ready to explore",
+            "Ready to explore | sample",
+            "Ready to explore | sample!",
             "Ready to explore | sample",
             "Hello, Android 17! | sample"
         ]
