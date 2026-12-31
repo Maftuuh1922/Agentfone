@@ -23,3 +23,21 @@ Ten samples about one second apart per state, median of per-sample sums: `ps` RS
 6. Advance from a controlled TextView fixture to input, lifecycle recreation and an unseen API 37 APK. Compare visible output with Android before measuring equivalence. Record absolute footprint and incremental cost at 0/1/2 apps; a headless subset cannot establish the 50 MB product goal.
 
 Clean-room: public project overview only for motivation. No tinydroid code, assets or text copied or adapted. Format references: AOSP Dalvik executable format and Dalvik bytecode format.
+
+## 2026-12-31 14:11 UTC — [draft PR #8](https://github.com/Maftuuh1922/Agentfone/pull/8) · `lite/runtime` → `main`
+
+Code `b0d4e5e8415bd96628fde79de61faf5eeacb7ad7`; remote tree `edbbf05f675e34cc2b67c690a75da6e9629681b8` verified. No tinydroid implementation, assets or prose used. No merge. PR #6 untouched during this experiment.
+
+**PASS — controlled APK execution:** isolated SDK install: `platforms;android-37` was unavailable; `platforms;android-37.0` + `build-tools;37.0.0` succeeded. JDK 21, `aapt dump badging` confirms Android 17 compile/target 37, min 26. Clean index export: `cd runtime; bash test.sh` (3 passed), `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --release --locked`, `python3 measure.py`. No GitHub checks reported at publication. Release `target/release/phone-runtime target/hello.apk` prints `Hello from API 37`; rebuilt changed literal prints `A second greeting` (exit 0); replacing setContentView with finish returns `unsupported activity` (exit 1). DEX 038 constructor and onCreate interpreted; host TextView binding outputs text, not a rendered Android window.
+
+**Measured on Intel macOS** — release process only after READY, retaining DEX and text while blocked on stdin. Three fresh processes per condition in rotated order, ten samples each 200 ms apart via `proc_pid_rusage` V0. Median of run medians (range of run medians), MiB. Excludes build tools and sampler. No guest. Not peak memory. Two fixtures are sequential variants of one activity, not isolated apps.
+
+| Fixtures | resident | physical footprint |
+|---:|---:|---:|
+| 0 | 0.6680 (0.6680–0.7539) | 0.3789 (0.3789–0.4648) |
+| 1 | 0.7383 (0.7305–0.7383) | 0.4023 (0.4023–0.4023) |
+| 2 | 0.7500 (0.7500–0.7812) | 0.4141 (0.4141–0.4453) |
+
+Executable SHA-256 `4dc59981b91371bb0016ab12d05ddc2303608f1dba8672ebfcab238249410de1`; local sample log SHA-256 `7fc46367e3f22cfe97e51dd93fe1f6ee4eb161d81235642b321732756f2d6e1b`.
+
+**PARTIAL:** trusted unsigned test fixtures only, fixed class, no API-37-specific method required. No sandbox, full verifier, lifecycle loop, GPU, native code or Binder. Overlapping ranges preclude a reliable per-app cost. The current integration baseline remains blocked by console lock. No claim of Android compatibility, product RAM target or improvement over another runtime. Next discriminating test: render a second view, change it through input, verify against Android and remeasure including display resources.
