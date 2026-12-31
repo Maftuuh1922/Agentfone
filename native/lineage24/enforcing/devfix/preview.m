@@ -1,4 +1,6 @@
 #include <sys/clonefile.h>
+#include <copyfile.h>
+#include <errno.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/sysctl.h>
@@ -899,43 +901,130 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     }else [self tell:@"Perlu macOS 15" detail:@"USB virtual memerlukan macOS 15 atau lebih baru."];
 }
 - (BOOL)copyDisk:(NSURL *)from to:(NSURL *)to replace:(BOOL)replace {
-    NSFileManager *fm=NSFileManager.defaultManager;
-    if(!replace && [fm fileExistsAtPath:to.path])return NO;
-    if(replace)[fm removeItemAtURL:to error:nil];
-    return clonefile(from.fileSystemRepresentation,to.fileSystemRepresentation,CLONE_NOFOLLOW)==0 && chmod(to.fileSystemRepresentation,0600)==0;
+    struct stat st;
+    if(lstat(from.fileSystemRepresentation,&st) || !S_ISREG(st.st_mode) || st.st_size<=0)return NO;
+    NSURL *tmp=[to URLByAppendingPathExtension:NSUUID.UUID.UUIDString];
+    const char *path=tmp.fileSystemRepresentation;
+    // Only unsupported cloning falls back. Never retry ENOSPC or permission failures.
+    if(clonefile(from.fileSystemRepresentation,path,CLONE_NOFOLLOW)){
+        int reason=errno;
+        if(reason==EEXIST)return NO;
+        if(unlink(path) && errno!=ENOENT)return NO;
+        if(reason!=ENOTSUP && reason!=EXDEV && reason!=ENOSYS)return NO;
+        int in=open(from.fileSystemRepresentation,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        if(in<0)return NO;
+        int out=open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+        BOOL saved=out>=0 && !fcopyfile(in,out,NULL,COPYFILE_DATA) && !fsync(out);
+        if(close(in))saved=NO;
+        if(out<0)return NO;
+        if(close(out) || !saved){unlink(path);return NO;}
+    }
+    struct stat copied;
+    BOOL ok=!lstat(path,&copied) && S_ISREG(copied.st_mode) && copied.st_size==st.st_size &&
+        !chmod(path,0600) && (replace ? rename(path,to.fileSystemRepresentation) :
+                              renamex_np(path,to.fileSystemRepresentation,RENAME_EXCL))==0;
+    if(!ok)unlink(path);
+    return ok;
+}
+- (BOOL)requireStoppedDisk {
+    if(vm && vm.state==VZVirtualMachineStateStopped)return YES;
+    [self tell:@"Matikan Android dulu" detail:@"Tunggu sampai mesin berhenti sepenuhnya. Jeda saja tidak cukup."];
+    return NO;
+}
+- (BOOL)stageBackup:(NSURL *)source at:(NSURL *)target {
+    if(!link(source.fileSystemRepresentation,target.fileSystemRepresentation))return YES;
+    if(errno!=ENOTSUP && errno!=EPERM && errno!=ENOSYS)return NO;
+    return [self copyDisk:source to:target replace:NO];
+}
+- (BOOL)publishBackup:(NSURL *)next to:(NSURL *)dest previous:(NSURL *)prev rescue:(NSURL **)rescue {
+    struct stat primary, previous;
+    if(lstat(dest.fileSystemRepresentation,&primary))
+        return errno==ENOENT && !rename(next.fileSystemRepresentation,dest.fileSystemRepresentation);
+    if(!S_ISREG(primary.st_mode))return NO;
+    NSURL *rollback=nil;
+    if(!lstat(prev.fileSystemRepresentation,&previous)){
+        if(!S_ISREG(previous.st_mode))return NO;
+        // Already rotated: neither publication nor failure needs to change prev.
+        if(previous.st_dev==primary.st_dev && previous.st_ino==primary.st_ino)
+            return !rename(next.fileSystemRepresentation,dest.fileSystemRepresentation);
+        rollback=[prev URLByAppendingPathExtension:NSUUID.UUID.UUIDString];
+        if(![self stageBackup:prev at:rollback])return NO;
+    }else if(errno!=ENOENT)return NO;
+
+    // Replace prev atomically without moving the live primary out of the way.
+    NSURL *alias=[prev URLByAppendingPathExtension:NSUUID.UUID.UUIDString];
+    BOOL staged=[self stageBackup:dest at:alias];
+    if(!staged || rename(alias.fileSystemRepresentation,prev.fileSystemRepresentation)){
+        if(staged)unlink(alias.fileSystemRepresentation);
+        if(rollback)unlink(rollback.fileSystemRepresentation); // prev is still intact
+        return NO;
+    }
+    if(rename(next.fileSystemRepresentation,dest.fileSystemRepresentation)){
+        if(rollback){
+            if(rename(rollback.fileSystemRepresentation,prev.fileSystemRepresentation))*rescue=rollback;
+        }else if(unlink(prev.fileSystemRepresentation) && errno!=ENOENT)*rescue=prev;
+        return NO;
+    }
+    if(rollback)unlink(rollback.fileSystemRepresentation);
+    return YES;
 }
 - (void)backupData:(id)sender {
     (void)sender;
-    if(vm.state==VZVirtualMachineStateRunning){[self tell:@"Jeda atau matikan Android dulu" detail:@"Cadangan dibuat dari disk yang tidak sedang ditulis."];return;}
+    if(![self requireStoppedDisk])return;
     NSURL *dest=[sessionDir() URLByAppendingPathComponent:@"data-backup.img"];
-    if([self copyDisk:sessionDisk() to:dest replace:YES])[self tell:@"Cadangan siap" detail:dest.path];
-    else [self tell:@"Cadangan gagal" detail:@"Periksa ruang disk dan izin folder sesi."];
+    NSURL *prev=[sessionDir() URLByAppendingPathComponent:@"data-backup.prev.img"];
+    NSURL *next=[dest URLByAppendingPathExtension:NSUUID.UUID.UUIDString];
+    if(![self copyDisk:sessionDisk() to:next replace:NO]){
+        [self tell:@"Cadangan gagal" detail:@"Gagal membuat salinan baru. Periksa ruang kosong dan izin folder sesi."];
+        return;
+    }
+    NSURL *rescue=nil;
+    if(![self publishBackup:next to:dest previous:prev rescue:&rescue]){
+        unlink(next.fileSystemRepresentation);
+        NSString *detail=rescue ? [NSString stringWithFormat:@"Gagal membatalkan rotasi. Simpan salinan ini sebelum mencoba lagi: %@",rescue.path] :
+            @"Periksa data-backup.img dan data-backup.prev.img sebelum mencoba lagi.";
+        [self tell:@"Cadangan gagal" detail:detail];
+        return;
+    }
+    [self tell:@"Cadangan siap" detail:dest.path];
+}
+- (BOOL)prepareReplacement:(NSURL *)source safety:(NSURL *)aside {
+    unsigned long long size=fileSize(sessionDisk());
+    if(!size || fileSize(source)!=size){
+        [self tell:@"Disk tidak sesuai" detail:@"Disk sesi atau sumber tidak tersedia atau ukurannya berbeda."];
+        return NO;
+    }
+    if(![self copyDisk:sessionDisk() to:aside replace:YES]){
+        [self tell:@"Salinan pengaman gagal" detail:@"Operasi dibatalkan. Periksa ruang kosong dan izin folder sesi."];
+        return NO;
+    }
+    return YES;
 }
 - (void)restoreData:(id)sender {
     (void)sender;
-    if(vm.state!=VZVirtualMachineStateStopped && vm.state!=VZVirtualMachineStatePaused){[self tell:@"Matikan Android dulu" detail:@"Pemulihan menimpa salinan cadangan, bukan disk yang sedang dipakai jika mesin masih menulis."];return;}
+    if(![self requireStoppedDisk])return;
     NSAlert *alert=[NSAlert new];alert.messageText=@"Pulihkan cadangan?";
-    alert.informativeText=@"Disk sesi saat ini akan diganti dengan data-backup.img. Cadangan lama tidak dihapus.";
+    alert.informativeText=@"Ganti disk sesi dengan data-backup.img? Salinan pengaman akan mengganti data-before-restore.img jika sudah ada.";
     [alert addButtonWithTitle:@"Pulihkan"];[alert addButtonWithTitle:@"Batal"];
-    if([alert runModal]!=NSAlertFirstButtonReturn)return;
+    if([alert runModal]!=NSAlertFirstButtonReturn || ![self requireStoppedDisk])return;
     NSURL *backup=[sessionDir() URLByAppendingPathComponent:@"data-backup.img"];
     NSURL *aside=[sessionDir() URLByAppendingPathComponent:@"data-before-restore.img"];
-    if(!fileSize(backup)){[self tell:@"Cadangan tidak ada" detail:backup.path];return;}
-    [self copyDisk:sessionDisk() to:aside replace:YES];
+    if(![self prepareReplacement:backup safety:aside])return;
     if([self copyDisk:backup to:sessionDisk() replace:YES])[self tell:@"Pemulihan selesai" detail:@"Buka ulang Gawai Phone untuk memakai disk yang dipulihkan."];
-    else [self tell:@"Pemulihan gagal" detail:@"Disk aktif tidak diubah jika penyalinan gagal di langkah terakhir."];
+    else [self tell:@"Pemulihan gagal" detail:@"Gagal memasang cadangan. Periksa data-before-restore.img sebelum mencoba lagi."];
 }
 - (void)resetData:(id)sender {
     (void)sender;
+    if(![self requireStoppedDisk])return;
     NSAlert *alert=[NSAlert new];alert.messageText=@"Reset data Android?";
-    alert.informativeText=@"Disk sesi akan diganti dari seed. Salinan lama disimpan sebagai data-before-reset.img.";
+    alert.informativeText=@"Ganti disk sesi dengan seed? Salinan pengaman akan mengganti data-before-reset.img jika sudah ada.";
     [alert addButtonWithTitle:@"Reset"];[alert addButtonWithTitle:@"Batal"];
-    if([alert runModal]!=NSAlertFirstButtonReturn)return;
+    if([alert runModal]!=NSAlertFirstButtonReturn || ![self requireStoppedDisk])return;
     NSURL *seed=[asset(@"preview5") URLByAppendingPathComponent:@"seed.img"];
     NSURL *aside=[sessionDir() URLByAppendingPathComponent:@"data-before-reset.img"];
-    [self copyDisk:sessionDisk() to:aside replace:YES];
+    if(![self prepareReplacement:seed safety:aside])return;
     if([self copyDisk:seed to:sessionDisk() replace:YES])[self tell:@"Reset selesai" detail:@"Buka ulang Gawai Phone."];
-    else [self tell:@"Reset gagal" detail:@"Seed atau izin disk tidak valid."];
+    else [self tell:@"Reset gagal" detail:@"Gagal memasang seed. Periksa data-before-reset.img sebelum mencoba lagi."];
 }
 - (void)expandData:(id)sender {
     (void)sender;
