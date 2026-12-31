@@ -1,0 +1,31 @@
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+#[test]
+#[ignore = "requires real API 37 framework"]
+fn click_dispatch() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_phone-runtime"))
+        .arg("--ui")
+        .arg(std::env::var_os("FRAMEWORK").unwrap())
+        .arg("target/ui.apk")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"click 10 10\nclick 180 400\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        ["Ready to explore", "Ready to explore", "Hello, Android 17!"]
+    );
+}

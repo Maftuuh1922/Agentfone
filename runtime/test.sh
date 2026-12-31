@@ -9,5 +9,7 @@ mv target/hello.apk target/other.apk
 sed 's/setContentView(view);/finish();/' Main.java > "$t/Main.java"
 bash fixture.sh "$t/Main.java"
 mv target/hello.apk target/negative.apk
+bash fixture.sh ui/Main.java
+mv target/hello.apk target/ui.apk
 bash fixture.sh
 cargo test --locked

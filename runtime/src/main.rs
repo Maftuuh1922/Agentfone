@@ -6,6 +6,9 @@ use std::{
 };
 use zip::{CompressionMethod, ZipArchive};
 
+mod framework;
+mod screen;
+mod ui;
 const MAIN: &str = "Ldev/lab/hello/Main;";
 const ACT: &str = "Landroid/app/Activity;";
 const VIEW: &str = "Landroid/widget/TextView;";
@@ -84,9 +87,12 @@ impl Dex {
     }
     // Only void methods taking zero or one explicit reference argument.
     fn method(&self, i: usize) -> Option<(&str, &str, &str)> {
+        self.signature(i, "V")
+    }
+    fn signature(&self, i: usize, ret: &str) -> Option<(&str, &str, &str)> {
         let m = self.row(88, 8, i)?;
         let proto = self.row(72, 12, self.u16(m + 2)?)?;
-        if self.ty(self.u32(proto + 4)?)? != "V" {
+        if self.ty(self.u32(proto + 4)?)? != ret {
             return None;
         }
         let list = self.u32(proto + 8)?;
@@ -208,6 +214,34 @@ enum Value<'a> {
 }
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args
+        .next_if_eq(std::ffi::OsStr::new("--framework"))
+        .is_some()
+    {
+        if args
+            .next()
+            .and_then(|path| framework::Framework::open(Path::new(&path)))
+            .and_then(|f| f.inspect())
+            .is_none()
+        {
+            eprintln!("framework rejected");
+            std::process::exit(1)
+        }
+        return;
+    }
+    if args.peek().is_some_and(|s| s == "--ui" || s == "--window") {
+        let window = args.next().unwrap() == "--window";
+        if args
+            .next()
+            .zip(args.next())
+            .and_then(|(jar, apk)| ui::start(Path::new(&jar), Path::new(&apk), window))
+            .is_none()
+        {
+            eprintln!("unsupported UI, framework, font or input");
+            std::process::exit(1)
+        }
+        return;
+    }
     let hold = args.next_if_eq(std::ffi::OsStr::new("--hold")).is_some();
     let mut state = Vec::new();
     for path in args {
