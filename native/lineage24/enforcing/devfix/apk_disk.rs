@@ -1,7 +1,6 @@
-//! One selected APK or the pinned GPS pair on an isolated USB disk. No mounts, folders, ADB, or execution of the supplied APK.
+// One selected APK or the pinned GPS pair on an isolated USB disk. No mounts, folders, ADB, or execution of the supplied APK.
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 const SECTOR: usize = 512;
@@ -11,6 +10,22 @@ const FAT: usize = (CLUSTERS + 2).div_ceil(SECTOR / 2);
 const ROOT: usize = 32;
 const HEADER: usize = 1 + FAT * 2 + ROOT;
 const LIMIT: u64 = 512 * 1024 * 1024;
+
+fn safe_open_flags() -> i32 {
+    #[cfg(target_os = "macos")]
+    {
+        0x100 | 0x4
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        0x20000 | 0x800
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+    {
+        0
+    }
+}
+
 fn le16(b: &mut [u8], pos: usize, v: usize) {
     b[pos..pos + 2].copy_from_slice(&(v as u16).to_le_bytes());
 }
@@ -22,6 +37,7 @@ struct Apk {
     len: usize,
     name: &'static [u8; 11],
 }
+
 fn open_apk(src: &Path, name: &'static [u8; 11]) -> io::Result<Apk> {
     let bad = || io::Error::new(io::ErrorKind::InvalidInput, "invalid APK input");
     if !src
@@ -31,11 +47,15 @@ fn open_apk(src: &Path, name: &'static [u8; 11]) -> io::Result<Apk> {
     {
         return Err(bad());
     }
-    // Darwin O_NOFOLLOW | O_NONBLOCK prevents symlinks and blocking on a swapped FIFO.
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(0x100 | 4)
-        .open(src)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW | O_NONBLOCK prevents symlinks and blocking on a swapped FIFO.
+        opts.custom_flags(safe_open_flags());
+    }
+    let mut file = opts.open(src)?;
     let meta = file.metadata()?;
     if !meta.is_file() || !(22..=LIMIT).contains(&meta.len()) {
         return Err(bad());
@@ -49,6 +69,11 @@ fn open_apk(src: &Path, name: &'static [u8; 11]) -> io::Result<Apk> {
     file.rewind()?;
     Ok(Apk { file, len, name })
 }
+
+pub fn write_usb(src: &Path, dst: &Path, monitor: Option<&Path>) -> io::Result<()> {
+    disk(src, dst, monitor)
+}
+
 fn disk(src: &Path, dst: &Path, monitor: Option<&Path>) -> io::Result<()> {
     // Fixed 8.3 entries only: never expose user-supplied names to Android.
     let mut files = if let Some(receiver) = monitor {
@@ -59,11 +84,14 @@ fn disk(src: &Path, dst: &Path, monitor: Option<&Path>) -> io::Result<()> {
     } else {
         vec![open_apk(src, b"INSTALL APK")?]
     };
-    let mut out = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(dst)?;
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut out = opts.open(dst)?;
     let result = write_disk(&mut files, &mut out);
     if result.is_err() {
         let _ = fs::remove_file(dst);
@@ -190,7 +218,7 @@ fn main() -> io::Result<()> {
         args.get(3).map(Path::new),
     )
 }
-#[cfg(not(cli))]
+#[cfg(all(not(cli), unix))]
 #[no_mangle]
 /// # Safety
 /// src, dst and any non-null monitor must be valid NUL-terminated paths for this call.

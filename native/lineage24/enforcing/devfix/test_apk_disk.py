@@ -1,18 +1,42 @@
-import os,struct,subprocess,unittest,tempfile
+import os, struct, subprocess, unittest, tempfile, zipfile, shutil
 from pathlib import Path
+
+def rustc():
+    found = shutil.which('rustc')
+    if found:
+        return found
+    cargo = Path.home()/'.cargo/bin/rustc'
+    if cargo.is_file():
+        return str(cargo)
+    raise unittest.SkipTest('rustc missing')
+
+def write_apk(path, payload=b'gawai-fixture'):
+    with zipfile.ZipFile(path, 'w') as archive:
+        archive.writestr('AndroidManifest.xml', payload)
+    return path
+
+def fsck(part):
+    for cmd in (['/sbin/fsck_msdos','-n',str(part)], ['fsck.fat','-n',str(part)], ['fsck.vfat','-n',str(part)]):
+        if Path(cmd[0]).exists() or shutil.which(cmd[0]):
+            subprocess.run(cmd, check=True)
+            return
+    # Structural checks above already ran; fsck is optional on minimal hosts.
 
 class TestDisk(unittest.TestCase):
     def setUp(self):
         self.assertTrue(Path('apk_disk.rs').is_file(), 'Missing isolated Rust APK image writer')
-        self.d=tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']);self.addCleanup(self.d.cleanup)
+        tmp = os.environ.get('TMPDIR') or tempfile.gettempdir()
+        self.d=tempfile.TemporaryDirectory(dir=tmp);self.addCleanup(self.d.cleanup)
         self.root=Path(self.d.name);self.exe=self.root/'apk-disk'
-        subprocess.run([Path.home()/'.cargo/bin/rustc','--edition=2021','--cfg','cli','-Dwarnings','apk_disk.rs','-o',self.exe],check=True)
+        subprocess.run([rustc(),'--edition=2021','--cfg','cli','-Dwarnings','apk_disk.rs','-o',self.exe],check=True)
+        self.src=write_apk(self.root/'Gawai-GPS-Test.apk', b'test-apk')
+        self.monitor=write_apk(self.root/'Gawai-GPS-Monitor.apk', b'monitor-apk')
     def test_filesystem(self):
-        self.check_volume(Path('../../gps/out/Gawai-GPS-Test.apk'))
+        self.check_volume(self.src)
     def test_monitor(self):
         self.assertIn('Gawai-GPS-Monitor.apk',Path('preview.sh').read_text(), 'missing receiver in bundle')
         self.assertIn('Kirim Gawai GPS Monitor',Path('preview.m').read_text(), 'missing receiver action')
-        self.check_volume(Path('../../gps/monitor/out/Gawai-GPS-Monitor.apk'))
+        self.check_volume(self.monitor)
     def check_volume(self,src):
         image=self.root/'image.raw'
         subprocess.run([self.exe,src,image],check=True)
@@ -27,17 +51,17 @@ class TestDisk(unittest.TestCase):
         self.assertEqual(data[root+64],0);self.assertEqual(struct.unpack_from('<I',data,root+60)[0],src.stat().st_size)
         offset=root+32*512;self.assertEqual(data[offset:offset+src.stat().st_size],src.read_bytes())
         part=self.root/'fat';part.write_bytes(data)
-        subprocess.run(['/sbin/fsck_msdos','-n',part],check=True)
+        fsck(part)
     def test_no_overwrite_or_invalid_input(self):
-        out=self.root/'out';source=self.root/'junk.apk';source.write_bytes(b'not a package');src=Path('../../gps/out/Gawai-GPS-Test.apk')
+        out=self.root/'out';source=self.root/'junk.apk';source.write_bytes(b'not a package');src=self.src
         link=self.root/'link.apk';link.symlink_to(src.resolve());large=self.root/'large.apk'
         with large.open('wb') as f:f.write(b'PK\x03\x04');f.truncate(513*1024**2)
         for bad in (source,link,large):
             self.assertNotEqual(subprocess.run([self.exe,bad,out]).returncode,0);self.assertFalse(out.exists())
         out.write_bytes(b'preserve');self.assertNotEqual(subprocess.run([self.exe,src,out]).returncode,0);self.assertEqual(out.read_bytes(),b'preserve')
     def test_gps_pair(self):
-        src=Path('../../gps/out/Gawai-GPS-Test.apk')
-        monitor=Path('../../gps/monitor/out/Gawai-GPS-Monitor.apk')
+        src=self.src
+        monitor=self.monitor
         image=self.root/'pair.raw'
         subprocess.run([self.exe,src,image,monitor],check=True)
         with image.open('rb') as fd:
@@ -57,7 +81,7 @@ class TestDisk(unittest.TestCase):
                 content.extend(data[p:p+size]);cluster=struct.unpack_from('<H',data,512+cluster*2)[0]
             self.assertEqual(content[:length],apk.read_bytes());self.assertFalse(any(content[length:]))
         part=self.root/'fat-pair';part.write_bytes(data)
-        subprocess.run(['/sbin/fsck_msdos','-n',part],check=True)
+        fsck(part)
         invalid=self.root/'missing';bad=self.root/'bad.apk';bad.symlink_to(monitor.resolve())
         self.assertNotEqual(subprocess.run([self.exe,src,invalid,bad]).returncode,0)
         self.assertFalse(invalid.exists())

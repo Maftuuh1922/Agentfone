@@ -2,12 +2,24 @@
 set -eu
 umask 077
 cd "$(dirname "$0")"
-export JAVA_HOME="${JAVA_HOME:-$HOME/Library/Android/runtime/jdk21/Contents/Home}"
-sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+if [ -z "${JAVA_HOME:-}" ]; then
+  if [ -d "$HOME/Library/Android/runtime/jdk21/Contents/Home" ]; then
+    JAVA_HOME="$HOME/Library/Android/runtime/jdk21/Contents/Home"
+  elif command -v javac >/dev/null 2>&1; then
+    JAVA_HOME=$(dirname "$(dirname "$(command -v javac)")")
+  fi
+fi
+export JAVA_HOME
+sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Library/Android/sdk}}"
 export PATH="$JAVA_HOME/bin:$sdk/build-tools/35.0.0:$PATH"
 api="$sdk/platforms/android-35/android.jar"
+if [ ! -f "$api" ]; then
+  echo "Android SDK platform 35 not found. Set ANDROID_HOME." >&2
+  exit 2
+fi
 mkdir -p out
-w=$(mktemp -d "$HERMES_HOME/cache/scratch/gps.XXXXXXXX")
+scratch=${TMPDIR:-/tmp}
+w=$(mktemp -d "$scratch/gps.XXXXXXXX")
 javac --release 11 -d "$w" Route.java RouteTest.java
 java -ea -cp "$w" dev.gawai.gps.RouteTest
 javac --release 11 -classpath "$api" -d "$w" Main.java Route.java
