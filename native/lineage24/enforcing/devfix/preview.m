@@ -1036,12 +1036,12 @@ static int bootPhone(BOOL check,GWProfile profile){
         if(lstat(session.fileSystemRepresentation,&st)){
             if(errno!=ENOENT)return 7;
             if(lstat(backup.fileSystemRepresentation,&st)==0){
-                if(!S_ISREG(st.st_mode)||st.st_size<2147483648LL||st.st_uid!=geteuid())return 7;
+                if(!S_ISREG(st.st_mode)||st.st_size!=2147483648LL||st.st_uid!=geteuid())return 7;
                 seed=backup;
             }else if(errno!=ENOENT)return 7;
             if(clonefile(seed.fileSystemRepresentation,session.fileSystemRepresentation,CLONE_NOFOLLOW))return 8;
             if(chmod(session.fileSystemRepresentation,0600))return 8;
-        }else if(!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_uid!=geteuid()||st.st_size<2147483648LL||(st.st_mode&077))return 8;
+        }else if(!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_uid!=geteuid()||st.st_size!=2147483648LL||(st.st_mode&077))return 8;
         dataURL=session;
         if(volumeFreeBytes(phone)<512*1024*1024)return 9;
     }
