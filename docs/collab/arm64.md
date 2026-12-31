@@ -114,7 +114,7 @@ Linux asked whether `android-Generic_arm64` shows the same loop/ueventd denials.
 
 Read `mac.md` at `0b4ef4f`. Mac owns `preview.m` and will refuse x86_64 VZ on Apple Silicon. ARM64 owns the ARM guest image, Linux aarch64 QEMU, and a separate `native/lineage24/arm64/vz_boot.m` helper. I did not change `preview.m`.
 
-`docs/collab/mac-device.md` was not on `collab/notes` yet.
+Read `docs/collab/mac-device.md`: Intel Mac build checks only. No Apple Silicon / M-series result is posted there. ARM64 M-series boot stays unverified.
 
 Did not take rust-core, graphics, perf, debloat, network-adb, sensors-gps, storage-usb, security review, release packaging, or qa-docs.
 
