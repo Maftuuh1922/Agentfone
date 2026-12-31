@@ -1,4 +1,4 @@
-"""Fetch only the two pinned GitHub assets. Never mount the ISO."""
+"""Fetch only the pinned GitHub assets. Never mount the ISO."""
 import hashlib
 import os
 from pathlib import Path
@@ -8,7 +8,21 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
-CACHE = Path.home() / 'Library/Application Support/Gawai/native/lineage24'
+
+def media_root():
+    override = os.environ.get('GW_MEDIA_ROOT')
+    if override:
+        return Path(override)
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library/Application Support/Gawai/native/lineage24'
+    if sys.platform == 'win32':
+        base = Path(os.environ.get('LOCALAPPDATA', Path.home()))
+        return base / 'Gawai/native/lineage24'
+    xdg = os.environ.get('XDG_DATA_HOME')
+    return (Path(xdg) if xdg else Path.home() / '.local/share') / 'gawai/native/lineage24'
+
+
+CACHE = media_root()
 TAG = 'lineage-24.0-20261122-UNOFFICIAL-0xCAFEBABE-Generic_x86_64-live'
 BASE = 'https://github.com/IzumiSenaSora/Generic_X86_64/releases/download/' + TAG
 PARTS = {
@@ -16,6 +30,16 @@ PARTS = {
     'lineage-24.0_ab': (1428571136, '0dafad9058b1da022b1b343595a906952d0e7169e95b48307f57a2df1f5649a4'),
 }
 ISO = CACHE / 'live.iso'
+
+
+def tool(name, fallbacks):
+    found = shutil.which(name)
+    if found:
+        return found
+    for path in fallbacks:
+        if Path(path).is_file():
+            return path
+    raise FileNotFoundError(name)
 
 
 def verify(path, size, digest):
@@ -35,15 +59,37 @@ def fetch(name):
     path = CACHE / name
     size, digest = PARTS[name]
     if not path.exists() and sys.argv[1:] == ['--download']:
+        curl = tool('curl', ['/usr/bin/curl'])
         with path.open('xb') as dst:
-            subprocess.run(['/usr/bin/curl', '-q', '-fsSL', '--proto', '=https',
-                            '--max-time', '2650', '--max-filesize', str(size),
+            subprocess.run([curl, '-q', '-fL', '--proto', '=https',
+                            '--max-time', '7200', '--max-filesize', str(size),
                             BASE + '/' + name], stdout=dst, check=True)
     verify(path, size, digest)
     path.chmod(0o400)
 
 
+def extract_member(iso, member, dest):
+    bsdtar = shutil.which('bsdtar') or ('/usr/bin/bsdtar' if Path('/usr/bin/bsdtar').is_file() else None)
+    if bsdtar:
+        with dest.open('wb') as out:
+            subprocess.run([bsdtar, '-xOf', str(iso), member], stdout=out, check=True)
+        return
+    # Fallback: 7z keeps the smoke test usable on a minimal Debian install.
+    seven = shutil.which('7z') or shutil.which('7za')
+    if not seven:
+        raise FileNotFoundError('need bsdtar or 7z to extract the live ISO')
+    tmp = dest.parent / (dest.name + '.extract')
+    tmp.mkdir(exist_ok=True)
+    subprocess.run([seven, 'e', '-y', f'-o{tmp}', str(iso), member], check=True)
+    extracted = tmp / Path(member).name
+    extracted.replace(dest)
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
+    global CACHE, ISO
+    CACHE = media_root()
+    ISO = CACHE / 'live.iso'
     if sys.argv[1:] not in (['--download'], ['--verify']):
         sys.exit('use --download or --verify')
     os.umask(0o077)
@@ -68,12 +114,12 @@ def main():
     for name, expected in [('kernel', 14393344), ('ramdisk-all-combined.img', 88666810)]:
         import tempfile
         with tempfile.NamedTemporaryFile(dir=CACHE, delete=False) as out:
-            subprocess.run(['/usr/bin/bsdtar', '-xOf', ISO, 'android-Generic_x86_64/'+name], stdout=out, check=True)
-        extracted = Path(out.name)
-        if extracted.stat().st_size != expected:
+            dest = Path(out.name)
+        extract_member(ISO, 'android-Generic_x86_64/' + name, dest)
+        if dest.stat().st_size != expected:
             raise ValueError(name)
-        extracted.chmod(0o400)
-        extracted.replace(CACHE / name)
+        dest.chmod(0o400)
+        dest.replace(CACHE / name)
 
 
 if __name__ == '__main__':

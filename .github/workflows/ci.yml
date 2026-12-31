@@ -1,0 +1,79 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  portable:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Portable tests
+        run: ./scripts/test.sh
+      - name: Source isolation invariants
+        run: |
+          grep -F 'androidboot.selinux=enforcing' native/lineage24/enforcing/devfix/preview.m
+          grep -F 'c.networkDevices=@[]' native/lineage24/enforcing/devfix/preview.m
+          grep -F 'c.directorySharingDevices=@[]' native/lineage24/enforcing/devfix/preview.m
+          grep -F 'androidboot.selinux=enforcing' crates/gawai-host/src/qemu.rs
+          ! grep -F 'permissive' native/lineage24/enforcing/devfix/preview.m
+          ! grep -R --exclude-dir=.git --include='*.sh' --include='*.py' --include='*.m' --include='*.rs' -n 'HERMES_HOME' .
+
+  linux-qemu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build host and prove TCG fallback
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-system-arm
+          cargo build --release -p gawai-host -p gawai-apk
+          ./target/release/gawai detect --guest x86_64 | tee detect.txt
+          grep -Eq 'accel=(kvm|tcg)' detect.txt
+          ./target/release/gawai smoke --guest x86_64
+          ./target/release/gawai smoke --guest aarch64
+
+  windows-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build shared host
+        run: cargo build --release -p gawai-host -p gawai-apk
+      - name: Detect host
+        run: .\target\release\gawai.exe detect --guest x86_64
+
+  macos-compile:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile shared host and macOS Phone objects
+        run: |
+          set -eu
+          cargo build --release -p gawai-host -p gawai-apk
+          ./target/release/gawai detect --guest aarch64
+          work=$(mktemp -d)
+          rustc --edition 2021 -Dwarnings --crate-type staticlib -C opt-level=s -C panic=abort \
+            native/lineage24/enforcing/devfix/apk_disk.rs -o "$work/libdrop.a"
+          clang -O2 -fobjc-arc -Wall -Wextra -Werror \
+            -framework QuartzCore -framework Cocoa -framework Virtualization \
+            -framework UniformTypeIdentifiers -Wl,-dead_strip \
+            native/lineage24/enforcing/devfix/preview.m "$work/libdrop.a" \
+            -o "$work/GawaiPreview"
+          clang -O2 -fobjc-arc -Wall -Wextra -Werror \
+            -framework QuartzCore -framework Cocoa -framework Virtualization \
+            -framework UniformTypeIdentifiers -Wl,-dead_strip \
+            native/lineage24/enforcing/devfix/test_phone_ui.m "$work/libdrop.a" \
+            -o "$work/test-ui"
+          "$work/test-ui"

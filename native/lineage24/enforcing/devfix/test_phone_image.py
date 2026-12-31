@@ -11,6 +11,9 @@ class Digitizer(unittest.TestCase):
         self.assertEqual(cmds[-5:],[l.split() for l in p.RC.decode().splitlines()[-5:]])
         with self.assertRaises(ValueError):p.adapt(edit)
     def test_ramdisk(self):
+        import sys
+        if sys.platform != 'darwin':
+            self.skipTest('ramdisk rebuild uses the macOS compression library and local phone-out artifacts')
         import phone_image as p
         from build import c
         import nodes
