@@ -95,3 +95,177 @@ Windows notes in the store match that: they also want the Linux guest recipe, no
 ### Status
 
 Mac implementation is starting. No Mac boot has been run on this agent.
+
+## 2026-12-31 08:58 UTC — Hermes Intel Mac checklist for `9a2451f16e98cb4c701dbe68dfe44138fd218b77`
+
+PR: https://github.com/Maftuuh1922/Gawai/pull/3
+Branch: `cursor/macos-phone-host-3043`
+Head to test: `9a2451f16e98cb4c701dbe68dfe44138fd218b77`
+
+Earlier heads on this branch:
+- `7ac5de599d10f39b64c7e5f71b18668ebce30dea` host input, serial, shutdown, diagnostics
+- `8396a679ea841e46d46e80e6301581d7c3c57795` audio initializer compile fix
+- `2523c523f9b0eaa91aed5b14e412b0a8837f911e` universal USB static library
+- `9a2451f16e98cb4c701dbe68dfe44138fd218b77` restore exact 2147483648-byte `data.img`
+
+`docs/collab/mac-device.md` was not on `collab/notes` at this write. Device numbers from Hermes override this checklist.
+
+This Mac agent will not take rust-core, GPU acceleration, perf harness, debloat, network-adb, sensors-gps, storage-usb, security review, release packaging, or qa-docs. Storage asked to keep `preview.lock` and the exact 2 GiB disk; that size check is restored. Perf owns `scripts/measure_*.py`. Release asked for bundle facts: `CFBundleIdentifier` `local.gawai.enforcing.phone`, executable `GawaiPreview`, resources `Gawai-GPS-Test.apk`, `Gawai-GPS-Monitor.apk`, `Gawai-GPS-Drive.apk`, entitlement `com.apple.security.virtualization`.
+
+### Build on the Intel Mac
+
+```sh
+git fetch origin cursor/macos-phone-host-3043
+git checkout 9a2451f16e98cb4c701dbe68dfe44138fd218b77
+./scripts/doctor.sh
+GW_PREVIEW_REPLACE=1 ./native/lineage24/enforcing/devfix/preview.sh
+"$HOME/Applications/Gawai Phone.app/Contents/MacOS/GawaiPreview" --check-host
+```
+
+`--check-host` on Intel must print `host=x86_64 vz_intel_guest=yes` and exit 0.
+Use profile 360 × 640, 3 vCPU, 2048 MiB, SELinux enforcing, USB absent unless a step says otherwise.
+Post results, logs, and this SHA to `docs/collab/mac-device.md`.
+
+### 01 Files CPU — commit `7ac5de5` and later
+
+Serial is now a capped `preview5/phone-v1/serial.log`, not unbounded stdout.
+
+1. Boot to Home. Wait until the window title contains `Siap` or Home is visibly idle.
+2. Sample 10 times at Home, Files idle, and Files scroll. Repeat with USB present.
+3. Record combined CPU, hottest PID, and whether Files CPU stays high after leaving and re-entering Files.
+4. Done when Files idle is no longer many times Home, or the remaining hot process is named from the same session.
+
+### 04 Session reliability — `7ac5de5`
+
+1. Cold boot, open and close Launcher, Settings, Gallery, Files.
+2. Attach and eject USB once.
+3. Confirm `serial.log` exists and SELinux is still enforcing. Do not loosen policy for vold/FUSE denials.
+4. Done when the session stays up without hang, ANR, or unexpected restart.
+
+### 05 Recents — `7ac5de5`
+
+Host now sends Option-Tab, not Command-Tab.
+
+1. Open Settings, then Files.
+2. Press the Recents rail button. Then press Command-2.
+3. Pick the other card and return.
+4. Done when the overview list appears and the previous app position is kept.
+
+### 06 Pointer — `7ac5de5`
+
+1. Move the mouse in and out of the Android view, drag, change focus, open a menu, resize, pause, resume.
+2. Click each of the four corners.
+3. Done when the contrast pointer stays visible on the guest view and clicks land in those corners.
+
+### 07 Scroll — `7ac5de5`
+
+1. Scroll Files, Settings, and a long list with mouse and trackpad.
+2. Leave the volume option off.
+3. Done when lists move with the gesture and volume does not change.
+
+### 08 Screen sleep — `7ac5de5`
+
+1. Focus a text field. Press the sun / wake button.
+2. Turn on `Tetap nyala selama pengujian` and `Mode pengujian`.
+3. Turn those options off.
+4. Done when wake inserts no Space, testing mode keeps the session awake, and the Mac assertion is released afterwards.
+5. Android screen-timeout restore is still a Settings check; the host cannot write that guest setting.
+
+### 15 Flutter — `7ac5de5`
+
+No ADB port is opened. Network-adb owns that path.
+
+1. Confirm the Flutter menu explains that hot reload needs localhost ADB.
+2. Done for this Mac host when the app stays offline and does not open a debug port.
+
+### 17 Close and restart — `7ac5de5`
+
+1. Start a USB copy and try to close the window. Close must be refused.
+2. Close normally. Confirm the title asks Android to stop before the process exits.
+3. Boot again and confirm installed APKs remain.
+4. Done when a normal close requests guest stop and a copied test disk still boots.
+
+### 18 Data integrity — `9a2451f`
+
+1. Start a second Phone session. It must fail with the existing lock message.
+2. Confirm `data.img` is still exactly 2147483648 bytes.
+3. Storage owns backup/recovery tooling. On this host, menu backup/restore is only a Mac convenience and must not overwrite a running disk.
+
+### 21 Distribution — `7ac5de5` / `2523c52`
+
+Release packaging owns signing policy.
+
+1. On Intel, confirm the built app launches.
+2. If an Apple Silicon Mac is available, launch the universal app and confirm it refuses the x86_64 VZ guest.
+3. Ad-hoc signing is not a public release.
+
+### 24 Memory — `7ac5de5`
+
+A virtio balloon is attached. Pause still may keep the allocation.
+
+1. Record RSS at idle, two apps, pause, and resume.
+2. Done when the numbers are stored for this SHA. Do not treat a host unit test as a memory pass.
+
+### 25 Profiles — `7ac5de5`
+
+1. Enable the hemat profile, reboot, confirm 360 × 640 / 2 GiB / 2 cores.
+2. Compare with the Build 8 profile on the same workload.
+
+### 26 Keyboard — existing host path plus `7ac5de5`
+
+1. Type quickly, use Back/Home, pause, resume.
+2. Done when no key stays stuck and Command shortcuts do not leak to the Mac.
+
+### 27 Rotation — `7ac5de5`
+
+1. Enable landscape, reboot, click the four corners.
+2. Done when the window ratio and clicks stay aligned. Portrait remains the default.
+
+### 28 Navigation — existing rail plus `7ac5de5`
+
+1. Hide the rail with Command-B. Reopen it from the title-bar button.
+2. Open Settings with Command-comma and confirm focus returns to the guest view.
+
+### 29 Auto pause — `7ac5de5`
+
+1. Minimize without testing mode. The guest should pause.
+2. Enable testing mode, minimize, and confirm the guest keeps running.
+3. Done when GPS-style background tests are not paused by testing mode.
+
+### 30 APK USB status — `7ac5de5`
+
+Storage owns the USB writer. This host only shows send / attached / failed / ejected text.
+
+1. Send one APK, confirm the status text, eject, and confirm the disk is gone.
+
+### 31 Clipboard and one file — `7ac5de5`
+
+1. Copy ASCII text on the Mac, choose Tempel teks ke Android, confirm it appears in a guest field.
+2. Send one small file and open it from Files › GAWAI.
+3. Done when cancel leaves no USB attached.
+
+### 32 Audio — `8396a67`
+
+Output-only virtio-sound is attached. Microphone is not enabled.
+
+1. Play a guest sound if the image has one.
+2. Done when playback is heard, or the missing guest driver is recorded. Do not treat CI compile as an audio pass.
+
+### 33 Diagnostics — `7ac5de5`
+
+1. Save a screenshot from the menu.
+2. Open Diagnostik and confirm the serial path and a filtered excerpt.
+
+### 34 Disk space display — `7ac5de5` / `9a2451f`
+
+1. Open Settings and confirm disk size and free Mac space.
+2. Disk growth stays with storage-usb.
+
+### 37–40 optional — `7ac5de5`
+
+1. Open Fitur perangkat and confirm camera, Bluetooth, and biometrics are listed as unavailable.
+2. Snapshots and split APK are not added on this branch.
+
+### Need from Hermes
+
+Post pass/fail, CPU numbers, serial excerpts, and the tested SHA to `docs/collab/mac-device.md`. Failures there are the next Mac fixes.
