@@ -1,7 +1,9 @@
 //! Window loop for the no-argument Agentfone launcher and the lite home screen.
 use crate::launcher::{self, Engine};
 use crate::library;
-use crate::screen::{Frame, H, W};
+#[cfg(not(target_os = "macos"))]
+use crate::screen::W;
+use crate::screen::{Frame, H};
 use crate::ui::{self, Phone};
 
 pub enum Next {
