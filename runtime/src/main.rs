@@ -113,6 +113,12 @@ impl Dex {
             && self.ty(self.u16(list + 6)?)? == "Landroid/content/DialogInterface$OnClickListener;"
         {
             "ILandroid/content/DialogInterface$OnClickListener;"
+        } else if self.u32(list)? == 3
+            && self.ty(self.u16(list + 4)?)? == "I"
+            && self.ty(self.u16(list + 6)?)? == "I"
+            && self.ty(self.u16(list + 8)?)? == "Landroid/content/Intent;"
+        {
+            "IILandroid/content/Intent;"
         } else {
             return None;
         };

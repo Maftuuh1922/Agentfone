@@ -74,6 +74,9 @@ enum Reg {
     Nil,
     This,
     Bundle,
+    Class(String),
+    Intent(Intent),
+    Returned(i32, i32, Intent),
     Int(i32),
     View(usize),
     New(String),
@@ -83,7 +86,85 @@ enum Reg {
     Pending(u32),
     Text(String),
 }
+
+#[derive(Clone, Default)]
+struct Intent {
+    target: Option<String>,
+    extras: HashMap<String, String>,
+}
+const RESULT: &str = "IILandroid/content/Intent;";
+// Decode encoded_array_item entries in static field order, not field-id order.
+fn static_values(d: &Dex, offset: usize, ids: &[usize]) -> Option<HashMap<usize, Reg>> {
+    let mut p = offset;
+    let count = if offset == 0 { 0 } else { d.leb(&mut p)? };
+    if count > ids.len() {
+        return None;
+    }
+    let mut out = HashMap::new();
+    for (i, &id) in ids.iter().enumerate() {
+        let field = d.row(80, 8, id)?;
+        let ty = d.ty(d.u16(field + 2)?)?;
+        let value = if i >= count {
+            if ty.starts_with(['L', '[']) {
+                Reg::Nil
+            } else {
+                Reg::Int(0)
+            }
+        } else {
+            let tag = *d.0.get(p)?;
+            p += 1;
+            let n = tag >> 5;
+            match tag & 31 {
+                30 if n == 0 => Reg::Nil,
+                31 if n <= 1 => Reg::Int(n.into()),
+                kind @ (0 | 2 | 3 | 4 | 23) if n <= 3 => {
+                    let mut v = 0u32;
+                    for k in 0..=n {
+                        v |= u32::from(*d.0.get(p)?) << (8 * k);
+                        p += 1;
+                    }
+                    if kind == 23 {
+                        Reg::Text(d.string(v as usize)?.into())
+                    } else if kind == 3 {
+                        Reg::Int(v as i32)
+                    } else {
+                        let s = 8 * (3 - n);
+                        Reg::Int(((v << s) as i32) >> s)
+                    }
+                }
+                _ => return None,
+            }
+        };
+        out.insert(id, value);
+    }
+    Some(out)
+}
+fn call_descriptor(d: &Dex, id: usize) -> Option<String> {
+    let m = d.row(88, 8, id)?;
+    let proto = d.row(72, 12, d.u16(m + 2)?)?;
+    let list = d.u32(proto + 8)?;
+    let mut s = format!("{}(", d.string(d.u32(m + 4)?)?);
+    if list != 0 {
+        let n = d.u32(list)?;
+        if n > 4 {
+            return None;
+        }
+        for i in 0..n {
+            s.push_str(d.ty(d.u16(list + 4 + i * 2)?)?)
+        }
+    }
+    s.push(')');
+    s.push_str(d.ty(d.u32(proto + 4)?)?);
+    Some(s)
+}
 struct App {
+    statics: HashMap<usize, Reg>,
+    incoming: Intent,
+    launch: Option<(Intent, i32)>,
+    reply: Option<(Intent, i32)>,
+    finished: bool,
+    deferred: HashMap<u32, String>,
+    hidden: HashMap<usize, Widget>,
     owner: String,
     parent: String,
     methods: HashMap<(String, String), usize>,
@@ -106,10 +187,17 @@ impl App {
             return None;
         }
         let mut p = d.u32(c + 24)?;
-        let fields = d.leb(&mut p)? + d.leb(&mut p)?;
+        let static_count = d.leb(&mut p)?;
+        let fields = static_count + d.leb(&mut p)?;
         let counts = [d.leb(&mut p)?, d.leb(&mut p)?];
-        for _ in 0..fields {
-            d.leb(&mut p)?;
+        let mut ids = vec![];
+        let mut field = 0;
+        for i in 0..fields {
+            let delta = d.leb(&mut p)?;
+            if i < static_count {
+                field += delta;
+                ids.push(field);
+            }
             d.leb(&mut p)?;
         }
         let mut methods = HashMap::new();
@@ -120,13 +208,20 @@ impl App {
                 let flags = d.leb(&mut p)?;
                 let code = d.leb(&mut p)?;
                 if let Some((ty, name, arg)) = d.method(idx) {
-                    if ty == owner && flags & 8 == 0 && code != 0 {
+                    if ty == owner && (flags & 8 == 0 || name == "<clinit>") && code != 0 {
                         methods.insert((name.into(), arg.into()), code);
                     }
                 }
             }
         }
-        Some(Self {
+        let mut app = Self {
+            statics: static_values(d, d.u32(c + 28)?, &ids)?,
+            incoming: Intent::default(),
+            launch: None,
+            reply: None,
+            finished: false,
+            deferred: HashMap::new(),
+            hidden: HashMap::new(),
             owner,
             parent,
             methods,
@@ -137,7 +232,14 @@ impl App {
             refs: HashMap::new(),
             strings: None,
             modal: None,
-        })
+        };
+        if app
+            .methods
+            .contains_key(&("<clinit>".into(), String::new()))
+        {
+            app.run(d, "<clinit>", "", Reg::Nil, 0, &mut 4096)?;
+        }
+        Some(app)
     }
     // Host alert binding. Listeners are opaque; dismiss without running them.
     fn show_dialog(&mut self, ids: [u32; 4]) -> Option<()> {
@@ -184,13 +286,28 @@ impl App {
         let code = *self.methods.get(&(name.to_owned(), arg.to_owned()))?;
         let n = d.u16(code)?;
         let count = d.u16(code + 2)?;
-        if n > 16 || n < count || count != 1 + usize::from(!arg.is_empty()) {
+        let expected = match (name, arg) {
+            ("<clinit>", "") => 0,
+            ("onActivityResult", RESULT) => 4,
+            (_, "") => 1,
+            _ => 2,
+        };
+        if n > 16 || n < count || count != expected {
             return None;
         }
         let mut r = vec![Reg::Nil; n];
-        r[n - count] = Reg::This;
+        if count > 0 {
+            r[n - count] = Reg::This;
+        }
         if count == 2 {
             r[n - 1] = input
+        } else if count == 4 {
+            let Reg::Returned(req, status, intent) = input else {
+                return None;
+            };
+            r[n - 3] = Reg::Int(req);
+            r[n - 2] = Reg::Int(status);
+            r[n - 1] = Reg::Intent(intent);
         }
         let mut dialog = [0; 4];
         let mut result = None;
@@ -223,6 +340,36 @@ impl App {
                 0x14 => *r.get_mut(a)? = Reg::Int((word()? | (word()? << 16)) as i32),
                 0x15 => *r.get_mut(a)? = Reg::Int((word()? << 16) as i32),
                 0x1a => *r.get_mut(a)? = Reg::Text(d.string(word()?)?.into()),
+                0x1c => *r.get_mut(a)? = Reg::Class(d.ty(word()?)?.into()),
+                0x60 | 0x62..=0x66 => {
+                    let id = word()?;
+                    let v = self.statics.get(&id)?;
+                    if (op == 0x62) != matches!(v, Reg::Text(_) | Reg::Nil) {
+                        return None;
+                    }
+                    *r.get_mut(a)? = v.clone();
+                }
+                0x67 | 0x69..=0x6d if name == "<clinit>" => {
+                    *self.statics.get_mut(&word()?)? = r.get(a)?.clone();
+                }
+                0x33 => {
+                    let delta = word()? as i16;
+                    let (Reg::Int(x), Reg::Int(y)) = (r.get(lo)?, r.get(hi)?) else {
+                        return None;
+                    };
+                    if x != y {
+                        if delta < 2 {
+                            return None;
+                        }
+                        p += 2 * (delta as usize - 2);
+                    }
+                }
+                0x54 if matches!(r.get(hi)?, Reg::This) => {
+                    let key = word()?;
+                    let (id, _) = self.refs.get(&key)?;
+                    let idx = self.widgets.iter().position(|w| w.id == *id)?;
+                    *r.get_mut(lo)? = Reg::View(idx);
+                }
                 0x22 => *r.get_mut(a)? = Reg::New(d.ty(word()?)?.into()),
                 0x5b => {
                     let key = word()?;
@@ -284,10 +431,35 @@ impl App {
                     let first = r.get(args & 15)?.clone();
                     let second = match hi {
                         1 => Reg::Nil,
-                        2 | 3 => r.get((args >> 4) & 15)?.clone(),
+                        2..=4 => r.get((args >> 4) & 15)?.clone(),
                         _ => return None,
                     };
                     result = None;
+                    let owner = d.ty(d.u16(d.row(88, 8, id)?)?)?;
+                    let sig = call_descriptor(d, id)?;
+                    let third = if hi >= 3 {
+                        r.get((args >> 8) & 15)?.clone()
+                    } else {
+                        Reg::Nil
+                    };
+                    const INTENT: &str = "Landroid/content/Intent;";
+                    match (op,owner,sig.as_str(),hi,&first,&second,third){
+                     (0x71,"Landroid/util/Log;","d(Ljava/lang/String;Ljava/lang/String;)I",2,Reg::Text(_),Reg::Text(_),_)=>continue,
+                     (0x70,INTENT,"<init>(Landroid/content/Context;Ljava/lang/Class;)V",3,Reg::New(t),Reg::This,Reg::Class(target)) if t==INTENT=>{r[args&15]=Reg::Intent(Intent{target:Some(target),..Default::default()});continue},
+                     (0x70,INTENT,"<init>()V",1,Reg::New(t),_,_) if t==INTENT=>{r[args&15]=Reg::Intent(Intent::default());continue},
+                     (0x6e,INTENT,"putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",3,Reg::Intent(v),Reg::Text(k),Reg::Text(s))=>{let mut v=v.clone();v.extras.insert(k.clone(),s);r[args&15]=Reg::Intent(v.clone());result=Some(Reg::Intent(v));continue},
+                     (0x6e,INTENT,"getStringExtra(Ljava/lang/String;)Ljava/lang/String;",2,Reg::Intent(v),Reg::Text(k),_)=>{result=Some(Reg::Text(v.extras.get(k)?.clone()));continue},
+                     (0x6e,o,"getIntent()Landroid/content/Intent;",1,Reg::This,_,_) if o==self.owner=>{result=Some(Reg::Intent(self.incoming.clone()));continue},
+                     (0x6e,o,"startActivityForResult(Landroid/content/Intent;I)V",3,Reg::This,Reg::Intent(v),Reg::Int(req)) if o==self.owner=>{self.launch=Some((v.clone(),req));continue},
+                     (0x6e,o,"setResult(ILandroid/content/Intent;)V",3,Reg::This,Reg::Int(status),Reg::Intent(v)) if o==self.owner=>{self.reply=Some((v,*status));continue},
+                     (0x6e,o,"finish()V",1,Reg::This,_,_) if o==self.owner=>{self.finished=true;continue},
+                     (0x6f,o,"onActivityResult(IILandroid/content/Intent;)V",4,Reg::This,Reg::Int(_),Reg::Int(_)) if o==self.parent && matches!(r.get(args>>12)?,Reg::Intent(_))=>continue,
+                     (0x6e,"Landroid/widget/EditText;","getText()Landroid/text/Editable;",1,Reg::View(i),_,_)=>{result=Some(Reg::Text(self.widgets.get(*i)?.text.clone()));continue},
+                     (0x6e,"Ljava/lang/Object;","toString()Ljava/lang/String;",1,Reg::Text(_),_,_)=>{result=Some(first);continue},
+                     (0x6e,VIEW,"setText(Ljava/lang/CharSequence;)V",2,Reg::Pending(id),Reg::Text(text),_)=>{self.deferred.insert(*id,text.clone());continue},
+                     (0x6e,VIEW,"setVisibility(I)V",2,Reg::View(i),Reg::Int(0),_)=>{if let Some(v)=self.hidden.remove(i){self.widgets[*i]=v;}continue},
+                     _=>{}
+                    }
                     if hi == 3 {
                         if op != 0x6e {
                             return None;
@@ -405,7 +577,13 @@ impl App {
                             "V",
                             Reg::View(i),
                             Reg::Text(s),
-                        ) => self.widgets.get_mut(i)?.text = s,
+                        ) => {
+                            if let Some(v) = self.hidden.get_mut(&i) {
+                                v.text = s;
+                            } else {
+                                self.widgets.get_mut(i)?.text = s;
+                            }
+                        }
                         (0x6e, o, method, "I", "V", Reg::This, v @ Reg::Int(_))
                             if o == self.owner =>
                         {
@@ -431,6 +609,8 @@ extern "C" fn recycle(token: *mut std::ffi::c_void) {
     }
 }
 struct Session<'a> {
+    archive: ZipArchive<File>,
+    caller: Option<(App, Images, i32)>,
     app: App,
     dex: &'a Dex,
     getter: super::framework::TextGetter,
@@ -495,6 +675,33 @@ impl Session<'_> {
                     .run(self.dex, &method, OBJECT, Reg::View(i), 0, &mut 4096)?;
             }
         }
+        if let Some((intent, req)) = self.app.launch.take() {
+            if self.caller.is_some() {
+                return None;
+            }
+            let target = intent.target.clone()?;
+            let (app, images) = create(self.dex, target, intent, &mut self.archive)?;
+            self.caller = Some((
+                std::mem::replace(&mut self.app, app),
+                std::mem::replace(&mut self.images, images),
+                req,
+            ));
+            self.displayed = None;
+        } else if self.app.finished {
+            let (reply, status) = self.app.reply.take()?;
+            let (mut caller, images, req) = self.caller.take()?;
+            caller.run(
+                self.dex,
+                "onActivityResult",
+                RESULT,
+                Reg::Returned(req, status, reply),
+                0,
+                &mut 4096,
+            )?;
+            self.app = caller;
+            self.images = images;
+            self.displayed = None;
+        }
         self.redraw()
     }
     #[cfg(target_os = "macos")]
@@ -534,6 +741,59 @@ impl Session<'_> {
         }
     }
 }
+type Images = HashMap<String, Vec<u8>>;
+fn create(
+    d: &Dex,
+    owner: String,
+    incoming: Intent,
+    z: &mut ZipArchive<File>,
+) -> Option<(App, Images)> {
+    let mut app = App::load(d, owner)?;
+    app.incoming = incoming;
+    app.run(d, "<init>", "", Reg::Nil, 0, &mut 4096)?;
+    app.run(d, "onCreate", BUNDLE, Reg::Bundle, 0, &mut 4096)?;
+
+    let res = Resources::parse(&entry(z, "resources.arsc")?)?;
+    let path = res.string(app.layout?)?;
+    let root = resources::xml(&entry(z, path)?)?;
+    app.widgets = layout::inflate(&root, &res, W, H, 1., 1.)?;
+    let mut images = HashMap::new();
+    for w in &app.widgets {
+        if let Some(path) = &w.src {
+            images.insert(path.clone(), entry(z, path)?);
+        }
+    }
+    for (id, ty) in app.refs.values() {
+        let view = app.widgets.iter().find(|v| v.id == *id)?;
+        if *ty != format!("Landroid/widget/{};", view.kind) {
+            return None;
+        }
+    }
+    if d.0.windows(BUILDER.len()).any(|s| s == BUILDER.as_bytes()) {
+        app.strings = Some(res)
+    } else {
+        drop(res)
+    }
+    for (i, (v, node)) in app.widgets.iter_mut().zip(&root.children).enumerate() {
+        if let Some(text) = app.deferred.remove(&v.id) {
+            v.text = text;
+        }
+        if root.name.ends_with("ConstraintLayout")
+            && matches!(
+                node.attrs.get("visibility"),
+                Some(Value::Int(1 | 2 | 4 | 8))
+            )
+        {
+            app.hidden.insert(i, v.clone());
+            v.rect = [0; 4];
+            v.text.clear();
+        }
+    }
+    if !app.deferred.is_empty() {
+        return None;
+    }
+    Some((app, images))
+}
 pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
     let f = Framework::open_ui(jar)?;
     f.resolve(ACT, "onCreate", BUNDLE)?;
@@ -551,35 +811,13 @@ pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
         return None;
     }
     let owner = launch(resources::xml(&entry(&mut z, "AndroidManifest.xml")?)?)?;
-    let mut app = App::load(&d, owner)?;
-    app.run(&d, "<init>", "", Reg::Nil, 0, &mut 4096)?;
-    app.run(&d, "onCreate", BUNDLE, Reg::Bundle, 0, &mut 4096)?;
     f.inflater()?;
-    let res = Resources::parse(&entry(&mut z, "resources.arsc")?)?;
-    let path = res.string(app.layout?)?;
-    let root = resources::xml(&entry(&mut z, path)?)?;
-    app.widgets = layout::inflate(&root, &res, W, H, 1., 1.)?;
-    let mut images = HashMap::new();
-    for w in &app.widgets {
-        if let Some(path) = &w.src {
-            images.insert(path.clone(), entry(&mut z, path)?);
-        }
-    }
-    for (id, ty) in app.refs.values() {
-        let view = app.widgets.iter().find(|v| v.id == *id)?;
-        if *ty != format!("Landroid/widget/{};", view.kind) {
-            return None;
-        }
-    }
-    if d.0.windows(BUILDER.len()).any(|s| s == BUILDER.as_bytes()) {
-        app.strings = Some(res)
-    } else {
-        drop(res)
-    }
-    drop((root, z));
+    let (app, images) = create(&d, owner, Intent::default(), &mut z)?;
     let getter = f.text_getter()?;
     drop(f);
     let mut s = Session {
+        archive: z,
+        caller: None,
         app,
         dex: &d,
         getter,

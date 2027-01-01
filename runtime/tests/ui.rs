@@ -37,3 +37,21 @@ fn click_dispatch() {
         ]
     );
 }
+#[test]
+#[ignore = "requires real framework and TWO_APK from compat.sh"]
+fn round_trip() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_phone-runtime"))
+        .arg("--ui")
+        .arg(std::env::var_os("FRAMEWORK").unwrap())
+        .arg(std::env::var_os("TWO_APK").unwrap())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"click 100 600\nedit alpha\nclick 312 600\nclick 100 600\nedit beta\nclick 312 600\nquit\n").unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.contains("Message Received | alpha"));
+    assert!(text.ends_with("Reply Received | beta | alpha\n"));
+}

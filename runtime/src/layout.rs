@@ -311,17 +311,11 @@ impl Style<'_> {
             if x + width > w || y + height > h {
                 return None;
             }
+            if v.kind == "TextView" && width == 0 {
+                width = w - x;
+            }
             v.rect = [x, y, width, height];
             out.push(v);
-        }
-        for (v, node) in out.iter_mut().zip(&self.node.children) {
-            if matches!(
-                node.attrs.get("visibility"),
-                Some(Value::Int(1 | 2 | 4 | 8))
-            ) {
-                v.rect = [0; 4];
-                v.text.clear();
-            }
         }
         Some(out)
     }
