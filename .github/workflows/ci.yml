@@ -56,6 +56,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "build-tools;35.0.0"
       - name: Boot the virtio x86_64 guest and record boot time
         run: |
           sudo apt-get update
