@@ -9,6 +9,9 @@ use zip::{CompressionMethod, ZipArchive};
 mod boot;
 mod framework;
 mod layout;
+mod mcp;
+#[cfg(not(target_os = "macos"))]
+mod native;
 mod resources;
 mod screen;
 mod ui;
@@ -311,12 +314,18 @@ fn main() {
         }
         return;
     }
-    if args.peek().is_some_and(|s| s == "--ui" || s == "--window") {
-        let window = args.next().unwrap() == "--window";
+    let mode = args.peek().and_then(|s| match s.to_str()? {
+        "--ui" => Some(ui::Mode::Commands),
+        "--window" => Some(ui::Mode::Window),
+        "--mcp" => Some(ui::Mode::Mcp),
+        _ => None,
+    });
+    if let Some(mode) = mode {
+        args.next();
         if args
             .next()
             .zip(args.next())
-            .and_then(|(jar, apk)| ui::start(Path::new(&jar), Path::new(&apk), window))
+            .and_then(|(jar, apk)| ui::start(Path::new(&jar), Path::new(&apk), mode))
             .is_none()
         {
             eprintln!("unsupported UI, framework, font or input");
