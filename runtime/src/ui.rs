@@ -15,6 +15,7 @@ use std::{
 };
 use zip::ZipArchive;
 mod device;
+mod watch;
 const FAB: &str = "Landroid/support/design/widget/FloatingActionButton;";
 #[path = "recycler.rs"]
 mod recycler;
@@ -103,6 +104,8 @@ enum Reg {
     Text(String),
     /// IEEE bits. MotionEvent coordinates arrive as floats.
     Float(u32),
+    /// A long or double result. The interpreter keeps it in one slot.
+    Wide(i64),
     Object(std::rc::Rc<std::cell::RefCell<Object>>),
     Motion(Motion),
 }
@@ -247,6 +250,7 @@ fn call_descriptor(d: &Dex, id: usize) -> Option<String> {
     s.push_str(d.ty(d.u32(proto + 4)?)?);
     Some(s)
 }
+#[derive(Clone)]
 struct App {
     recycler: Option<u32>,
     adapter: Option<std::rc::Rc<recycler::Adapter>>,
@@ -278,6 +282,7 @@ struct App {
     refs: HashMap<usize, (u32, String)>,
     strings: Option<Resources>,
     modal: Option<usize>,
+    watch: watch::Watch,
 }
 impl App {
     fn load(d: &Dex, owner: String) -> Option<Self> {
@@ -315,7 +320,7 @@ impl App {
             }
         }
         let code = index(d, &owner)?;
-        let mut app = Self {
+        let app = Self {
             recycler: None,
             adapter: None,
             linear: false,
@@ -344,10 +349,8 @@ impl App {
             refs: HashMap::new(),
             strings: None,
             modal: None,
+            watch: watch::Watch::off(),
         };
-        if app.code_for(d, "<clinit>", "").is_some() {
-            app.run(d, "<clinit>", "", Reg::Nil, (0, &mut 4096), None)?;
-        }
         Some(app)
     }
     fn reveal(&self, value: Reg) -> Reg {
@@ -399,6 +402,41 @@ impl App {
             }
             (0x70, "Ljava/lang/Object;", "<init>()V", 1, Reg::Object(_), _) => {
                 return handled(None);
+            }
+            (0x70, "Ljava/util/Random;", "<init>()V" | "<init>(J)V", 1 | 2, Reg::New(ty), _)
+                if self.watch.deterministic && ty == "Ljava/util/Random;" =>
+            {
+                r[regs & 15] = Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(Object {
+                    class: "Ljava/util/Random;".into(),
+                    fields: HashMap::new(),
+                })));
+                return handled(None);
+            }
+            (
+                0x6e,
+                "Ljava/util/Random;" | "Ljava/security/SecureRandom;",
+                "nextInt()I",
+                1,
+                Reg::Object(_),
+                _,
+            ) if self.watch.deterministic => {
+                return handled(Some(Reg::Int(self.watch.next_int(None))));
+            }
+            (0x6e, "Ljava/util/Random;", "nextInt(I)I", 2, Reg::Object(_), Reg::Int(bound))
+                if self.watch.deterministic =>
+            {
+                return handled(Some(Reg::Int(self.watch.next_int(Some(*bound)))));
+            }
+            (0x71, "Ljava/util/UUID;", "randomUUID()Ljava/util/UUID;", 0, _, _)
+                if self.watch.deterministic =>
+            {
+                return handled(Some(Reg::Text(self.watch.uuid())));
+            }
+            (0x71, "Ljava/lang/Long;", "toString(J)Ljava/lang/String;", 1, Reg::Wide(n), _) => {
+                return handled(Some(Reg::Text(n.to_string())));
+            }
+            (0x6e, "Ljava/util/UUID;", "toString()Ljava/lang/String;", 1, Reg::Text(id), _) => {
+                return handled(Some(Reg::Text(id.clone())));
             }
             (
                 0x6e,
@@ -576,6 +614,9 @@ impl App {
             r[n - count + slot] = arg.clone();
         }
         let name = desc.split('(').next().unwrap_or(desc);
+        if self.watch.on {
+            self.watch.method(class, desc);
+        }
         let mut dialog = [0; 4];
         let mut result = None;
         let mut p = code + 16;
@@ -602,8 +643,8 @@ impl App {
             };
             match op {
                 0x0e => return Some(Reg::Nil),
-                0x0f | 0x11 => return Some(r.get(a)?.clone()),
-                0x0a | 0x0c => *r.get_mut(a)? = result.take()?,
+                0x0f..=0x11 => return Some(r.get(a)?.clone()),
+                0x0a..=0x0c => *r.get_mut(a)? = result.take()?,
                 0x01 | 0x04 | 0x07 => *r.get_mut(lo)? = r.get(hi)?.clone(),
                 0x87 => {
                     let Reg::Float(bits) = r.get(hi)? else {
@@ -811,14 +852,25 @@ impl App {
                 0x6e..=0x71 => {
                     let id = word()?;
                     let args = word()?;
-                    let first = r.get(args & 15)?.clone();
+                    let first = if hi == 0 {
+                        Reg::Nil
+                    } else {
+                        r.get(args & 15)?.clone()
+                    };
                     let second = match hi {
-                        1 => Reg::Nil,
+                        0 | 1 => Reg::Nil,
                         2..=4 => r.get((args >> 4) & 15)?.clone(),
                         _ => return None,
                     };
                     result = None;
                     let owner = d.ty(d.u16(d.row(88, 8, id)?)?)?;
+                    if self.watch.deterministic
+                        && (owner.starts_with("Ljava/net/") || owner.starts_with("Landroid/net/"))
+                    {
+                        self.watch
+                            .log("network is off in deterministic mode".into());
+                        return None;
+                    }
                     let sig = call_descriptor(d, id)?;
                     let third = if hi >= 3 {
                         r.get((args >> 8) & 15)?.clone()
@@ -935,7 +987,10 @@ impl App {
                         if self.widgets.last()?.kind=="Toast" {self.widgets.pop();}
                         self.widgets.push(Widget{kind:"Toast".into(),rect:[16,H-74,W-32,48],text:text.clone(),size:14.,color:0xffffffff,background:Some(0xff303030),id:0,src:None,click:None});continue},
                      (0x6e,o,_,2,Reg::This,Reg::Text(s),_) if o==self.owner && matches!(d.method(id)?,(_,_,"Ljava/lang/String;"))=>{self.run(d,d.method(id)?.1,"Ljava/lang/String;",Reg::Text(s.clone()),(depth+1,fuel),apk.as_deref_mut())?;continue},
-                     (0x71,"Landroid/util/Log;","d(Ljava/lang/String;Ljava/lang/String;)I",2,Reg::Text(_),Reg::Text(_),_)=>continue,
+                     (0x71,"Landroid/util/Log;","d(Ljava/lang/String;Ljava/lang/String;)I"|"i(Ljava/lang/String;Ljava/lang/String;)I"|"w(Ljava/lang/String;Ljava/lang/String;)I"|"e(Ljava/lang/String;Ljava/lang/String;)I",2,Reg::Text(tag),Reg::Text(text),_)=>{self.watch.log(format!("{tag}: {text}"));continue},
+                     (0x71,"Ljava/lang/System;","currentTimeMillis()J",0,_,_,_)=>{result=Some(Reg::Wide(self.watch.now_ms() as i64));continue},
+                     (0x71,"Landroid/os/SystemClock;","uptimeMillis()J"|"elapsedRealtime()J",0,_,_,_)=>{result=Some(Reg::Wide(self.watch.now_ms() as i64));continue},
+                     (0x71,"Ljava/lang/System;","nanoTime()J",0,_,_,_)=>{result=Some(Reg::Wide((self.watch.now_ms() as i64).saturating_mul(1_000_000)));continue},
                      (0x70,INTENT,"<init>(Landroid/content/Context;Ljava/lang/Class;)V",3,Reg::New(t),Reg::This,Reg::Class(target)) if t==INTENT=>{r[args&15]=Reg::Intent(Intent{target:Some(target),..Default::default()});continue},
                      (0x70,INTENT,"<init>()V",1,Reg::New(t),_,_) if t==INTENT=>{r[args&15]=Reg::Intent(Intent::default());continue},
                      (0x6e,INTENT,"putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",3,Reg::Intent(v),Reg::Text(k),Reg::Text(s))=>{let mut v=v.clone();v.extras.insert(k.clone(),s);r[args&15]=Reg::Intent(v.clone());result=Some(Reg::Intent(v));continue},
@@ -1192,6 +1247,7 @@ impl Session {
         let target = self.touch_target(from[0], from[1]);
         let down = self.clock;
         self.clock = self.clock.saturating_add(ms);
+        self.app.watch.advance(ms);
         let mut consumed = self.deliver(0, from[0], from[1], down, down, target)?;
         let mut scrolling = None;
         let mut last = from;
@@ -1373,7 +1429,8 @@ impl Session {
                 return None;
             }
             let target = intent.target.clone()?;
-            let (app, images) = create(&self.dex, target, intent, &mut self.archive)?;
+            let watch = self.app.watch.clone();
+            let (app, images) = create(&self.dex, target, intent, &mut self.archive, watch)?;
             self.caller = Some((
                 std::mem::replace(&mut self.app, app),
                 std::mem::replace(&mut self.images, images),
@@ -1642,9 +1699,14 @@ fn create(
     owner: String,
     incoming: Intent,
     z: &mut ZipArchive<File>,
+    watch: watch::Watch,
 ) -> Option<(App, Images)> {
     let mut app = App::load(d, owner)?;
+    app.watch = watch;
     app.incoming = incoming;
+    if app.code_for(d, "<clinit>", "").is_some() {
+        app.run(d, "<clinit>", "", Reg::Nil, (0, &mut 4096), None)?;
+    }
     app.run(d, "<init>", "", Reg::Nil, (0, &mut 4096), None)?;
     app.run(d, "onCreate", BUNDLE, Reg::Bundle, (0, &mut 4096), Some(z))?;
 
@@ -1727,6 +1789,17 @@ fn package(path: &Path) -> Option<ZipArchive<File>> {
     ZipArchive::new(file).ok()
 }
 fn open(getter: Rc<TextGetter>, apk: &Path, echo: bool) -> Option<Session> {
+    open_with(getter, apk, echo, watch::Watch::off())
+}
+fn open_with(
+    getter: Rc<TextGetter>,
+    apk: &Path,
+    echo: bool,
+    mut watch: watch::Watch,
+) -> Option<Session> {
+    if watch.on {
+        watch.begin(&HashMap::new());
+    }
     let mut z = package(apk)?;
     let d = Dex(super::Storage::Heap(entry(&mut z, "classes.dex")?));
     #[cfg(feature = "heap-profile")]
@@ -1735,7 +1808,7 @@ fn open(getter: Rc<TextGetter>, apk: &Path, echo: bool) -> Option<Session> {
         return None;
     }
     let owner = launch(resources::xml(&entry(&mut z, "AndroidManifest.xml")?)?)?;
-    let (app, images) = create(&d, owner, Intent::default(), &mut z)?;
+    let (app, images) = create(&d, owner, Intent::default(), &mut z, watch)?;
     let mut s = Session {
         archive: z,
         caller: None,
@@ -1754,12 +1827,15 @@ fn open(getter: Rc<TextGetter>, apk: &Path, echo: bool) -> Option<Session> {
     crate::heap_phase("first-frame");
     Some(s)
 }
-pub fn start(jar: &Path, apk: &Path, mode: Mode) -> Option<()> {
+pub fn watch_for(trace: bool, deterministic: bool, seed: u64) -> watch::Watch {
+    watch::Watch::start(trace, deterministic, seed)
+}
+pub fn start_with(jar: &Path, apk: &Path, mode: Mode, watch: watch::Watch) -> Option<()> {
     let getter = Rc::new(platform(jar)?);
     #[cfg(feature = "heap-profile")]
     crate::heap_phase("platform-dropped");
     if mode == Mode::Mcp {
-        return device::serve(getter, apk);
+        return device::serve(getter, apk, watch);
     }
     let mut s = open(getter, apk, true)?;
     if mode == Mode::Window {

@@ -338,10 +338,37 @@ fn main() {
     });
     if let Some(mode) = mode {
         args.next();
+        let mut deterministic = false;
+        let mut seed = 0u64;
+        let mut trace = mode == ui::Mode::Mcp;
+        if mode == ui::Mode::Mcp {
+            while let Some(flag) = args.peek().and_then(|s| s.to_str()) {
+                match flag {
+                    "--deterministic" => {
+                        deterministic = true;
+                        args.next();
+                    }
+                    "--no-trace" => {
+                        trace = false;
+                        args.next();
+                    }
+                    "--seed" => {
+                        args.next();
+                        let Some(value) = args.next().and_then(|s| s.to_str()?.parse().ok()) else {
+                            eprintln!("--seed needs a number");
+                            std::process::exit(2)
+                        };
+                        seed = value;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        let watch = ui::watch_for(trace, deterministic, seed);
         if args
             .next()
             .zip(args.next())
-            .and_then(|(jar, apk)| ui::start(Path::new(&jar), Path::new(&apk), mode))
+            .and_then(|(jar, apk)| ui::start_with(Path::new(&jar), Path::new(&apk), mode, watch))
             .is_none()
         {
             eprintln!("unsupported UI, framework, font or input");

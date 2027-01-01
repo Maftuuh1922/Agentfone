@@ -4,13 +4,16 @@ The runtime can act as a local [Model Context Protocol](https://modelcontextprot
 
 ```sh
 target/release/phone-runtime --mcp "$FRAMEWORK" "$APPS"
+target/release/phone-runtime --mcp --deterministic --seed 7 "$FRAMEWORK" "$APPS"
 ```
+
+`--deterministic` fixes the clock and the random stream from `--seed`. `--no-trace` turns off action effects and the timeline. Tracing is on by default for `--mcp`.
 
 `$APPS` is a directory of APKs. It can also be one APK, which then opens at once. `runtime/README.md` has a client configuration example.
 
 ## Status
 
-Ten tools are implemented: `list_apps`, `launch_app`, `dump_ui`, `screenshot`, `tap`, `type_text`, `press_key`, `swipe`, `scroll` and `long_press`. They are tested end to end with CourtCounter, TwoActivities, DialogForAlert and a small gestures fixture. Other apps work only as far as the runtime supports them.
+The lite phone implements the tools listed below. They are tested end to end with CourtCounter, TwoActivities, DialogForAlert, a gestures fixture and a crash fixture. Other apps work only as far as the runtime supports them. `engine` values `vm` and `auto` are refused: this binary has no VM.
 
 ## Process model
 
@@ -141,6 +144,52 @@ Takes either `x` and `y`, or `id`. `duration_ms` defaults to 500 and must be fro
 
 `handled` is true when the view's `OnLongClickListener` returned true. In that case the release does not click. If the listener returns false, or there is none, the release still clicks, as on Android. An `id` that is missing, ambiguous, or scrolled out of view is refused. While a dialog is open, `long_press` is refused.
 
+### Effects
+
+Every action reply includes `effects` while tracing is on:
+
+- `ui_diff`: views that appeared, disappeared, or changed text, enabled state or bounds.
+- `code`: app methods that ran, at most 16. `code_truncated` is true when more ran.
+- `state`: app fields that changed, with the old and new integer values.
+- `logs`: `Log.d`, `Log.i`, `Log.w` and `Log.e` lines from that action.
+- `exception`: null, or the stop message when the app was removed.
+
+`explain_last_action` returns the same object with every recorded method, up to 256.
+
+A CourtCounter tap on "+3 Points" records `MainActivity.addThreeForTeamA` and `displayForTeamA`, and `scoreTeamA` changing from 0 to 3.
+
+### Deterministic mode
+
+Start with `--deterministic --seed N`, or call `phone_start` with `deterministic` and `seed`. The clock starts at 2024-01-01 00:00:00 UTC plus the seed, in milliseconds, and moves only when a gesture advances time. `Random`, `SecureRandom.nextInt` and `UUID.randomUUID` use that seed. Network classes are refused. `Handler` timers are not implemented. Two runs with the same seed and the same actions produced identical `dump_ui`, screenshot bytes and `effects` for CourtCounter, TwoActivities and DialogForAlert.
+
+`record` with `action` `start` or `stop` keeps the replayable phone actions. Host installs, uninstalls, builds and snapshot restores stay off that tape. `replay` runs recorded phone actions again. It refuses host builds, installs, and nested replay. An empty list returns `replayed: 0`.
+
+### Timeline
+
+`timeline` lists the actions since the phone started, numbered from 1, with the effects of each one. `rewind` takes `step` and restores the phone to the state after that step. Step 0 is the state before the first action. Rewind needs deterministic mode. It restores the nearest snapshot at or before that step, then replays the kept actions. Snapshots are taken at step 0, every 8 steps, and immediately after a successful `install_apk`, `uninstall_app`, `build_and_run` or `snapshot_restore`. The abandoned suffix stays visible under `branches` and is not run. Rewind refuses to cross those catalog steps or a snapshot restore, and it never repeats those host changes. After `rewind` to step 5 on CourtCounter, `dump_ui`, the screenshot and the score matched the first visit to that step.
+
+`rewind_to_crash` restores the state before the last stopped action and returns that crash, its effects, and the recorded methods.
+
+### Other tools
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `tap_element` | `id` or `text`, or both | Same as `tap`, on the unique matching view |
+| `wait_for` | `id` or `text`, optional `timeout_ms` | The matching view. Deterministic mode checks once |
+| `logs` | none | Last action logs, methods, and exception |
+| `phone_start` | `engine`, `deterministic`, `seed` | Restarts the lite phone and clears the timeline |
+| `phone_stop` | none | Unloads the app. Actions fail until `phone_start` |
+| `phone_status` | none | Engine, readiness, seed, foreground, and `rss_kib` on Linux |
+| `phone_reset` | none | `phone_start` with the current seed |
+| `snapshot_save` / `snapshot_restore` | `name` | Named in-memory state. Restore is a rewind barrier |
+| `install_apk` | `path` | Stages a host APK and replaces that package in the apps directory. A successful replacement unloads that package if it is open |
+| `uninstall_app` | `package` | Deletes that APK from the apps directory |
+| `stop_app` | none | Unloads the open app |
+| `reload` | optional `keep_state` | Opens the current APK again |
+| `build_and_run` | `project` | Runs `./gradlew assembleDebug` for at most 120 seconds, installs the debug APK even when Gradle leaves it unchanged, and opens that build |
+
+`install_apk` and `build_and_run` need an apps directory. They read host paths chosen by the caller. The runtime is not a sandbox.
+
 ## Errors
 
 | Case | Reply |
@@ -169,6 +218,8 @@ Unit tests in `mcp.rs` and `layout.rs` cover both protocol generations, malforme
 - TwoActivities: text is typed, corrected and sent to the second screen. `back` cancels that screen, and a second attempt returns a reply. Switching apps starts the other one fresh.
 - DialogForAlert: `back` closes the dialog first and leaves the app only when pressed again.
 - Gestures fixture (`runtime/gestures`, built by `xml.sh`): a long press that returns true does not click, a long press that returns false still clicks, a swipe is delivered as touch events, and `scroll` moves a `ScrollView`, a `ListView` and a `HorizontalScrollView`. The first `back` runs the app override and stays; the second calls `super` and leaves.
+- Deterministic runs of CourtCounter, TwoActivities and DialogForAlert match byte for byte. Rewind restores an earlier CourtCounter screen. The crash fixture (`runtime/crash`) stops on a tap, and `rewind_to_crash` restores the screen from before that tap.
+- `tap_element`, `wait_for`, snapshots, `stop_app`, `reload`, `phone_stop` and `build_and_run` are covered with CourtCounter.
 
 ## Next steps
 

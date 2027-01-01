@@ -11,5 +11,8 @@ bash fixture.sh "$t/Main.java"
 mv target/hello.apk target/negative.apk
 bash xml.sh
 bash xml.sh gestures gestures.apk
+bash xml.sh crash crash.apk
+bash xml.sh swap-a swap-a.apk
+bash xml.sh swap-b swap-b.apk
 bash fixture.sh
 cargo test --locked

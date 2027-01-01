@@ -14,8 +14,12 @@ struct Client {
 }
 impl Client {
     fn start(apps: &Path) -> Self {
+        Self::start_with(apps, &[])
+    }
+    fn start_with(apps: &Path, flags: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_phone-runtime"))
             .arg("--mcp")
+            .args(flags)
             .arg(std::env::var_os("FRAMEWORK").unwrap())
             .arg(apps)
             .stdin(Stdio::piped())
@@ -281,6 +285,137 @@ fn back_closes_a_dialog_first() {
     phone.close();
 }
 
+fn drive(phone: &mut Client, package: &str) -> Vec<Value> {
+    let mut shots = Vec::new();
+    let launch = phone.call("launch_app", json!({"package": package}));
+    shots.push(json!({
+        "dump": phone.call("dump_ui", json!({})),
+        "png": phone.png(),
+        "effects": launch["effects"],
+    }));
+    if package == COURT {
+        let plus = phone.view("text", "+3 Points");
+        let tapped = phone.call("tap", json!({
+            "x": plus["bounds"]["x"].as_u64().unwrap() + plus["bounds"]["width"].as_u64().unwrap() / 2,
+            "y": plus["bounds"]["y"].as_u64().unwrap() + plus["bounds"]["height"].as_u64().unwrap() / 2,
+        }));
+        shots.push(json!({
+            "dump": phone.call("dump_ui", json!({})),
+            "png": phone.png(),
+            "effects": tapped["effects"],
+        }));
+    } else if package == TWO {
+        let field = phone.view("id", "editText_main");
+        phone.tap(&field);
+        let typed = phone.call("type_text", json!({"text": "Hi"}));
+        shots.push(json!({
+            "dump": phone.call("dump_ui", json!({})),
+            "png": phone.png(),
+            "effects": typed["effects"],
+        }));
+    } else {
+        let button = phone.view("id", "button");
+        let tapped = phone.call("tap", json!({
+            "x": button["bounds"]["x"].as_u64().unwrap() + button["bounds"]["width"].as_u64().unwrap() / 2,
+            "y": button["bounds"]["y"].as_u64().unwrap() + button["bounds"]["height"].as_u64().unwrap() / 2,
+        }));
+        shots.push(json!({
+            "dump": phone.call("dump_ui", json!({})),
+            "png": phone.png(),
+            "effects": tapped["effects"],
+        }));
+    }
+    shots
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and the CourtCounter, TwoActivities and DialogForAlert APKs"]
+fn deterministic_runs_match_byte_for_byte() {
+    let apps = Apps::new("det", &["COURT_APK", "TWO_APK", "DIALOG_APK"]);
+    let dialog = "com.example.android.dialogforalert";
+    for package in [COURT, TWO, dialog] {
+        let mut runs = Vec::new();
+        for _ in 0..2 {
+            let mut phone = Client::start_with(&apps.0, &["--deterministic", "--seed", "7"]);
+            runs.push(drive(&mut phone, package));
+            phone.close();
+        }
+        assert_eq!(runs[0], runs[1], "{package}");
+        assert!(runs[0][1]["effects"]["ui_diff"].is_object());
+    }
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and COURT_APK from court.sh"]
+fn rewind_restores_the_earlier_screen() {
+    let apps = Apps::new("rewind", &["COURT_APK"]);
+    let mut phone = Client::start_with(&apps.0, &["--deterministic", "--seed", "3"]);
+    phone.call(
+        "phone_start",
+        json!({"engine": "lite", "deterministic": true, "seed": 3}),
+    );
+    phone.launch(COURT);
+    let mut dumps = vec![phone.call("dump_ui", json!({}))];
+    let mut shots = vec![phone.png()];
+    let plus = phone.view("text", "+3 Points");
+    for _ in 0..9 {
+        phone.tap(&plus);
+        dumps.push(phone.call("dump_ui", json!({})));
+        shots.push(phone.png());
+    }
+    assert_eq!(phone.view("id", "team_a_score")["text"], "27");
+    let timeline = phone.call("timeline", json!({}));
+    assert_eq!(timeline["steps"].as_array().unwrap().len(), 10);
+    let back = phone.call("rewind", json!({"step": 5}));
+    assert_eq!(back["step"], 5);
+    assert_eq!(phone.call("dump_ui", json!({})), dumps[4]);
+    assert_eq!(phone.png(), shots[4]);
+    assert_eq!(phone.view("id", "team_a_score")["text"], "12");
+    let kept = phone.call("timeline", json!({}));
+    assert_eq!(kept["steps"].as_array().unwrap().len(), 5);
+    assert_eq!(kept["branches"].as_array().unwrap().len(), 1);
+    let explained = phone.call("explain_last_action", json!({}));
+    assert!(explained["code"].is_array());
+    phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and the crash fixture from xml.sh"]
+fn rewind_to_crash_restores_the_step_before() {
+    let apk = crash_apk();
+    let mut phone = Client::start_with(&apk, &["--deterministic", "--seed", "1"]);
+    assert_eq!(phone.view("id", "status")["text"], "ready");
+    let before = phone.png();
+    let dump = phone.call("dump_ui", json!({}));
+    let boom = phone.view("id", "boom");
+    let (x, y) = center(&boom);
+    let crashed = phone.request("tap", json!({"x": x, "y": y}));
+    assert_eq!(crashed["isError"], true, "{crashed}");
+    assert!(crashed["structuredContent"]["effects"]["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|line| line == "crash: before stop"));
+    assert!(crashed["structuredContent"]["effects"]["code"].is_array());
+    let timeline = phone.call("timeline", json!({}));
+    let steps = timeline["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 1);
+    assert!(steps[0]["crash"].is_string());
+    let back = phone.call("rewind_to_crash", json!({}));
+    assert_eq!(back["step"], 0);
+    assert!(back["crash"].is_string());
+    assert!(back["effects"]["code"].is_array());
+    assert_eq!(phone.call("dump_ui", json!({})), dump);
+    assert_eq!(phone.png(), before);
+    phone.close();
+}
+
+fn crash_apk() -> std::path::PathBuf {
+    std::env::var_os("CRASH_APK")
+        .map(Into::into)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/crash.apk"))
+}
+
 const GESTURES: &str = "dev.lab.gestures";
 
 fn gestures() -> std::path::PathBuf {
@@ -382,4 +517,245 @@ fn swipe_scroll_long_press_and_app_back() {
     assert_eq!(phone.view("id", "status")["text"], "stay 1");
     assert!(phone.press("back")["foreground"].is_null());
     phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and COURT_APK from court.sh"]
+fn lifecycle_install_and_element_tools() {
+    let apps = Apps::new("life", &["COURT_APK"]);
+    let mut phone = Client::start(&apps.0);
+    let status = phone.call("phone_status", json!({}));
+    assert_eq!(status["engine"], "lite");
+    assert_eq!(status["ready"], true);
+    phone.launch(COURT);
+    let plus = phone.view("text", "+3 Points");
+    phone.tap(&plus);
+    phone.call("wait_for", json!({"id": "team_a_score", "text": "3"}));
+    let tapped = phone.call("tap_element", json!({"text": "Reset"}));
+    assert_eq!(tapped["target"]["text"], "Reset");
+    assert!(tapped["effects"]["ui_diff"].is_object());
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    phone.tap(&plus);
+    let logs = phone.call("logs", json!({}));
+    assert!(logs["code"].is_array());
+    let saved = phone.png();
+    phone.call("snapshot_save", json!({"name": "scored"}));
+    phone.call("tap_element", json!({"text": "Reset"}));
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    phone.call("snapshot_restore", json!({"name": "scored"}));
+    assert_eq!(phone.png(), saved);
+    phone.call("stop_app", json!({}));
+    assert!(phone.call("list_apps", json!({}))["foreground"].is_null());
+    phone.launch(COURT);
+    phone.call("reload", json!({"keep_state": false}));
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    phone.call("phone_stop", json!({}));
+    assert_eq!(phone.call("phone_status", json!({}))["ready"], false);
+    let stopped = phone.refused("launch_app", json!({"package": COURT}));
+    assert!(stopped.contains("phone_start"));
+    assert!(phone
+        .refused("press_key", json!({"key": "home"}))
+        .contains("phone_start"));
+    assert!(phone
+        .refused("rewind", json!({"step": 0}))
+        .contains("phone_start"));
+    phone.call(
+        "phone_start",
+        json!({"engine": "lite", "deterministic": false, "seed": 0}),
+    );
+    phone.launch(COURT);
+    assert_eq!(
+        phone.refused(
+            "phone_start",
+            json!({"engine": "auto", "deterministic": false, "seed": 0})
+        ),
+        "The VM engine is not available."
+    );
+    phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and COURT_APK from court.sh"]
+fn build_and_run_opens_the_built_apk() {
+    let apps = Apps::new("build", &[]);
+    let project = std::env::temp_dir().join(format!("phone-project-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&project);
+    std::fs::create_dir_all(project.join("app/build/outputs/apk/debug")).unwrap();
+    std::fs::create_dir_all(project.join("build/outputs/apk")).unwrap();
+    std::fs::write(project.join("build/outputs/apk/stale.apk"), b"stale").unwrap();
+    let apk = std::env::var_os("COURT_APK").unwrap();
+    let script = format!(
+        "#!/bin/sh\ncp '{}' '{}/app/build/outputs/apk/debug/app-debug.apk'\n",
+        apk.to_string_lossy(),
+        project.display()
+    );
+    let gradlew = project.join("gradlew");
+    std::fs::write(&gradlew, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&gradlew).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&gradlew, permissions).unwrap();
+    }
+    let mut phone = Client::start_with(&apps.0, &["--deterministic", "--seed", "2"]);
+    let built = phone.call("build_and_run", json!({"project": project}));
+    assert_eq!(built["foreground"], COURT);
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    let plus = phone.view("text", "+3 Points");
+    phone.tap(&plus);
+    assert_eq!(phone.view("id", "team_a_score")["text"], "3");
+    let again = phone.call("build_and_run", json!({"project": project}));
+    assert_eq!(again["foreground"], COURT);
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    let up_to_date = project.join("gradlew");
+    std::fs::write(
+        &up_to_date,
+        "#!/bin/sh\n# The debug APK is already current.\nexit 0\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&up_to_date).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&up_to_date, permissions).unwrap();
+    }
+    let current = phone.call("build_and_run", json!({"project": project}));
+    assert_eq!(current["foreground"], COURT);
+    let built_steps = phone.call("timeline", json!({}));
+    let build_step = built_steps["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rposition(|step| step["tool"] == "build_and_run")
+        .unwrap() as u64
+        + 1;
+    phone.tap(&plus);
+    assert_eq!(phone.view("id", "team_a_score")["text"], "3");
+    phone.call("rewind", json!({"step": build_step}));
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    phone.call("uninstall_app", json!({"package": COURT}));
+    assert!(phone.call("list_apps", json!({}))["apps"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    phone.close();
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and COURT_APK from court.sh"]
+fn install_and_rewind_do_not_repeat_catalog_changes() {
+    let apps = Apps::new("catalog", &[]);
+    let source = std::env::temp_dir().join(format!("phone-source-{}.apk", std::process::id()));
+    std::fs::copy(std::env::var_os("COURT_APK").unwrap(), &source).unwrap();
+    let before = std::fs::read(&source).unwrap();
+    let mut phone = Client::start_with(&apps.0, &["--deterministic", "--seed", "4"]);
+    phone.call("install_apk", json!({"path": source}));
+    assert_eq!(std::fs::read(&source).unwrap(), before);
+    phone.launch(COURT);
+    let refused = phone.refused("rewind", json!({"step": 0}));
+    assert!(refused.contains("install"));
+    let timeline = phone.call("timeline", json!({}));
+    let install_step = timeline["steps"].as_array().unwrap().len() as u64;
+    phone.call("rewind", json!({"step": install_step}));
+    assert_eq!(
+        phone.call("list_apps", json!({}))["apps"][0]["package"],
+        COURT
+    );
+    phone.call("record", json!({"action": "start"}));
+    phone.launch(COURT);
+    phone.call("install_apk", json!({"path": source}));
+    let tape = phone.call("record", json!({"action": "stop"}));
+    assert_eq!(tape["actions"].as_array().unwrap().len(), 1);
+    assert_eq!(tape["actions"][0]["tool"], "launch_app");
+    let replayed = phone.refused(
+        "replay",
+        json!({"actions": [{"tool": "install_apk", "arguments": {"path": source}}]}),
+    );
+    assert!(replayed.contains("recorded phone actions"));
+    phone.close();
+    let _ = std::fs::remove_file(&source);
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and COURT_APK from court.sh"]
+fn rewind_to_uninstall_does_not_reopen_the_removed_apk() {
+    let apps = Apps::new("gone", &["COURT_APK"]);
+    let mut phone = Client::start_with(&apps.0, &["--deterministic", "--seed", "5"]);
+    phone.launch(COURT);
+    phone.call("uninstall_app", json!({"package": COURT}));
+    let timeline = phone.call("timeline", json!({}));
+    let step = timeline["steps"].as_array().unwrap().len() as u64;
+    assert_eq!(
+        timeline["steps"][step as usize - 1]["tool"],
+        "uninstall_app"
+    );
+    phone.call("rewind", json!({"step": step}));
+    assert!(phone.call("list_apps", json!({}))["foreground"].is_null());
+    assert!(phone.call("list_apps", json!({}))["apps"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and COURT_APK from court.sh"]
+fn snapshot_restore_is_a_rewind_barrier() {
+    let apps = Apps::new("snap", &["COURT_APK"]);
+    let mut phone = Client::start_with(&apps.0, &["--deterministic", "--seed", "6"]);
+    phone.launch(COURT);
+    phone.call("snapshot_save", json!({"name": "start"}));
+    let plus = phone.view("text", "+3 Points");
+    phone.tap(&plus);
+    phone.call("snapshot_restore", json!({"name": "start"}));
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    let timeline = phone.call("timeline", json!({}));
+    let step = timeline["steps"].as_array().unwrap().len() as u64;
+    assert_eq!(
+        timeline["steps"][step as usize - 1]["tool"],
+        "snapshot_restore"
+    );
+    phone.tap(&plus);
+    phone.call("rewind", json!({"step": step}));
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    assert!(phone
+        .refused("rewind", json!({"step": step - 1}))
+        .contains("snapshot restore"));
+    phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and the swap fixtures from xml.sh"]
+fn replacing_an_installed_apk_drops_the_running_session() {
+    let apps = Apps::new("swap", &[]);
+    let first = swap_apk("SWAP_A_APK", "swap-a.apk");
+    let second = swap_apk("SWAP_B_APK", "swap-b.apk");
+    let mut phone = Client::start(&apps.0);
+    phone.call("install_apk", json!({"path": first}));
+    phone.launch("dev.lab.swap");
+    assert_eq!(phone.view("id", "status")["text"], "one");
+    let bad = std::env::temp_dir().join(format!("phone-bad-{}.apk", std::process::id()));
+    std::fs::write(&bad, b"no zip").unwrap();
+    assert!(phone
+        .refused("install_apk", json!({"path": bad}))
+        .contains("readable"));
+    assert_eq!(phone.view("id", "status")["text"], "one");
+    phone.call("install_apk", json!({"path": second}));
+    phone.launch("dev.lab.swap");
+    assert_eq!(phone.view("id", "status")["text"], "two");
+    phone.close();
+    let _ = std::fs::remove_file(&bad);
+}
+
+fn swap_apk(variable: &str, name: &str) -> std::path::PathBuf {
+    std::env::var_os(variable)
+        .map(Into::into)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join(name)
+        })
 }

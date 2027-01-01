@@ -182,6 +182,7 @@ fn decode(kind: u8, data: u32, pool: &mut Pool<'_>) -> Option<Value> {
 }
 
 /// Prefer the unqualified entry per ID; otherwise keep the first available configuration.
+#[derive(Clone)]
 pub struct Resources(HashMap<u32, Value>);
 impl Resources {
     pub fn parse(bytes: &[u8]) -> Option<Self> {

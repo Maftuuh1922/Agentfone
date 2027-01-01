@@ -1,6 +1,7 @@
 //! API 37 straight-line no-arg constructor subset. Object is the host root.
 use super::{Dex, File, Read, ZipArchive};
 use std::collections::HashMap;
+#[derive(Clone)]
 pub struct Instance {
     pub ty: String,
     pub strings: std::cell::RefCell<Vec<String>>,
