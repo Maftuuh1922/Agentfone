@@ -305,9 +305,20 @@ impl Frame {
                 self.glyphs = Default::default();
             }
         }
-        self.font = None;
-        #[cfg(feature = "heap-profile")]
-        crate::heap_phase("font-dropped");
+        if let Some(font) = self.font.take() {
+            drop(font);
+            #[cfg(feature = "heap-profile")]
+            crate::heap_phase("font-dropped");
+            // DejaVu parsing leaves large free spans between cached glyphs.
+            // Return whole unused pages only after a parse, not on cache hits.
+            #[cfg(all(target_os = "linux", target_env = "gnu"))]
+            {
+                // SAFETY: glibc trims its own free pages; no caller pointers.
+                unsafe { libc::malloc_trim(0) };
+                #[cfg(feature = "heap-profile")]
+                crate::heap_phase("font-trimmed");
+            }
+        }
         Some(())
     }
     pub fn save(&self, path: &str) -> Option<()> {
