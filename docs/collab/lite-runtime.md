@@ -200,3 +200,7 @@ App-only captures (third run per APK, title bars removed). Google Developer Trai
 - two: [before](lite-runtime/issue10-two-before.png) · [after](lite-runtime/issue10-two-after.png) · [second](lite-runtime/issue10-two-second.png) · [result](lite-runtime/issue10-two-result.png)
 - dialog: [before](lite-runtime/issue10-dialog-before.png) · [after](lite-runtime/issue10-dialog-after.png)
 - cafe: [before](lite-runtime/issue10-cafe-before.png) · [after](lite-runtime/issue10-cafe-after.png)
+
+### 2027-01-01 — #10 RecyclerView population loop
+
+`e4e842694e94a26e0dbdb157ff71129b72479cb5` (`runtime/src/ui.rs`, `src/boot.rs`, `tests/ui.rs`, README): signed const/16, forward if-ge, fuel-limited goto, collection field reads and host bindings for StringBuilder and LinkedList.addLast. With FRAMEWORK, PHONE_BOOT and RECYCLER_APK set, `cargo test --offline --locked --test ui recycler_population_loop -- --ignored` went from 0/20 to 20/20 increments; `PHONE_TRACE=1 target/debug/phone-runtime --ui "$FRAMEWORK" "$RECYCLER_APK" </dev/null` reached `LinkedList size=20`, exited the loop at 0041 and stopped at 0048 check-cast to support-v7 RecyclerView. No visible list, adapter execution, screenshot or window memory result. Not a string-content assertion. With TWO_APK also set, fmt, Clippy, test.sh and `cargo test --locked --offline -- --include-ignored` passed (24 tests). [PR CI](https://github.com/Maftuuh1922/Agentfone/actions/runs/53102494079) passed macOS and Ubuntu without external fixtures. Window measurements above remain specific to c86496b.
