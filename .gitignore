@@ -7,9 +7,12 @@
 !/runtime/compat.sh
 !/runtime/src/boot.rs
 !/runtime/src/window.m
+!/docs/mcp-design.md
+!/runtime/src/mcp.rs
 !/runtime/src/native.rs
 !/runtime/src/native/win32.rs
 !/runtime/src/native/x11.rs
+!/runtime/tests/mcp.rs
 !/runtime/tests/window.rs
 !/README.md
 !/native/lineage24/enforcing/candidate.py

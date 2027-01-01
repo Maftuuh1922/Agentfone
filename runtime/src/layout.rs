@@ -12,6 +12,11 @@ pub struct Widget {
     pub src: Option<String>,
     pub click: Option<String>,
 }
+impl Widget {
+    pub fn clickable(&self) -> bool {
+        self.click.is_some() || matches!(self.kind.as_str(), "Button" | "EditText")
+    }
+}
 struct Style<'a> {
     node: &'a Node,
     resolve: &'a dyn Fn(u32) -> Option<Value>,
@@ -411,11 +416,7 @@ impl View {
 pub fn hit(widgets: &[Widget], x: usize, y: usize) -> Option<usize> {
     widgets.iter().rposition(|w| {
         let [left, top, width, height] = w.rect;
-        (w.click.is_some() || matches!(w.kind.as_str(), "Button" | "EditText"))
-            && x >= left
-            && y >= top
-            && x - left < width
-            && y - top < height
+        w.clickable() && x >= left && y >= top && x - left < width && y - top < height
     })
 }
 #[cfg(test)]

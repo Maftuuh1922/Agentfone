@@ -243,27 +243,8 @@ impl Resources {
             .iter()
             .all(|&x| x == 0);
         for i in 0..count {
-            // Sparse pairs store the entry index explicitly. Both short forms use word offsets.
-            let (index, pos) = match b[9] {
-                0 => {
-                    let pos = long(offsets, i * 4)?;
-                    if pos == u32::MAX {
-                        continue;
-                    }
-                    (i as u32, pos as usize)
-                }
-                1 => (
-                    word(offsets, i * 4)? as u32,
-                    word(offsets, i * 4 + 2)? as usize * 4,
-                ),
-                2 => {
-                    let pos = word(offsets, i * 2)?;
-                    if pos == u16::MAX {
-                        continue;
-                    }
-                    (i as u32, pos as usize * 4)
-                }
-                _ => return None,
+            let Some((index, pos)) = slot(b[9], offsets, i)? else {
+                continue;
             };
             let entry = entries.get(pos..)?;
             let id = prefix | index;
@@ -312,6 +293,71 @@ impl Resources {
     pub fn value(&self, id: u32) -> Option<Value> {
         self.0.get(&id).cloned()
     }
+}
+
+// Sparse pairs store the entry index explicitly. Both short forms use word offsets.
+fn slot(form: u8, offsets: &[u8], i: usize) -> Option<Option<(u32, usize)>> {
+    Some(match form {
+        0 => {
+            let pos = long(offsets, i * 4)?;
+            (pos != u32::MAX).then_some((i as u32, pos as usize))
+        }
+        1 => Some((
+            word(offsets, i * 4)? as u32,
+            word(offsets, i * 4 + 2)? as usize * 4,
+        )),
+        2 => {
+            let pos = word(offsets, i * 2)?;
+            (pos != u16::MAX).then_some((i as u32, pos as usize * 4))
+        }
+        _ => return None,
+    })
+}
+
+/// Entry names of the "id" resource type, for tools that describe views.
+pub fn id_names(bytes: &[u8]) -> Option<HashMap<u32, String>> {
+    let root = Chunk::root(bytes, 2)?;
+    let mut body = root.body();
+    let mut names = HashMap::new();
+    while !body.is_empty() {
+        let pkg = Chunk::take(&mut body)?;
+        if pkg.kind != 0x200 {
+            continue;
+        }
+        let pool = |field| {
+            let mut at = pkg.bytes.get(long(pkg.bytes, field)? as usize..)?;
+            Pool::read(Chunk::take(&mut at)?)
+        };
+        let (mut types, mut keys) = (pool(268)?, pool(276)?);
+        let package = long(pkg.bytes, 8)? << 24;
+        let mut parts = pkg.body();
+        while !parts.is_empty() {
+            let ty = Chunk::take(&mut parts)?;
+            let b = ty.bytes;
+            if ty.kind != 0x201 || types.text(u32::from(*b.get(8)?).checked_sub(1)?)? != "id" {
+                continue;
+            }
+            let count = long(b, 12)? as usize;
+            let start = long(b, 16)? as usize;
+            let offsets = b.get(ty.header..start)?;
+            if count > 65536 {
+                return None;
+            }
+            for i in 0..count {
+                let Some((index, pos)) = slot(b[9], offsets, i)? else {
+                    continue;
+                };
+                let entry = b.get(start..)?.get(pos..)?;
+                let key = if word(entry, 2)? & 8 != 0 {
+                    word(entry, 0)?.into()
+                } else {
+                    long(entry, 4)?
+                };
+                names.insert(package | u32::from(b[8]) << 16 | index, keys.text(key)?);
+            }
+        }
+    }
+    Some(names)
 }
 
 /// Read a compiled XML element tree. Namespace declarations and CDATA are not nodes.
@@ -464,6 +510,30 @@ mod tests {
         assert_eq!(r.value(0x7f01002a), Some(Value::Color(0xffff0000)));
         assert_eq!(r.value(0x7f010007), Some(Value::Ref(0x7f010008)));
         assert_eq!(r.string(0x7f010007), Some("Hi"));
+    }
+    #[test]
+    fn id_names_join_type_and_key_pools() {
+        let text = |s: &[u8]| {
+            let n = s.len() as u8;
+            let mut data = [&[0, 0, 0, 0, n, n], s, &[0]].concat();
+            data.resize(data.len().next_multiple_of(4), 0);
+            let mut p = chunk(1, 28, &data);
+            put(&mut p, 8, 1);
+            put(&mut p, 16, 256);
+            put(&mut p, 20, 32);
+            p
+        };
+        let named = |kind: &[u8]| {
+            let (types, keys) = (text(kind), text(b"score"));
+            let ty = group(2, &[0, 0, 0, 0, 0, 0, 8, 0x12, 0, 0, 0, 0]);
+            let mut pkg = chunk(0x200, 288, &[&types[..], &keys, &ty].concat());
+            put(&mut pkg, 8, 127);
+            put(&mut pkg, 268, 288);
+            put(&mut pkg, 276, 288 + types.len() as u32);
+            id_names(&chunk(2, 12, &[pool(), pkg].concat()))
+        };
+        assert_eq!(named(b"id").unwrap()[&0x7f010000], "score");
+        assert!(named(b"string").unwrap().is_empty());
     }
     fn layout() -> Vec<u8> {
         let mut p = chunk(

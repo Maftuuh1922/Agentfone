@@ -710,6 +710,8 @@ struct Session<'a> {
     frame: Frame,
     images: HashMap<String, Vec<u8>>,
     focus: Option<usize>,
+    // Off when stdout carries protocol messages.
+    echo: bool,
 }
 impl Session<'_> {
     fn redraw(&mut self) -> Option<()> {
@@ -735,6 +737,9 @@ impl Session<'_> {
             }
             self.frame.draw(&self.app.widgets, &self.images)?;
             self.displayed = Some(labels);
+        }
+        if !self.echo {
+            return Some(());
         }
         println!("{}", texts.join(" | "));
         io::stdout().flush().ok()
@@ -848,6 +853,45 @@ impl Session<'_> {
         }
     }
 }
+struct Remote<'a> {
+    session: Session<'a>,
+    ids: HashMap<u32, String>,
+}
+impl crate::mcp::Phone for Remote<'_> {
+    fn views(&self) -> Vec<crate::mcp::View> {
+        let app = &self.session.app;
+        let covered = app.modal.unwrap_or(0);
+        app.widgets
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.rect[2] > 0 && w.rect[3] > 0)
+            .map(|(i, w)| crate::mcp::View {
+                class: w.kind.clone(),
+                id: (w.id != 0).then(|| {
+                    let name = self.ids.get(&w.id).cloned();
+                    name.unwrap_or_else(|| format!("{:#010x}", w.id))
+                }),
+                text: w.text.clone(),
+                bounds: w.rect,
+                clickable: i >= covered && w.clickable(),
+            })
+            .collect()
+    }
+    fn tap(&mut self, x: usize, y: usize) -> Option<()> {
+        self.session.tap(x, y)
+    }
+    fn png(&self) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        self.session.frame.encode(&mut out)?;
+        Some(out)
+    }
+}
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Commands,
+    Window,
+    Mcp,
+}
 type Images = HashMap<String, Vec<u8>>;
 fn coordinator(
     root: &Node,
@@ -958,7 +1002,7 @@ fn create(
     }
     Some((app, images))
 }
-pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
+pub fn start(jar: &Path, apk: &Path, mode: Mode) -> Option<()> {
     let f = Framework::open_ui(jar)?;
     f.resolve(ACT, "onCreate", BUNDLE)?;
     f.resolve(ACT, "setContentView", "I")?;
@@ -989,10 +1033,17 @@ pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
         frame: Frame::new()?,
         images,
         focus: None,
+        echo: mode != Mode::Mcp,
     };
     s.redraw()?;
-    if window {
-        return s.window();
+    match mode {
+        Mode::Window => return s.window(),
+        Mode::Mcp => {
+            let ids = resources::id_names(&entry(&mut s.archive, "resources.arsc")?)?;
+            let phone = Remote { session: s, ids };
+            return crate::mcp::serve(phone, io::stdin().lock(), io::stdout().lock()).ok();
+        }
+        Mode::Commands => {}
     }
     for line in io::stdin().lock().lines() {
         let line = line.ok()?;
