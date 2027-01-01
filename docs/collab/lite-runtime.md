@@ -263,3 +263,25 @@ Stages, cumulative, release binary SHA-256 prefixes: base `3591b6b23e36` (initia
 | Executable/shared code | 179.4M resident, 0K dirty | trim window `__TEXT`, shared library pages included, not private RSS |
 
 The diagnostics overlap and span different phases. Do not add them. No global ranking or universal RAM claim.
+
+## 2027-01-01 08:54 UTC — PR #13 integration and Linux CourtCounter (#10)
+
+Merged `df4206983b883c2275d7c62f1f94e2780ef53cad` into `lite/window-mcp` at `9b543cd2eeaf4aac8de8975b0d50777a74003b45`. Fixed repeated long-click callbacks when unconsumed and spurious ACTION_CANCEL on a non-scrolling pad (attempts/cancels/moves 8/10/12 → 1/0/12). Local `cargo test --locked --offline -- --include-ignored`: 42 passed with trusted fixtures, including RecyclerView viewport. Independent review passed tree `d60656dcf3842ca33910e43ee290a66069c9c495`. [PR CI](https://github.com/Maftuuh1922/Agentfone/actions/runs/53114692236) passed macOS, Ubuntu, Windows and court-linux before merge into `lite/runtime` at `e9bd6078a1efe41ae1d7f4a7bbe3405fa7661196`. PR #8 remains draft.
+
+[Post-merge Linux job](https://github.com/Maftuuh1922/Agentfone/actions/runs/53115296346/job/164478567131) on Ubuntu GitHub Actions, not Instabox. All four checks passed. Synthetic PR #8 checkout `53ef3fd5232daab195ee1efe70b04effae7e198a` matched the merged runtime subtree and workflow. Release SHA256 `9462308b69445e9e677bd7e8fec7f2e0b503e3ded2ec1e96fbf6fa9f301598c7`, APK `a76b799acdb118d3398f533d31e185cb6432ac7c5700331a30c4d9e26d2749f4`, framework `794ee9ee8f81db1ab1c14e3fe54d478f04a072a19c8336feee653a3297359653`.
+
+```sh
+cd runtime
+cargo build --release --locked
+python3 measure_window.py "$COURT_APK" --mcp
+xvfb-run -a -s '-screen 0 1280x1024x24' python3 measure_window.py "$COURT_APK"
+```
+
+Each mode sequentially: 3 fresh PIDs × 10 idle + 10 post-action samples, 2 s settling per phase, 200 ms requested spacing. Verified scores 0:0 → 3:0 → 5:0 → 5:1 via MCP or X11 clicks, 360×640 mapped window checked around X11 sampling. MiB, median of per-PID medians (idle and after identical); highest process VmHWM through final sampling.
+
+| Mode | RSS | PSS | `[heap]` | File-backed | Other | Max VmHWM |
+|---|---:|---:|---:|---:|---:|---:|
+| Headless MCP | 21.445 | 19.809 | 15.965 | 2.781 | 2.703 | 22.523 |
+| X11 (Xvfb) | 21.445 | 19.745 | 15.969 | 2.781 | 2.691 | 22.512 |
+
+Runtime PID only, excludes X server. RSS/PSS from smaps_rollup; smaps RSS by mapping: [heap], absolute file paths (includes private COW, not exclusively DEX), remainder. Per-row totals matched; separate medians need not sum. Heap accounts for 74.4–74.5% of median RSS. This does not identify live allocations or establish a causal saving versus the previous host. Profile allocator retention vs live objects before changing DEX loading again.
