@@ -77,6 +77,7 @@ enum Reg {
     Int(i32),
     View(usize),
     New(String),
+    Collection(std::rc::Rc<crate::boot::Instance>),
     Listener,
     Builder,
     Pending(u32),
@@ -89,6 +90,7 @@ struct App {
     fields: HashMap<usize, i32>,
     layout: Option<u32>,
     widgets: Vec<Widget>,
+    collections: HashMap<usize, std::rc::Rc<crate::boot::Instance>>,
     refs: HashMap<usize, (u32, String)>,
     strings: Option<Resources>,
     modal: Option<usize>,
@@ -131,6 +133,7 @@ impl App {
             fields: HashMap::new(),
             layout: None,
             widgets: vec![],
+            collections: HashMap::new(),
             refs: HashMap::new(),
             strings: None,
             modal: None,
@@ -227,6 +230,13 @@ impl App {
                     if d.ty(d.u16(field)?)? != self.owner || !matches!(r.get(hi)?, Reg::This) {
                         return None;
                     }
+                    if let Reg::Collection(obj) = r.get(lo)? {
+                        if obj.ty != d.ty(d.u16(field + 2)?)? {
+                            return None;
+                        }
+                        self.collections.insert(key, obj.clone());
+                        continue;
+                    }
                     let Reg::Pending(id) = r.get(lo)? else {
                         return None;
                     };
@@ -316,6 +326,12 @@ impl App {
                         return None;
                     }
                     match (op, ty, m, t, ret, first, second) {
+                        (0x70, o, "<init>", "", "V", Reg::New(ty), Reg::Nil)
+                            if ty == o && o.starts_with("Ljava/util/") =>
+                        {
+                            *r.get_mut(args & 15)? =
+                                Reg::Collection(std::rc::Rc::new(crate::boot::construct(o)?));
+                        }
                         (
                             0x70,
                             BUILDER,

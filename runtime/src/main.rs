@@ -6,6 +6,7 @@ use std::{
 };
 use zip::{CompressionMethod, ZipArchive};
 
+mod boot;
 mod framework;
 mod layout;
 mod resources;
