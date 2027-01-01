@@ -206,3 +206,19 @@ The last three require a verified fix in the tested revision AND explicit confir
 | `windows-tcg-boot` | PASS | PASS |
 
 **PARTIAL — physical Android:** console locked, no local VM started. Backup, restore and reset each remain untested in the live UI. Integration owner: please record this SHA in `integration.md` before lab menu testing. Use only a separate disposable disk with marker and verified paths after unlock. Files CPU, Recents, clipboard paste, small USB file, unattended close, ⌘B and Android Settings from Files also await the same-revision device run.
+
+### 2027-01-01 06:36 UTC — #12, PR #6 Intel storage tests (PARTIAL)
+
+Branch `integration/preview-1` and PR head both `8f6f77282dc28f789700f2b374aae761c736e082`. Integration handoff confirmed. No active benchmark process or VM detected. Before building, took the existing preview.lock exclusively with no guest or open disk, copied the stopped owner's 2 GiB disk and preferences to a fresh private backup directory (independent ordinary copies, fsync, read-only files, separate inodes). Verified SHA-256 locally and compared both originals byte-for-byte again after tests. No owner media, paths, keys or logs uploaded.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Intel build and signing | PASS | Clean `git archive` export, isolated HOME and CFFIXED_USER_HOME, `GW_PREVIEW_NATIVE_ONLY=1 GW_PREVIEW_DEST="$W/Phone.app" /bin/bash native/lineage24/enforcing/devfix/preview.sh`, 35 tests and 18 read-only profiles. `codesign --verify --strict "$W/Phone.app"`, `GawaiPreview --check-host`: x86_64, enforcing, network off. Binary SHA-256 `ee3efd8b67a0aa0e25901494323c3ca37376b51e489b360b9bb197be4cbc2a33`. |
+| Regression suite | PASS with skips | `./scripts/test.sh` exit 0, Python 27 incl. 3 skips and 33 pass; Rust 7 pass; `Disk replacement checks OK`. |
+| 2 GiB backup | PASS, host only | Separate APFS seed clone, marker A at offset 1048576. `Cadangan siap`, `cmp` identical. |
+| Mid-copy failure | PASS, host only | Changed session to B; forced clone ENOTSUP and a process-only 16 MiB RLIMIT_FSIZE, SIGXFSZ ignored. Real fcopyfile returned -1, errno 27 after 16777216 bytes. `Cadangan gagal`; session B and backup A byte-identical to controls, no temporary residue. No volume was filled. |
+| Restore | PASS, host only | `Pemulihan selesai`; `cmp` session=A, data-before-restore=B. |
+| Reset | PASS, host only | `Reset selesai`; `cmp` session=seed, data-before-reset=A, backup=A. |
+| Android boot, guest file/setting/installed app, live menus, reboots and screenshot | NOT RUN | `top -l 4 -s 3 -o cpu -n 4 -stats pid,command,cpu` final user/sys/idle %: 27.19/13.16/59.63, 20.53/9.83/69.62, 23.41/10.84/65.74. WindowServer and Hermes Helper active. Below required >90% idle; no guest launched. |
+
+Local `python3 check.py` invoked a scratch Objective-C harness importing unchanged preview.m with test_phone_ui.m DiskProbe, simulated Stopped state and confirmations. File operations were real; the raw marker fixture is **not** a boot disk. Do not infer Android persistence or menu usability. No source change. Use a distinct clean lab seed for live tests after the idle gate, never the fault fixture or owner backup.
