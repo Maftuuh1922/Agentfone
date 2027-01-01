@@ -17,7 +17,14 @@ class Preview(unittest.TestCase):
         w,h=map(int,re.search(r'WidthInPixels:(\d+) heightInPixels:(\d+)',Path('preview.m').read_text()).groups())
         self.assertEqual((w,h),(540,960))
         self.assertLessEqual(w*h,540*960)
-        self.assertIn("c.CPUCount=2;",Path("preview.m").read_text())
+    def test_cpu_profile_budget(self):
+        src=Path('preview.m').read_text()
+        for rule in ('profile.cores<2 || profile.cores>4',
+                     '(NSUInteger)profile.cores>VZVirtualMachineConfiguration.maximumAllowedCPUCount',
+                     'c.CPUCount=(NSUInteger)profile.cores;',
+                     'c.CPUCount!=(NSUInteger)profile.cores',
+                     'for(NSInteger k=2;k<=4;k++)'):
+            self.assertIn(rule,src)
     def test_guest_navigation(self):
         src=Path('preview.m').read_text()
         for k in ('NSEventTypeKeyDown','NSEventTypeKeyUp','[view keyDown:', '[view keyUp:', 'makeFirstResponder:view','@"Tab"','@"Enter"','@"Esc"'):
