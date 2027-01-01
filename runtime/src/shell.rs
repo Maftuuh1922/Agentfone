@@ -493,10 +493,14 @@ impl Host {
 pub fn launch_vm() -> Option<()> {
     let bin = launcher::vm_binary()?;
     let apps = library::ensure()?;
-    let mut cmd = std::process::Command::new(bin);
+    let mut cmd = std::process::Command::new(&bin);
     cmd.env("AGENTFONE_APPS", apps);
     if let Some(version) = vm::installed_version() {
         cmd.env("AGENTFONE_VM_IMAGE", vm::image_path(&version));
+    }
+    let name = bin.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    if name == "gawai" || name == "gawai.exe" {
+        cmd.args(["run", "--display", "--adb"]);
     }
     let status = cmd.status().ok()?;
     status.success().then_some(())

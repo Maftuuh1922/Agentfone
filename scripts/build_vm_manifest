@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Build a signed VM manifest from prepared media directories.
+
+Does not publish a release. See docs/VM_RELEASE.md.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+LIMIT = 2 * 1024 * 1024 * 1024
+
+HOST_FILES = {
+    "linux-x86_64": [
+        "x86_64/vda.img",
+        "x86_64/vdb.img",
+        "x86_64/efi_vars.fd",
+        "x86_64/READY",
+    ],
+    "linux-arm64": [
+        "arm64/vda.img",
+    ],
+    "windows-x86_64": [
+        "x86_64/vda.img",
+        "x86_64/vdb.img",
+        "x86_64/efi_vars.fd",
+        "x86_64/READY",
+    ],
+    "mac-x86_64": [
+        "kernel",
+        "preview5/seed.img",
+        "preview5/driver.img",
+        "preview5/phone-init-v1.img",
+        "preview5/phone-vz-v3.iso",
+    ],
+    "mac-arm64": [
+        "kernel",
+        "preview5/seed.img",
+        "preview5/driver.img",
+        "preview5/phone-init-v1.img",
+        "preview5/phone-vz-v3.iso",
+    ],
+}
+
+
+def digest(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with path.open("rb") as src:
+        for block in iter(lambda: src.read(1 << 20), b""):
+            hasher.update(block)
+    return hasher.hexdigest()
+
+
+def split(path: Path, out_dir: Path, prefix: str) -> list[tuple[str, int, str]]:
+    size = path.stat().st_size
+    if size <= LIMIT:
+        dest = out_dir / prefix
+        if path.resolve() != dest.resolve():
+            dest.write_bytes(path.read_bytes())
+        return [(dest.name, size, digest(dest))]
+    parts = []
+    with path.open("rb") as src:
+        index = 0
+        while True:
+            chunk = src.read(LIMIT)
+            if not chunk:
+                break
+            name = f"{prefix}.part{index}"
+            dest = out_dir / name
+            dest.write_bytes(chunk)
+            parts.append((name, len(chunk), digest(dest)))
+            index += 1
+    return parts
+
+
+def host_entry(media: Path, names: list[str], out_dir: Path, base: str, host: str) -> dict:
+    files = []
+    for name in names:
+        path = media / name
+        if not path.is_file():
+            raise SystemExit(f"missing {path}")
+        prefix = f"{host}-{name.replace('/', '-')}"
+        parts = split(path, out_dir, prefix)
+        files.append(
+            {
+                "name": name,
+                "size": path.stat().st_size,
+                "sha256": digest(path),
+                "parts": [
+                    {
+                        "url": f"{base.rstrip('/')}/{part_name}",
+                        "size": size,
+                        "sha256": sha,
+                    }
+                    for part_name, size, sha in parts
+                ],
+            }
+        )
+    return {"files": files}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--version", required=True)
+    parser.add_argument("--base", required=True, help="Release download base URL")
+    parser.add_argument("--key", type=Path, required=True, help="Ed25519 private key PEM")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--linux-x86-64", type=Path)
+    parser.add_argument("--linux-arm64", type=Path)
+    parser.add_argument("--windows-x86-64", type=Path)
+    parser.add_argument("--mac-x86-64", type=Path)
+    parser.add_argument("--mac-arm64", type=Path)
+    args = parser.parse_args()
+    media = {
+        "linux-x86_64": args.linux_x86_64,
+        "linux-arm64": args.linux_arm64,
+        "windows-x86_64": args.windows_x86_64,
+        "mac-x86_64": args.mac_x86_64,
+        "mac-arm64": args.mac_arm64,
+    }
+    chosen = {host: path for host, path in media.items() if path is not None}
+    if not chosen:
+        sys.exit("need at least one media directory")
+    args.out.mkdir(parents=True, exist_ok=True)
+    hosts = {
+        host: host_entry(path, HOST_FILES[host], args.out, args.base, host)
+        for host, path in chosen.items()
+    }
+    manifest = {"format": 2, "version": args.version, "hosts": hosts}
+    body = json.dumps(manifest, separators=(",", ":"), sort_keys=True).encode()
+    manifest_path = args.out / "vm-manifest.json"
+    manifest_path.write_bytes(body)
+    sig_path = args.out / "vm-manifest.json.sig"
+    subprocess.run(
+        [
+            "openssl",
+            "pkeyutl",
+            "-sign",
+            "-inkey",
+            str(args.key),
+            "-rawin",
+            "-in",
+            str(manifest_path),
+            "-out",
+            str(sig_path),
+        ],
+        check=True,
+    )
+    os.chmod(manifest_path, 0o644)
+    print(manifest_path)
+    print(hashlib.sha256(body).hexdigest())
+
+
+if __name__ == "__main__":
+    main()

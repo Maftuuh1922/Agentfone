@@ -28,6 +28,17 @@ pub fn media_root() -> PathBuf {
             return PathBuf::from(override_root);
         }
     }
+    if let Ok(image) = env::var("AGENTFONE_VM_IMAGE") {
+        if !image.is_empty() {
+            let path = PathBuf::from(image);
+            if path.is_file() {
+                if let Some(parent) = path.parent() {
+                    return parent.to_path_buf();
+                }
+            }
+            return path;
+        }
+    }
     match env::consts::OS {
         "macos" => home().join("Library/Application Support/Gawai/native/lineage24"),
         "windows" => env::var_os("LOCALAPPDATA")
@@ -293,6 +304,26 @@ pub fn display_backend() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agentfone_image_directory_is_the_media_root() {
+        let dir = std::env::temp_dir().join(format!("agentfone-media-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("x86_64")).unwrap();
+        let previous = env::var_os("AGENTFONE_VM_IMAGE");
+        let media = env::var_os("GW_MEDIA_ROOT");
+        env::remove_var("GW_MEDIA_ROOT");
+        env::set_var("AGENTFONE_VM_IMAGE", &dir);
+        assert_eq!(media_root(), dir);
+        match previous {
+            Some(value) => env::set_var("AGENTFONE_VM_IMAGE", value),
+            None => env::remove_var("AGENTFONE_VM_IMAGE"),
+        }
+        match media {
+            Some(value) => env::set_var("GW_MEDIA_ROOT", value),
+            None => env::remove_var("GW_MEDIA_ROOT"),
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn linux_without_kvm_selects_tcg() {

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build a signed VM manifest. Does not publish a release.
 
-The image is split into parts larger than 2 GiB, matching the GitHub asset limit.
-Sign with an Ed25519 PEM key. The matching public key is pinned in runtime/src/vm.rs.
+The installer now expects format 2, with the same file names the VM opens.
+Use scripts/build_vm_manifest for a prepared media directory.
+This helper remains for a single concatenated image and is not the release path.
 """
 import argparse
 import hashlib

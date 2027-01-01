@@ -126,14 +126,37 @@ pub fn vm_binary() -> Option<PathBuf> {
         return path.is_file().then_some(path);
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let candidates = [
-        home.as_ref()
-            .map(|h| h.join("Applications/Agentfone.app/Contents/MacOS/Agentfone")),
-        home.as_ref()
-            .map(|h| h.join("Applications/Gawai Phone.app/Contents/MacOS/GawaiPreview")),
-        Some(PathBuf::from("/usr/local/bin/agentfone-vm")),
-    ];
-    candidates.into_iter().flatten().find(|p| p.is_file())
+    let mut candidates = Vec::new();
+    if let Some(home) = home.as_ref() {
+        candidates.push(home.join("Applications/Agentfone Phone.app/Contents/MacOS/GawaiPreview"));
+        candidates.push(home.join("Applications/Gawai Phone.app/Contents/MacOS/GawaiPreview"));
+        candidates.push(home.join(".local/bin/gawai"));
+    }
+    candidates.push(PathBuf::from(
+        "/Applications/Agentfone Phone.app/Contents/MacOS/GawaiPreview",
+    ));
+    candidates.push(PathBuf::from(
+        "/Applications/Gawai Phone.app/Contents/MacOS/GawaiPreview",
+    ));
+    candidates.push(PathBuf::from("/usr/local/bin/gawai"));
+    candidates.push(PathBuf::from("/usr/local/bin/agentfone-vm"));
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("gawai"));
+            candidates.push(dir.join("gawai.exe"));
+        }
+    }
+    if let Some(path) = candidates.into_iter().find(|p| p.is_file()) {
+        return Some(path);
+    }
+    let paths = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&paths) {
+        let candidate = dir.join(if cfg!(windows) { "gawai.exe" } else { "gawai" });
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 pub fn vm_ready() -> bool {
@@ -353,7 +376,8 @@ fn card_spec(engine: Engine) -> String {
         }
         Engine::Vm if vm::image_ready() => "gambar ada · peluncur belum ada".into(),
         Engine::Vm => "Android 17 · gambar OS terpisah".into(),
-        Engine::Auto => "VM jika siap, selain itu LITE".into(),
+        Engine::Auto if vm_ready() => "VM jika siap, selain itu LITE".into(),
+        Engine::Auto => "LITE sekarang, VM setelah diunduh".into(),
     }
 }
 
@@ -390,14 +414,14 @@ pub fn paint_picker(
     let ver = concat!("v", env!("CARGO_PKG_VERSION"));
     let vw = text_width(font, ver, 12.);
     text(&mut frame.pixels, font, ver, W - 20 - vw, 28, 12., DIM);
-    logo(&mut frame.pixels, (W - 112) / 2, 40, 112);
-    text(&mut frame.pixels, font, "Pilih mesin", 20, 176, 26., FG);
+    logo(&mut frame.pixels, (W - 88) / 2, 36, 88);
+    text(&mut frame.pixels, font, "Pilih mesin", 20, 168, 26., FG);
     text(
         &mut frame.pixels,
         font,
         "LITE untuk yang ringan. VM untuk Android utuh.",
         20,
-        198,
+        190,
         12.,
         MUTED,
     );
@@ -429,8 +453,7 @@ pub fn paint_picker(
         let badge = match card.engine {
             Engine::Lite => Badge::Ready,
             Engine::Vm => vm_badge(busy),
-            Engine::Auto if vm_ready() => Badge::Ready,
-            Engine::Auto => Badge::Need,
+            Engine::Auto => Badge::Ready,
         };
         let label = badge_label(badge);
         let bw = text_width(font, &label, 11.) + 12;
@@ -632,41 +655,55 @@ pub fn paint_home(frame: &mut Frame, home: &Home, tick: u64) -> Option<()> {
             );
         }
     } else if home.apps.is_empty() {
+        fill(&mut frame.pixels, [20, top + 16, 320, 220], RAISE);
+        stroke(&mut frame.pixels, [20, top + 16, 320, 220], LINE);
         text(
             &mut frame.pixels,
             font,
             "Belum ada aplikasi",
-            16,
-            top + 36,
+            40,
+            top + 56,
             20.,
             FG,
         );
         text(
             &mut frame.pixels,
             font,
-            "Tambah APK, atau taruh berkas di",
-            16,
-            top + 64,
+            "Pasang APK ke folder yang sama",
+            40,
+            top + 84,
             13.,
             MUTED,
         );
         text(
             &mut frame.pixels,
             font,
-            "~/.agentfone/apps",
-            16,
-            top + 84,
+            "untuk LITE dan VM.",
+            40,
+            top + 104,
             13.,
             MUTED,
         );
-        tile_add(&mut frame.pixels, font, 16, top + 112);
+        tile_add(&mut frame.pixels, font, 132, top + 124);
     } else {
+        let count = format!("{} aplikasi", home.apps.len());
+        text(&mut frame.pixels, font, "Aplikasi", 20, top + 22, 16., FG);
+        let cw = text_width(font, &count, 12.);
+        text(
+            &mut frame.pixels,
+            font,
+            &count,
+            W - 20 - cw,
+            top + 22,
+            12.,
+            MUTED,
+        );
         let slots = home.apps.len() + 1;
         for i in 0..slots.min(12) {
             let col = i % 3;
             let row = i / 3;
             let x = 18 + col * 112;
-            let y = top + row * 118;
+            let y = top + 36 + row * 118;
             if i < home.apps.len() {
                 tile_app(&mut frame.pixels, font, &home.apps[i], x, y);
             } else {
@@ -808,11 +845,14 @@ pub fn hit_switch_app(x: usize, y: usize) -> bool {
 }
 
 pub fn hit_app(apps: usize, x: usize, y: usize, top: usize) -> Option<usize> {
+    if apps == 0 {
+        return inside([132, top + 124, 100, 100], x, y).then_some(0);
+    }
     let slots = apps + 1;
     (0..slots.min(12)).find(|&i| {
         let col = i % 3;
         let row = i / 3;
-        inside([18 + col * 112, top + row * 118, 100, 100], x, y)
+        inside([18 + col * 112, top + 36 + row * 118, 100, 100], x, y)
     })
 }
 

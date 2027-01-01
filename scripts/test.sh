@@ -6,7 +6,7 @@ cd "$root"
 
 (
   cd scripts
-  python3 -B -m unittest test_lineage_metrics test_measure test_gps_session test_mac_host test_prepare_arm64 test_prepare_virtio_x86 test_vm_mcp
+  python3 -B -m unittest test_lineage_metrics test_measure test_gps_session test_mac_host test_prepare_arm64 test_prepare_virtio_x86 test_vm_mcp test_sync_vm_apps
 )
 
 (

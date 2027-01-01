@@ -32,18 +32,47 @@ pub struct Part {
 }
 
 #[derive(Clone, Debug)]
-pub struct Image {
-    pub version: String,
+pub struct ImageFile {
+    pub name: String,
     pub size: u64,
     pub sha256: String,
     pub parts: Vec<Part>,
 }
 
-pub fn arch() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        "x86_64"
+#[derive(Clone, Debug)]
+pub struct Image {
+    pub version: String,
+    pub size: u64,
+    pub files: Vec<ImageFile>,
+}
+
+/// Manifest key for this host. Linux boots the virtio disks. The Mac app boots the VZ files.
+pub fn host_key() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => "mac-arm64",
+        ("macos", _) => "mac-x86_64",
+        ("windows", "aarch64") => "windows-arm64",
+        ("windows", _) => "windows-x86_64",
+        (_, "aarch64") => "linux-arm64",
+        _ => "linux-x86_64",
+    }
+}
+
+pub fn required_files() -> &'static [&'static str] {
+    match host_key() {
+        "mac-x86_64" | "mac-arm64" => &[
+            "kernel",
+            "preview5/seed.img",
+            "preview5/driver.img",
+            "preview5/phone-init-v1.img",
+            "preview5/phone-vz-v3.iso",
+        ],
+        _ => &[
+            "x86_64/vda.img",
+            "x86_64/vdb.img",
+            "x86_64/efi_vars.fd",
+            "x86_64/READY",
+        ],
     }
 }
 
@@ -62,18 +91,22 @@ pub fn installed_version() -> Option<String> {
 }
 
 pub fn image_path(version: &str) -> PathBuf {
-    root().join(version).join("image")
+    root().join(version)
 }
 
 pub fn image_ready() -> bool {
     let Some(version) = installed_version() else {
         return false;
     };
-    let path = image_path(&version);
-    let Ok(meta) = fs::metadata(&path) else {
+    let dir = image_path(&version);
+    if !dir.join("SHA256SUMS").is_file() {
         return false;
-    };
-    meta.is_file() && meta.len() > 0
+    }
+    required_files().iter().all(|name| {
+        fs::metadata(dir.join(name))
+            .map(|meta| meta.is_file() && meta.len() > 0)
+            .unwrap_or(false)
+    })
 }
 
 pub fn manifest_urls() -> (String, String) {
@@ -114,7 +147,7 @@ pub fn fetch_manifest() -> Result<Image, String> {
 pub fn parse_manifest(body: &[u8]) -> Result<Image, String> {
     let value: serde_json::Value =
         serde_json::from_slice(body).map_err(|_| "manifest bukan JSON".to_string())?;
-    if value.get("format").and_then(|v| v.as_u64()) != Some(1) {
+    if value.get("format").and_then(|v| v.as_u64()) != Some(2) {
         return Err("format manifest tidak dikenal".into());
     }
     let version = value
@@ -123,64 +156,105 @@ pub fn parse_manifest(body: &[u8]) -> Result<Image, String> {
         .filter(|s| safe_version(s))
         .ok_or_else(|| "versi manifest tidak sah".to_string())?
         .to_owned();
-    let arch = value
-        .get("arches")
-        .and_then(|v| v.get(arch()))
-        .ok_or_else(|| format!("manifest tidak memuat {}", arch()))?;
-    let size = arch
-        .get("size")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| "ukuran gambar tidak ada".to_string())?;
-    let sha256 = arch
-        .get("sha256")
-        .and_then(|v| v.as_str())
-        .filter(|s| s.len() == 64)
-        .ok_or_else(|| "sha256 gambar tidak ada".to_string())?
-        .to_ascii_lowercase();
-    let parts = arch
-        .get("parts")
+    let host = value
+        .get("hosts")
+        .and_then(|v| v.get(host_key()))
+        .ok_or_else(|| format!("manifest tidak memuat {}", host_key()))?;
+    let files = host
+        .get("files")
         .and_then(|v| v.as_array())
-        .ok_or_else(|| "daftar bagian tidak ada".to_string())?;
-    if parts.is_empty() {
-        return Err("daftar bagian kosong".into());
+        .ok_or_else(|| "daftar berkas tidak ada".to_string())?;
+    if files.is_empty() {
+        return Err("daftar berkas kosong".into());
     }
     let mut parsed = Vec::new();
     let mut total = 0u64;
-    for part in parts {
-        let url = part
-            .get("url")
+    for file in files {
+        let name = file
+            .get("name")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| "url bagian tidak ada".to_string())?
+            .filter(|s| safe_name(s))
+            .ok_or_else(|| "nama berkas tidak sah".to_string())?
             .to_owned();
-        if !fetch::allowed(&url) {
-            return Err("url bagian ditolak".into());
-        }
-        let part_size = part
+        let size = file
             .get("size")
             .and_then(|v| v.as_u64())
-            .ok_or_else(|| "ukuran bagian tidak ada".to_string())?;
-        let digest = part
+            .ok_or_else(|| "ukuran berkas tidak ada".to_string())?;
+        let sha256 = file
             .get("sha256")
             .and_then(|v| v.as_str())
             .filter(|s| s.len() == 64)
-            .ok_or_else(|| "sha256 bagian tidak ada".to_string())?
+            .ok_or_else(|| "sha256 berkas tidak ada".to_string())?
             .to_ascii_lowercase();
-        total = total.saturating_add(part_size);
-        parsed.push(Part {
-            url,
-            size: part_size,
-            sha256: digest,
+        let parts = file
+            .get("parts")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| "daftar bagian tidak ada".to_string())?;
+        if parts.is_empty() {
+            return Err("daftar bagian kosong".into());
+        }
+        let mut parsed_parts = Vec::new();
+        let mut part_total = 0u64;
+        for part in parts {
+            let url = part
+                .get("url")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "url bagian tidak ada".to_string())?
+                .to_owned();
+            if !fetch::allowed(&url) {
+                return Err("url bagian ditolak".into());
+            }
+            let part_size = part
+                .get("size")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| "ukuran bagian tidak ada".to_string())?;
+            let digest = part
+                .get("sha256")
+                .and_then(|v| v.as_str())
+                .filter(|s| s.len() == 64)
+                .ok_or_else(|| "sha256 bagian tidak ada".to_string())?
+                .to_ascii_lowercase();
+            part_total = part_total.saturating_add(part_size);
+            parsed_parts.push(Part {
+                url,
+                size: part_size,
+                sha256: digest,
+            });
+        }
+        if part_total != size {
+            return Err("jumlah ukuran bagian tidak sama dengan berkas".into());
+        }
+        total = total.saturating_add(size);
+        parsed.push(ImageFile {
+            name,
+            size,
+            sha256,
+            parts: parsed_parts,
         });
     }
-    if total != size {
-        return Err("jumlah ukuran bagian tidak sama dengan gambar".into());
+    for need in required_files() {
+        if !parsed.iter().any(|file| file.name == *need) {
+            return Err(format!("manifest tidak memuat {need}"));
+        }
     }
     Ok(Image {
         version,
-        size,
-        sha256,
-        parts: parsed,
+        size: total,
+        files: parsed,
     })
+}
+
+fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() < 180
+        && !name.starts_with('/')
+        && !name.contains('\\')
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '/'))
 }
 
 fn safe_version(version: &str) -> bool {
@@ -199,35 +273,41 @@ pub fn install(progress: &Arc<Progress>) -> Result<PathBuf, String> {
 pub fn install_image(image: &Image, progress: &Arc<Progress>) -> Result<PathBuf, String> {
     let dir = root().join(&image.version);
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let mut paths = Vec::new();
     let mut done_before = 0u64;
-    for (i, part) in image.parts.iter().enumerate() {
-        if progress.cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err("dibatalkan".into());
+    let mut sums = String::new();
+    for (file_index, file) in image.files.iter().enumerate() {
+        let mut paths = Vec::new();
+        for (i, part) in file.parts.iter().enumerate() {
+            if progress.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("dibatalkan".into());
+            }
+            let dest = dir.join(format!("part-{file_index}-{i}"));
+            let part_progress = Progress::new(part.size);
+            download_part(part, &dest, progress, done_before, &part_progress)?;
+            done_before += part.size;
+            paths.push(dest);
         }
-        let dest = dir.join(format!("part-{i}"));
-        let part_progress = Progress::new(part.size);
-        download_part(part, &dest, progress, done_before, &part_progress)?;
-        done_before += part.size;
-        paths.push(dest);
+        let dest = dir.join(&file.name);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        if paths.len() == 1 {
+            fs::rename(&paths[0], &dest).map_err(|e| e.to_string())?;
+        } else {
+            fetch::concat(&paths, &dest)?;
+            for path in &paths {
+                let _ = fs::remove_file(path);
+            }
+        }
+        fetch::check(&dest, file.size, &file.sha256)?;
+        sums.push_str(&format!("{}  {}\n", file.sha256, file.name));
     }
-    let dest = image_path(&image.version);
-    if paths.len() == 1 {
-        fs::rename(&paths[0], &dest).map_err(|e| e.to_string())?;
-    } else {
-        fetch::concat(&paths, &dest)?;
-    }
-    fetch::check(&dest, image.size, &image.sha256)?;
+    fs::write(dir.join("SHA256SUMS"), sums).map_err(|e| e.to_string())?;
     fs::write(root().join("current"), format!("{}\n", image.version)).map_err(|e| e.to_string())?;
-    fs::write(
-        dir.join("image.sha256"),
-        format!("{}  image\n", image.sha256),
-    )
-    .map_err(|e| e.to_string())?;
     progress
         .done
         .store(image.size, std::sync::atomic::Ordering::Relaxed);
-    Ok(dest)
+    Ok(dir)
 }
 
 fn download_part(
@@ -281,8 +361,8 @@ pub fn status_text() -> String {
         "belum"
     };
     format!(
-        "versi {version}\ngambar {image}\npeluncur {engine}\narsitektur {}",
-        arch()
+        "versi {version}\ngambar {image}\npeluncur {engine}\nhost {}",
+        host_key()
     )
 }
 
@@ -291,12 +371,15 @@ pub fn needs_download(manifest_version: &str) -> bool {
 }
 
 pub fn format_size(bytes: u64) -> String {
-    let mut digits = bytes.to_string();
-    let mut out = String::new();
-    while digits.len() > 3 {
-        let split = digits.len() - 3;
-        out = format!(".{}{}", &digits[split..], out);
-        digits.truncate(split);
+    let gib = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    let text = format!("{gib:.1}").replace('.', ",");
+    format!("± {text} GB")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn planned_size_reads_as_gigabytes() {
+        assert_eq!(super::format_size(super::PLANNED_SIZE), "± 2,7 GB");
     }
-    format!("{digits}{out} bita")
 }

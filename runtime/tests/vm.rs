@@ -138,56 +138,66 @@ fn vm_install_resumes_and_rejects_a_bad_digest() {
         .success());
     let payload = b"agentfone-vm-image-bytes-0123456789".repeat(40);
     let digest = sha256_hex(&payload);
-    let listener_base_placeholder = "BASE";
-    let _ = listener_base_placeholder;
-    // Bind first so the manifest can name the part URL.
-    let payload_for_server = payload.clone();
     let manifest_path = dir.join("vm-manifest.json");
     let sig_path = dir.join("vm-manifest.json.sig");
-
-    // Start a server that we will fill after we know the port: write files, then serve them.
+    let names = [
+        "x86_64/vda.img",
+        "x86_64/vdb.img",
+        "x86_64/efi_vars.fd",
+        "x86_64/READY",
+    ];
+    let file_json = |base: &str| {
+        names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                format!(
+                    "{{\"name\":\"{name}\",\"size\":{},\"sha256\":\"{digest}\",\"parts\":[{{\"url\":\"{base}/part-{index}\",\"size\":{},\"sha256\":\"{digest}\"}}]}}",
+                    payload.len(),
+                    payload.len()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
     let probe = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port();
     drop(probe);
     let base = format!("http://127.0.0.1:{port}");
+    let files_json = file_json(&base);
     let manifest = format!(
-        "{{\"format\":1,\"version\":\"test-1\",\"arches\":{{\"x86_64\":{{\"size\":{},\"sha256\":\"{digest}\",\"parts\":[{{\"url\":\"{base}/image.part\",\"size\":{},\"sha256\":\"{digest}\"}}]}},\"arm64\":{{\"size\":{},\"sha256\":\"{digest}\",\"parts\":[{{\"url\":\"{base}/image.part\",\"size\":{},\"sha256\":\"{digest}\"}}]}}}}}}",
-        payload.len(),
-        payload.len(),
-        payload.len(),
-        payload.len()
-    );
-    fs::write(&manifest_path, manifest.as_bytes()).unwrap();
-    sign(&manifest_path, &key, &sig_path);
-    let files = vec![
-        ("vm-manifest.json".into(), manifest.into_bytes()),
-        ("vm-manifest.json.sig".into(), fs::read(&sig_path).unwrap()),
-        ("image.part".into(), payload_for_server),
-    ];
-    // The helper binds its own port, so rewrite the manifest to that port.
-    let server = serve(files);
-    let manifest = format!(
-        "{{\"format\":1,\"version\":\"test-1\",\"arches\":{{\"x86_64\":{{\"size\":{},\"sha256\":\"{digest}\",\"parts\":[{{\"url\":\"{}/image.part\",\"size\":{},\"sha256\":\"{digest}\"}}]}},\"arm64\":{{\"size\":{},\"sha256\":\"{digest}\",\"parts\":[{{\"url\":\"{}/image.part\",\"size\":{},\"sha256\":\"{digest}\"}}]}}}}}}",
-        payload.len(),
-        server.base,
-        payload.len(),
-        payload.len(),
-        server.base,
-        payload.len()
+        "{{\"format\":2,\"version\":\"test-1\",\"hosts\":{{\"linux-x86_64\":{{\"files\":[{files_json}]}}}}}}"
     );
     fs::write(&manifest_path, manifest.as_bytes()).unwrap();
     sign(&manifest_path, &key, &sig_path);
     let server = serve(vec![
         ("vm-manifest.json".into(), manifest.into_bytes()),
         ("vm-manifest.json.sig".into(), fs::read(&sig_path).unwrap()),
-        ("image.part".into(), payload.clone()),
+        ("part-0".into(), payload.clone()),
+        ("part-1".into(), payload.clone()),
+        ("part-2".into(), payload.clone()),
+        ("part-3".into(), payload.clone()),
+    ]);
+    let files_json = file_json(&server.base);
+    let manifest = format!(
+        "{{\"format\":2,\"version\":\"test-1\",\"hosts\":{{\"linux-x86_64\":{{\"files\":[{files_json}]}}}}}}"
+    );
+    fs::write(&manifest_path, manifest.as_bytes()).unwrap();
+    sign(&manifest_path, &key, &sig_path);
+    let server = serve(vec![
+        ("vm-manifest.json".into(), manifest.into_bytes()),
+        ("vm-manifest.json.sig".into(), fs::read(&sig_path).unwrap()),
+        ("part-0".into(), payload.clone()),
+        ("part-1".into(), payload.clone()),
+        ("part-2".into(), payload.clone()),
+        ("part-3".into(), payload.clone()),
     ]);
 
     let home = dir.join("home");
     fs::create_dir_all(home.join(".agentfone/vm/test-1")).unwrap();
     // Leave a partial file so curl resumes with Range.
     fs::write(
-        home.join(".agentfone/vm/test-1/part-0.partial"),
+        home.join(".agentfone/vm/test-1/part-0-0.partial"),
         &payload[..20],
     )
     .unwrap();
@@ -206,8 +216,10 @@ fn vm_install_resumes_and_rejects_a_bad_digest() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let image = home.join(".agentfone/vm/test-1/image");
+    let image = home.join(".agentfone/vm/test-1/x86_64/vda.img");
     assert_eq!(fs::read(&image).unwrap(), payload);
+    assert!(home.join(".agentfone/vm/test-1/SHA256SUMS").is_file());
+    assert!(home.join(".agentfone/vm/test-1/x86_64/READY").is_file());
 
     let status = Command::new(env!("CARGO_BIN_EXE_agentfone"))
         .env("HOME", &home)
