@@ -9,3 +9,10 @@ class VZNodes(unittest.TestCase):
         for n in ['uinput','rfkill']:
             self.assertIn('devpath == "/dev/'+n+'"',added)
         self.assertNotIn('allow ',added)
+
+    def test_zram_deferred_without_deferring_boot_disks(self):
+        lines=Path('stage3/deferred/phone-nodes.patch').read_text().splitlines()
+        added=[line[1:].strip() for line in lines if line.startswith('+ ')]
+        self.assertEqual([line for line in added if '/dev/block' in line],
+                         ['if (block && devpath == "/dev/block/zram0") return;'])
+        self.assertNotIn('allow ', '\n'.join(added))
