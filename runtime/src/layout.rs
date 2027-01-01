@@ -70,7 +70,10 @@ impl Style<'_> {
             size: self.number("textSize").unwrap_or(14. * self.scaled),
             color: self.color("textColor").unwrap_or(0xff212121),
             background: self.color("background"),
-            src: self.text("src").filter(|path| path.ends_with(".png")),
+            src: self
+                .text("src")
+                .or_else(|| self.text("srcCompat"))
+                .filter(|path| path.ends_with(".png")),
             click: self.text("onClick"),
         }
     }
@@ -281,7 +284,14 @@ impl Style<'_> {
                 || parent("layout_constraintLeft_toLeftOf");
             let end = parent("layout_constraintEnd_toEndOf")
                 || parent("layout_constraintRight_toRightOf");
-            let x = if let Some([x, ..]) = sibling("layout_constraintEnd_toStartOf") {
+            let x = if let Some([x, _, sw, _]) = sibling("layout_constraintStart_toEndOf") {
+                if !end || st.number("layout_width")? != 0. {
+                    return None;
+                }
+                let x = x + sw + left;
+                width = right.checked_sub(x)?;
+                x
+            } else if let Some([x, ..]) = sibling("layout_constraintEnd_toStartOf") {
                 if !start || st.number("layout_width")? != 0. {
                     return None;
                 }
@@ -295,7 +305,9 @@ impl Style<'_> {
                     _ => return None,
                 }
             };
-            let y = if let Some([_, y, _, height]) = sibling("layout_constraintTop_toBottomOf") {
+            let y = if let Some([_, y, ..]) = sibling("layout_constraintTop_toTopOf") {
+                y + top
+            } else if let Some([_, y, _, height]) = sibling("layout_constraintTop_toBottomOf") {
                 y + height + top
             } else {
                 match (

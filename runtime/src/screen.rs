@@ -210,10 +210,42 @@ impl Frame {
                     self.ensure_glyph(digit, size)?;
                 }
             }
+            if v.text.contains(' ') {
+                self.ensure_glyph(' ', size)?;
+            }
             for a in v.text.chars() {
                 self.ensure_glyph(a, size)?;
             }
-            self.text(&v.text, size, v.rect, v.color & 0xffffff);
+            if v.text.contains(' ')
+                && v.text.is_ascii()
+                && !v.text.contains(['\n', '\t', '\r'])
+                && v.kind == "TextView"
+                && h >= 54
+                && v.text.len() > w / 8
+                && size == 14.
+            {
+                let mut row = 0;
+                let mut line = String::new();
+                for word in v.text.split_whitespace() {
+                    if !line.is_empty() && line.len() + 1 + word.len() > w / 8 {
+                        self.text(&line, size, [x, y + row * 18, w, 18], v.color & 0xffffff);
+                        row += 1;
+                        line.clear();
+                    }
+                    if row >= h / 18 {
+                        break;
+                    }
+                    if !line.is_empty() {
+                        line.push(' ')
+                    }
+                    line.push_str(word);
+                }
+                if !line.is_empty() {
+                    self.text(&line, size, [x, y + row * 18, w, 18], v.color & 0xffffff);
+                }
+            } else {
+                self.text(&v.text, size, v.rect, v.color & 0xffffff);
+            }
             // Retain only a small working set, never the full parsed font.
             if self.glyphs.len() > 256
                 || self.glyphs.values().map(|(_, v)| v.len()).sum::<usize>() > 256 * 1024

@@ -13,6 +13,8 @@ use std::{
     path::Path,
 };
 use zip::ZipArchive;
+const FAB: &str = "Landroid/support/design/widget/FloatingActionButton;";
+const BAR: &str = "Landroid/support/v7/widget/Toolbar;";
 const BUILDER: &str = "Landroid/support/v7/app/AlertDialog$Builder;";
 const ALERT: &str = "Landroid/support/v7/app/AlertDialog;";
 const OBJECT: &str = "Landroid/view/View;";
@@ -81,6 +83,8 @@ enum Reg {
     View(usize),
     New(String),
     Collection(std::rc::Rc<crate::boot::Instance>),
+    Context,
+    Toast(String),
     Listener,
     Builder,
     Pending(u32),
@@ -158,6 +162,8 @@ fn call_descriptor(d: &Dex, id: usize) -> Option<String> {
     Some(s)
 }
 struct App {
+    bar: Option<u32>,
+    fab: Option<u32>,
     statics: HashMap<usize, Reg>,
     incoming: Intent,
     launch: Option<(Intent, i32)>,
@@ -215,6 +221,8 @@ impl App {
             }
         }
         let mut app = Self {
+            bar: None,
+            fab: None,
             statics: static_values(d, d.u32(c + 28)?, &ids)?,
             incoming: Intent::default(),
             launch: None,
@@ -391,7 +399,10 @@ impl App {
                         .insert(key, (*id, d.ty(d.u16(field + 2)?)?.into()));
                 }
                 0x1f if matches!(r.get(a)?, Reg::Pending(_)) => {
-                    if !matches!(d.ty(word()?)?, VIEW | "Landroid/widget/EditText;") {
+                    if !matches!(
+                        d.ty(word()?)?,
+                        VIEW | "Landroid/widget/EditText;" | BAR | FAB
+                    ) {
                         return None;
                     }
                 }
@@ -444,6 +455,15 @@ impl App {
                     };
                     const INTENT: &str = "Landroid/content/Intent;";
                     match (op,owner,sig.as_str(),hi,&first,&second,third){
+                     (0x6e,o,"setSupportActionBar(Landroid/support/v7/widget/Toolbar;)V",2,Reg::This,Reg::Pending(id),_) if o==self.owner=>{self.bar=Some(*id);continue},
+                     (0x6e,FAB,"setOnClickListener(Landroid/view/View$OnClickListener;)V",2,Reg::Pending(id),Reg::Listener,_)=>{self.fab=Some(*id);continue},
+                     (0x6e,o,"getString(I)Ljava/lang/String;",2,Reg::This,Reg::Int(id),_) if o==self.owner=>{result=Some(Reg::Text(self.strings.as_ref()?.string(*id as u32)?.into()));continue},
+                     (0x6e,o,"getApplicationContext()Landroid/content/Context;",1,Reg::This,_,_) if o==self.owner=>{result=Some(Reg::Context);continue},
+                     (0x71,"Landroid/widget/Toast;","makeText(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;",3,Reg::Context,Reg::Text(text),Reg::Int(_))=>{result=Some(Reg::Toast(text.clone()));continue},
+                     (0x6e,"Landroid/widget/Toast;","show()V",1,Reg::Toast(text),_,_)=>{
+                        if self.widgets.last()?.kind=="Toast" {self.widgets.pop();}
+                        self.widgets.push(Widget{kind:"Toast".into(),rect:[16,H-74,W-32,48],text:text.clone(),size:14.,color:0xffffffff,background:Some(0xff303030),id:0,src:None,click:None});continue},
+                     (0x6e,o,_,2,Reg::This,Reg::Text(s),_) if o==self.owner && matches!(d.method(id)?,(_,_,"Ljava/lang/String;"))=>{self.run(d,d.method(id)?.1,"Ljava/lang/String;",Reg::Text(s.clone()),depth+1,fuel)?;continue},
                      (0x71,"Landroid/util/Log;","d(Ljava/lang/String;Ljava/lang/String;)I",2,Reg::Text(_),Reg::Text(_),_)=>continue,
                      (0x70,INTENT,"<init>(Landroid/content/Context;Ljava/lang/Class;)V",3,Reg::New(t),Reg::This,Reg::Class(target)) if t==INTENT=>{r[args&15]=Reg::Intent(Intent{target:Some(target),..Default::default()});continue},
                      (0x70,INTENT,"<init>()V",1,Reg::New(t),_,_) if t==INTENT=>{r[args&15]=Reg::Intent(Intent::default());continue},
@@ -625,7 +645,10 @@ impl Session<'_> {
             .app
             .widgets
             .iter()
-            .filter(|w| w.kind == "TextView" || (w.kind == "EditText" && !w.text.is_empty()))
+            .filter(|w| {
+                matches!(w.kind.as_str(), "TextView" | "Toast")
+                    || (w.kind == "EditText" && !w.text.is_empty())
+            })
             .map(|v| self.getter.run(&v.text))
             .collect::<Option<Vec<_>>>()?;
         let labels: Vec<_> = self.app.widgets.iter().map(|w| w.text.clone()).collect();
@@ -742,6 +765,59 @@ impl Session<'_> {
     }
 }
 type Images = HashMap<String, Vec<u8>>;
+fn coordinator(
+    root: &Node,
+    res: &Resources,
+    z: &mut ZipArchive<File>,
+    bar: u32,
+    fab: u32,
+) -> Option<Vec<Widget>> {
+    let find = |name: &str| root.children.iter().find(|n| n.name == name);
+    let toolbar = find("android.support.design.widget.AppBarLayout")?
+        .children
+        .iter()
+        .find(|n| n.name == "android.support.v7.widget.Toolbar")?;
+    if toolbar.attrs.get("id") != Some(&Value::Ref(bar))
+        || find("android.support.design.widget.FloatingActionButton")?
+            .attrs
+            .get("id")
+            != Some(&Value::Ref(fab))
+    {
+        return None;
+    }
+    let Value::Ref(id) = find("include")?.attrs.get("layout")? else {
+        return None;
+    };
+    let inner = resources::xml(&entry(z, res.string(*id)?)?)?;
+    let mut widgets = layout::inflate(&inner, res, W, H - 56, 1., 1.)?;
+    for v in &mut widgets {
+        v.rect[1] += 56;
+        if v.kind == "TextView" && v.rect[2] > 0 && v.text.len() > v.rect[2] / 8 {
+            v.rect[3] = 54;
+            v.rect[1] = v.rect[1].saturating_sub(20);
+        }
+    }
+    widgets.push(Widget {
+        kind: "Toolbar".into(),
+        rect: [0, 0, W, 56],
+        id: bar,
+        size: 18.,
+        color: 0xffffffff,
+        background: Some(0xff3949ab),
+        text: {
+            let manifest = resources::xml(&entry(z, "AndroidManifest.xml")?)?;
+            let application = manifest.children.iter().find(|n| n.name == "application")?;
+            match application.attrs.get("label") {
+                Some(Value::Ref(id)) => res.string(*id)?.into(),
+                Some(Value::Text(s)) => s.clone(),
+                _ => String::new(),
+            }
+        },
+        click: None,
+        src: None,
+    });
+    Some(widgets)
+}
 fn create(
     d: &Dex,
     owner: String,
@@ -756,7 +832,11 @@ fn create(
     let res = Resources::parse(&entry(z, "resources.arsc")?)?;
     let path = res.string(app.layout?)?;
     let root = resources::xml(&entry(z, path)?)?;
-    app.widgets = layout::inflate(&root, &res, W, H, 1., 1.)?;
+    app.widgets = if root.name == "android.support.design.widget.CoordinatorLayout" {
+        coordinator(&root, &res, z, app.bar?, app.fab?)?
+    } else {
+        layout::inflate(&root, &res, W, H, 1., 1.)?
+    };
     let mut images = HashMap::new();
     for w in &app.widgets {
         if let Some(path) = &w.src {
@@ -769,7 +849,7 @@ fn create(
             return None;
         }
     }
-    if d.0.windows(BUILDER.len()).any(|s| s == BUILDER.as_bytes()) {
+    if app.bar.is_some() || d.0.windows(BUILDER.len()).any(|s| s == BUILDER.as_bytes()) {
         app.strings = Some(res)
     } else {
         drop(res)
