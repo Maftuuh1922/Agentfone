@@ -96,7 +96,7 @@ Keeping layout containers for the `dump_ui` tree did not change this noticeably.
 
 ### Using Agentfone with an MCP client
 
-`--mcp` lets a local MCP client open apps, read the screen, tap, type and press keys, without a window. Put the APKs in a directory and add the runtime to the client as a stdio server. Most clients accept this form; the name of the file depends on the client:
+`--mcp` lets a local MCP client open apps, read the screen, tap, swipe, scroll, long-press, type and press keys, without a window. Put the APKs in a directory and add the runtime to the client as a stdio server. Most clients accept this form; the name of the file depends on the client:
 
 ```json
 {
@@ -109,7 +109,7 @@ Keeping layout containers for the `dump_ui` tree did not change this noticeably.
 }
 ```
 
-The last argument can also be a single APK, which then opens at once. A typical session is `list_apps`, `launch_app`, `dump_ui`, `tap` on the center of a view, `type_text` if it is a text field, then `dump_ui` or `screenshot` to see the result. The tools are `list_apps`, `launch_app`, `dump_ui`, `screenshot`, `tap`, `type_text` and `press_key`. See [the design](../docs/mcp-design.md) for their arguments and limits.
+The last argument can also be a single APK, which then opens at once. A typical session is `list_apps`, `launch_app`, `dump_ui`, `tap` on the center of a view, `type_text` if it is a text field, then `dump_ui` or `screenshot` to see the result. The tools are `list_apps`, `launch_app`, `dump_ui`, `screenshot`, `tap`, `type_text`, `press_key`, `swipe`, `scroll` and `long_press`. See [the design](../docs/mcp-design.md) for their arguments and limits.
 
 If the client reports that the server failed to start, run the same command in a terminal. Waiting silently for input means that it works. Skipped APKs are named on stderr. Use trusted APKs only, as everywhere in this runtime. Listed apps are not all supported; `launch_app` says so when one cannot start.
 
@@ -117,6 +117,7 @@ To run the end-to-end tests, set `TWO_APK` and `DIALOG_APK` to the TwoActivities
 
 ```sh
 export FRAMEWORK=/absolute/path/to/framework.jar COURT_APK="$COURT" TWO_APK=... DIALOG_APK=...
+# GESTURES_APK defaults to target/gestures.apk, which test.sh and xml.sh build.
 cargo test --locked --test mcp -- --ignored
 ```
 

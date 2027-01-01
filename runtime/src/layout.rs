@@ -1,5 +1,9 @@
 //! Measure decoded XML nodes, then emit widgets in paint order.
-use crate::resources::{Node, Resources, Value};
+use crate::{
+    resources::{Node, Resources, Value},
+    screen::{H, W},
+};
+use std::ops::Range;
 #[derive(Debug, Clone)]
 pub struct Widget {
     pub kind: String,
@@ -33,6 +37,57 @@ pub enum Shape {
 pub struct Screen {
     pub widgets: Vec<Widget>,
     pub tree: Vec<Branch>,
+    /// Outer ones first.
+    pub scrolls: Vec<Scroll>,
+}
+/// A view that scrolls along one axis. Its content is laid out in full, and
+/// rectangles inside it stay as if the offset were zero.
+pub struct Scroll {
+    pub branch: usize,
+    /// What moves with it, in the tree and in the widget list.
+    pub branches: Range<usize>,
+    pub widgets: Range<usize>,
+    pub axis: usize,
+    pub view: [usize; 4],
+    pub at: usize,
+    pub max: usize,
+}
+/// How layout coordinates map to the screen below some scrolling views.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Port {
+    pub shift: [usize; 2],
+    /// Visible [left, top, right, bottom], in layout coordinates.
+    pub clip: [usize; 4],
+}
+impl Port {
+    pub fn new<'a>(scrolls: impl Iterator<Item = &'a Scroll>) -> Self {
+        let mut shift = [0; 2];
+        // Clip stays in layout coordinates. A scroll moves the visible window
+        // down by its offset, after the viewport itself has been clipped.
+        let mut clip = [0, 0, W, H];
+        for s in scrolls {
+            for i in 0..2 {
+                clip[i] = clip[i].max(s.view[i]);
+                clip[i + 2] = clip[i + 2].min(s.view[i] + s.view[i + 2]);
+            }
+            shift[s.axis] += s.at;
+            clip[s.axis] += s.at;
+            clip[s.axis + 2] += s.at;
+        }
+        Self { shift, clip }
+    }
+    /// The visible part of a rectangle, still in layout coordinates.
+    pub fn cut(&self, [x, y, w, h]: [usize; 4]) -> Option<[usize; 4]> {
+        let [left, top, right, bottom] = self.clip;
+        let (l, t) = (x.max(left), y.max(top));
+        let (r, b) = ((x + w).min(right), (y + h).min(bottom));
+        (l < r && t < b).then(|| [l, t, r - l, b - t])
+    }
+    /// The visible part of a rectangle on screen.
+    pub fn show(&self, rect: [usize; 4]) -> Option<[usize; 4]> {
+        let [x, y, w, h] = self.cut(rect)?;
+        Some([x - self.shift[0], y - self.shift[1], w, h])
+    }
 }
 impl Screen {
     fn add(&mut self, parent: Option<usize>, enabled: bool, view: Shape) -> Option<usize> {
@@ -167,6 +222,8 @@ struct View {
     weight: f32,
     gravity: i32,
     enabled: bool,
+    scroll: Option<usize>,
+    stretch: bool,
 }
 impl Style<'_> {
     fn edges(&self, prefix: &str) -> Insets {
@@ -220,9 +277,18 @@ impl Style<'_> {
                 | "Button"
                 | "EditText"
                 | "ImageView"
+                | "ScrollView"
+                | "NestedScrollView"
+                | "HorizontalScrollView"
+                | "ListView"
         ) {
             return None;
         }
+        let scroll = match widget.kind.as_str() {
+            "ScrollView" | "NestedScrollView" | "ListView" => Some(1),
+            "HorizontalScrollView" => Some(0),
+            _ => None,
+        };
         let axis = (widget.kind == "LinearLayout").then(|| {
             usize::from(
                 matches!(self.get("orientation"), Some(Value::Int(1)))
@@ -245,6 +311,12 @@ impl Style<'_> {
             }
             children.push(child);
         }
+        let axis = if widget.kind == "ListView" {
+            children = self.rows()?;
+            Some(1)
+        } else {
+            axis
+        };
         // Approximate intrinsic sizes: the layout layer has no glyph or bitmap metrics.
         let lines = widget.text.lines();
         let width =
@@ -292,7 +364,61 @@ impl Style<'_> {
             gravity: self.gravity("gravity"),
             align: self.gravity("layout_gravity"),
             enabled: self.enabled(),
+            scroll,
+            stretch: matches!(self.get("fillViewport"), Some(Value::Int(n)) if n != 0),
         })
+    }
+    /// A list filled from android:entries, which Android shows with
+    /// simple_list_item_1. Lists filled by code need an adapter.
+    fn rows(&self) -> Option<Vec<View>> {
+        if !self.node.children.is_empty() {
+            return None;
+        }
+        if !self.node.attrs.contains_key("entries") {
+            return Some(vec![]);
+        }
+        let Value::List(items) = self.get("entries")? else {
+            return None;
+        };
+        let none = Insets {
+            before: [0.; 2],
+            after: [0.; 2],
+        };
+        let row = |item: &Value| {
+            let text = match item {
+                Value::Ref(id) => (self.resolve)(*id)?,
+                item => item.clone(),
+            };
+            let Value::Text(text) = text else {
+                return None;
+            };
+            Some(View {
+                widget: Widget {
+                    kind: "TextView".into(),
+                    id: 0x01020014,
+                    rect: [0; 4],
+                    text,
+                    size: 16. * self.scaled,
+                    color: 0xff212121,
+                    background: None,
+                    src: None,
+                    click: None,
+                },
+                children: vec![],
+                pad: none,
+                margin: none,
+                size: [0., 48. * self.density],
+                fill: [true, false],
+                align: 0,
+                axis: None,
+                weight: 0.,
+                gravity: 0,
+                enabled: true,
+                scroll: None,
+                stretch: false,
+            })
+        };
+        items.iter().map(row).collect()
     }
     // Flat, parent-aligned children with backward sibling anchors only.
     fn constraints(&self, w: usize, h: usize) -> Option<Screen> {
@@ -421,14 +547,65 @@ impl View {
             inner[i] = (length - self.pad.total(i)).max(0.);
             pos[i] += self.pad.before[i];
         }
-        let painted = (self.axis.is_none() && self.widget.kind != "FrameLayout")
+        let plain = self.scroll.is_some() || self.widget.kind == "FrameLayout";
+        let painted = (self.axis.is_none() && !plain)
             || self.widget.background.is_some()
             || self.widget.click.is_some();
         let this = if painted {
-            out.paint(parent, self.enabled, self.widget)
+            out.paint(parent, self.enabled, self.widget.clone())
         } else {
-            out.contain(parent, self.enabled, self.widget)
+            out.contain(parent, self.enabled, self.widget.clone())
         };
+        let scroll = out.scrolls.len();
+        let scrolling = self.scroll.is_some();
+        if let Some(axis) = self.scroll {
+            let lengths = self
+                .children
+                .iter()
+                .map(|c| c.size[axis] + c.margin.total(axis));
+            let content = if self.axis.is_some() {
+                lengths.sum()
+            } else {
+                lengths.fold(0., f32::max)
+            };
+            let full = if self.stretch {
+                content.max(inner[axis])
+            } else {
+                content
+            };
+            for child in &mut self.children {
+                child.fill[axis] = false;
+                if self.stretch {
+                    child.size[axis] = full - child.margin.total(axis);
+                }
+            }
+            // Rows are as wide as the list, which wrap_content would otherwise leave empty.
+            if self.widget.kind == "ListView" {
+                for child in &mut self.children {
+                    child.fill[0] = true;
+                }
+            }
+            let start = pos.map(|p| p.round() as usize);
+            let size = [0, 1].map(|i| (pos[i] + inner[i]).round() as usize - start[i]);
+            out.scrolls.push(Scroll {
+                branch: out.tree.len() - 1,
+                branches: out.tree.len()..0,
+                widgets: out.widgets.len()..0,
+                axis,
+                view: [start[0], start[1], size[0], size[1]],
+                at: 0,
+                max: (full - inner[axis]).max(0.).round() as usize,
+            });
+            inner[axis] = full;
+        }
+        self.arrange(pos, inner, this, out);
+        if scrolling {
+            let (branches, widgets) = (out.tree.len(), out.widgets.len());
+            out.scrolls[scroll].branches.end = branches;
+            out.scrolls[scroll].widgets.end = widgets;
+        }
+    }
+    fn arrange(self, mut pos: Pair, mut inner: Pair, this: Option<usize>, out: &mut Screen) {
         let Some(main) = self.axis else {
             for child in self.children {
                 child.place(pos, inner, this, out);
@@ -438,7 +615,8 @@ impl View {
         let cross = 1 - main;
         let weight: f32 = self.children.iter().map(|c| c.weight).sum();
         let mut spare = inner[main];
-        for child in &mut self.children {
+        let mut children = self.children;
+        for child in &mut children {
             if child.fill[main] {
                 child.size[main] = (inner[main] - child.margin.total(main)).max(0.);
                 child.fill[main] = false;
@@ -448,7 +626,7 @@ impl View {
         if weight == 0. {
             pos[main] += offset(self.gravity, main, spare.max(0.));
         }
-        for mut child in self.children {
+        for mut child in children {
             if child.weight > 0. {
                 child.size[main] = (child.size[main] + spare * (child.weight / weight)).max(0.);
             }
@@ -465,12 +643,30 @@ impl View {
         }
     }
 }
-/// Topmost button, editor or explicit XML click target. Decorative views pass through.
-pub fn hit(widgets: &[Widget], x: usize, y: usize) -> Option<usize> {
-    widgets.iter().rposition(|w| {
-        let [left, top, width, height] = w.rect;
-        w.clickable() && x >= left && y >= top && x - left < width && y - top < height
+/// Screen rectangle of a widget, or None when scrolling has moved it out of view.
+pub fn shown(scrolls: &[Scroll], index: usize, rect: [usize; 4]) -> Option<[usize; 4]> {
+    Port::new(scrolls.iter().filter(|s| s.widgets.contains(&index))).show(rect)
+}
+fn covers(scrolls: &[Scroll], index: usize, rect: [usize; 4], x: usize, y: usize) -> bool {
+    shown(scrolls, index, rect).is_some_and(|[left, top, width, height]| {
+        x >= left && y >= top && x - left < width && y - top < height
     })
+}
+/// Topmost button, editor or explicit XML click target. Decorative views pass through.
+pub fn hit(widgets: &[Widget], scrolls: &[Scroll], x: usize, y: usize) -> Option<usize> {
+    widgets
+        .iter()
+        .enumerate()
+        .rfind(|(i, w)| w.clickable() && covers(scrolls, *i, w.rect, x, y))
+        .map(|(i, _)| i)
+}
+/// Topmost painted view under the point, clickable or not.
+pub fn under(widgets: &[Widget], scrolls: &[Scroll], x: usize, y: usize) -> Option<usize> {
+    widgets
+        .iter()
+        .enumerate()
+        .rfind(|(i, w)| w.rect[2] > 0 && w.rect[3] > 0 && covers(scrolls, *i, w.rect, x, y))
+        .map(|(i, _)| i)
 }
 #[cfg(test)]
 mod tests {
@@ -556,6 +752,65 @@ mod tests {
         ];
         assert_eq!(shape, expected);
         assert!(matches!(&s.tree[1].view, Shape::Container(w) if w.rect == [0, 0, 50, 20]));
+    }
+    #[test]
+    fn scrolled_content_is_clipped_and_shifted() {
+        for kind in ["ScrollView", "android.support.v4.widget.NestedScrollView"] {
+            let item = || {
+                let size = [("layout_width", Int(-1)), ("layout_height", Int(80))];
+                node("Button", &size, vec![])
+            };
+            let column = node(
+                "LinearLayout",
+                &[("orientation", Int(1))],
+                vec![item(), item(), item()],
+            );
+            let root = node(kind, &[("padding", Int(10))], vec![column]);
+            let mut s = screen(&root).unwrap();
+            // 240 rows of content in a viewport of 100 - 2 * 10.
+            assert_eq!(s.widgets[2].rect, [10, 170, 100, 80]);
+            let area = &mut s.scrolls[0];
+            assert_eq!((area.view, area.max), ([10, 10, 100, 80], 160));
+            assert_eq!((&area.widgets, &area.branches), (&(0..3), &(1..5)));
+            let show =
+                |s: &Screen| [0, 1, 2].map(|i| Port::new(s.scrolls.iter()).show(s.widgets[i].rect));
+            assert_eq!(show(&s), [Some([10, 10, 100, 80]), None, None]);
+            s.scrolls[0].at = 110;
+            let partly = [None, Some([10, 10, 100, 50]), Some([10, 60, 100, 30])];
+            assert_eq!(show(&s), partly);
+        }
+    }
+    #[test]
+    fn nested_scrolls_clip_to_both_and_lists_make_rows() {
+        let list = |items: &[&str]| {
+            let items = items.iter().map(|s| Text(s.to_string())).collect();
+            node(
+                "ListView",
+                &[
+                    ("entries", List(items)),
+                    ("layout_width", Int(120)),
+                    ("layout_height", Int(60)),
+                ],
+                vec![],
+            )
+        };
+        let wide = node(
+            "LinearLayout",
+            &[("layout_width", Int(300)), ("layout_height", Int(200))],
+            vec![list(&["a", "b"])],
+        );
+        let mut s = screen(&node("HorizontalScrollView", &[], vec![wide])).unwrap();
+        let (outer, inner) = (&s.scrolls[0], &s.scrolls[1]);
+        assert_eq!((outer.axis, outer.max), (0, 180));
+        // Two rows of 48 units at density 2.
+        assert_eq!((inner.axis, inner.max), (1, 132));
+        assert_eq!(s.widgets[1].text, "b");
+        (s.scrolls[0].at, s.scrolls[1].at) = (0, 100);
+        let port = Port::new(s.scrolls.iter());
+        assert_eq!(port.show([0, 96, 40, 96]), Some([0, 0, 40, 60]));
+        s.scrolls[0].at = 30;
+        let port = Port::new(s.scrolls.iter());
+        assert_eq!(port.show([0, 96, 40, 96]), Some([0, 0, 10, 60]));
     }
     #[test]
     fn vertical_weights_share_space_after_margins() {
@@ -644,11 +899,11 @@ mod tests {
             .remove(0),
         );
         v.push(layout(&node("ImageView", &[], vec![])).unwrap().remove(0));
-        assert_eq!(hit(&v, 0, 0), Some(1));
-        assert_eq!(hit(&v, 9, 19), Some(1));
-        assert_eq!(hit(&v, 10, 19), Some(0));
-        assert_eq!(hit(&v, 9, 20), Some(0));
-        assert_eq!(hit(&v, 120, 99), None);
+        assert_eq!(hit(&v, &[], 0, 0), Some(1));
+        assert_eq!(hit(&v, &[], 9, 19), Some(1));
+        assert_eq!(hit(&v, &[], 10, 19), Some(0));
+        assert_eq!(hit(&v, &[], 9, 20), Some(0));
+        assert_eq!(hit(&v, &[], 120, 99), None);
     }
     #[test]
     fn constraints_place_button_below_label() {

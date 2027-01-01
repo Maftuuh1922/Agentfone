@@ -10,7 +10,7 @@ target/release/phone-runtime --mcp "$FRAMEWORK" "$APPS"
 
 ## Status
 
-All seven tools are implemented: `list_apps`, `launch_app`, `dump_ui`, `screenshot`, `tap`, `type_text` and `press_key`. They are tested end to end with CourtCounter, TwoActivities and DialogForAlert. Other apps work only as far as the runtime supports them.
+Ten tools are implemented: `list_apps`, `launch_app`, `dump_ui`, `screenshot`, `tap`, `type_text`, `press_key`, `swipe`, `scroll` and `long_press`. They are tested end to end with CourtCounter, TwoActivities, DialogForAlert and a small gestures fixture. Other apps work only as far as the runtime supports them.
 
 ## Process model
 
@@ -68,6 +68,8 @@ No arguments. Returns `foreground` and `roots`, a list of view trees. This is on
   "text": "0",
   "bounds": {"x": 0, "y": 43, "width": 180, "height": 81},
   "clickable": false,
+  "long_clickable": false,
+  "scrollable": false,
   "enabled": true,
   "focused": false,
   "children": []
@@ -76,9 +78,12 @@ No arguments. Returns `foreground` and `roots`, a list of view trees. This is on
 
 - The first root is the layout of the current screen, including containers that are not painted. Later siblings and later roots are on top.
 - A toast is a root of class `Toast`. An open dialog is the last root, of class `AlertDialog`. The runtime draws both itself, so their structure is not the one Android would show.
-- Views with no size are left out. That includes views the app has hidden.
+- Views with no size are left out. That includes views the app has hidden, and views that scrolling has moved completely out of their viewport.
+- `bounds` is the visible rectangle on screen. A view that is only partly inside a scrolling viewport is clipped to that viewport.
 - `class` is the class name without its package. `id` is the resource entry name, the hexadecimal resource ID if the name is unknown, or null if the view has none.
 - `clickable` says whether a tap can reach the view. Views behind an open dialog are not clickable.
+- `long_clickable` is true when the view has an `OnLongClickListener`.
+- `scrollable` is true when the view can still scroll.
 - `enabled` comes from the layout. A disabled view takes the tap but does nothing, as on Android.
 - `focused` marks the text field that receives `type_text`.
 
@@ -92,7 +97,7 @@ No arguments. Returns one `image/png` content block with the current framebuffer
 
 Takes integers `x` (0 to 359) and `y` (0 to 639). Returns `{"target": view}` with the clickable view at that point as it was before the tap, without its children, or `{"target": null}`. Call `dump_ui` or `screenshot` to see the result.
 
-The runtime dispatches a press. There is no long press, swipe or multi-touch.
+A tap is a touch down and up on the same pixel. There is no multi-touch.
 
 ### type_text
 
@@ -112,9 +117,29 @@ Takes `key`. Returns `foreground` and the `focused` view, which may be null.
 | `backspace` | Deletes the last character of the focused field. |
 
 - On the home screen `back` and `home` do nothing.
-- An app that overrides `onBackPressed` gets an error for `back`, unless a dialog is open. Its code is not run, and the default is not applied in its place.
+- If the current Activity overrides `onBackPressed`, that method runs first. The default above happens only when the override calls `super.onBackPressed()` or `finish()`. An override that does neither keeps the screen. On the first screen, `super.onBackPressed()` leaves the app loaded, the same as the default. `finish()` on the first screen unloads the app. This follows the older Android rule. Apps that target API 36 or later do not get `onBackPressed` on a real device unless they opt out; this runtime still calls the override.
 - `enter` never inserts a line break, not even in a field that Android would treat as multi-line, and it does not run editor actions. The runtime draws text fields as a single line.
 - Focus is cleared after `back` closes a dialog or a screen.
+
+### swipe
+
+Takes `x1`, `y1`, `x2`, `y2` and `duration_ms` (0 to 10000). Returns `foreground`.
+
+The runtime sends `MotionEvent` down, then moves about every 16 ms, then up. The times come from `duration_ms`; the call does not wait that long. A pointer that stays inside 8 pixels does not scroll. Past that, the innermost scrolling view on the axis of the drag takes the gesture, the view under the finger gets a cancel, and the content moves with the finger. There is no fling. While a dialog is open, `swipe` is refused.
+
+`getX` and `getY` are relative to the view that receives the event. `getRawX` and `getRawY` are screen pixels.
+
+### scroll
+
+Takes `direction` (`up`, `down`, `left` or `right`) and `amount` in pixels (1 to 10000). Optional `x` and `y` choose the point; they default to the center of the screen. Returns `scrolled`, the pixels actually moved, and `remaining`, the pixels still available in that direction.
+
+`down` and `right` reveal content further in that direction. The runtime picks the innermost `ScrollView`, `NestedScrollView`, `ListView` or `HorizontalScrollView` under the point that can still move on that axis. A `ListView` is filled from `android:entries`. A list filled only from code is not shown. If nothing under the point can scroll that way, or a dialog is open, the call is refused.
+
+### long_press
+
+Takes either `x` and `y`, or `id`. `duration_ms` defaults to 500 and must be from 400 to 10000. The Android long-press timeout used here is 400 ms. Returns `target`, the view under the point, and `handled`.
+
+`handled` is true when the view's `OnLongClickListener` returned true. In that case the release does not click. If the listener returns false, or there is none, the release still clicks, as on Android. An `id` that is missing, ambiguous, or scrolled out of view is refused. While a dialog is open, `long_press` is refused.
 
 ## Errors
 
@@ -143,10 +168,10 @@ Unit tests in `mcp.rs` and `layout.rs` cover both protocol generations, malforme
 - CourtCounter: listed, launched, and its Team A score found inside the column of that team. Tapping "+3 Points" changes the score from 0 to 3 and changes the screenshot. The score survives `back` and `home`. Reset restores the first screenshot exactly.
 - TwoActivities: text is typed, corrected and sent to the second screen. `back` cancels that screen, and a second attempt returns a reply. Switching apps starts the other one fresh.
 - DialogForAlert: `back` closes the dialog first and leaves the app only when pressed again.
+- Gestures fixture (`runtime/gestures`, built by `xml.sh`): a long press that returns true does not click, a long press that returns false still clicks, a swipe is delivered as touch events, and `scroll` moves a `ScrollView`, a `ListView` and a `HorizontalScrollView`. The first `back` runs the app override and stays; the second calls `super` and leaves.
 
 ## Next steps
 
-1. Apps that handle back themselves.
-2. Swipe and scrolling, once the runtime has a view that scrolls.
-3. Multi-line fields and text beyond ASCII.
-4. One app shared by a window and MCP.
+1. Multi-line fields and text beyond ASCII.
+2. One app shared by a window and MCP.
+3. Lists filled by an adapter, and a fling after a swipe.

@@ -280,3 +280,101 @@ fn back_closes_a_dialog_first() {
     assert!(phone.press("back")["foreground"].is_null());
     phone.close();
 }
+
+const GESTURES: &str = "dev.lab.gestures";
+
+fn gestures() -> std::path::PathBuf {
+    std::env::var_os("GESTURES_APK")
+        .map(Into::into)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("target/gestures.apk"))
+}
+fn center(view: &Value) -> (u64, u64) {
+    let b = |key: &str| view["bounds"][key].as_u64().unwrap();
+    (b("x") + b("width") / 2, b("y") + b("height") / 2)
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and the gestures fixture from xml.sh"]
+fn swipe_scroll_long_press_and_app_back() {
+    let apk = gestures();
+    let mut phone = Client::start(&apk);
+    assert_eq!(phone.view("id", "status")["text"], "ready");
+
+    // A long click that returns true does not also click.
+    let hold = phone.view("id", "hold");
+    assert_eq!(hold["long_clickable"], true);
+    let (x, y) = center(&hold);
+    let held = phone.call("long_press", json!({"x": x, "y": y, "duration_ms": 500}));
+    assert_eq!(held["handled"], true);
+    assert_eq!(held["target"]["id"], "hold");
+    assert_eq!(phone.view("id", "status")["text"], "held");
+
+    // Returning false lets the release click through.
+    let passed = phone.call("long_press", json!({"id": "pass"}));
+    assert_eq!(passed["handled"], false);
+    assert_eq!(phone.view("id", "status")["text"], "clicked");
+    assert!(phone
+        .refused("long_press", json!({"id": "pass", "duration_ms": 200}))
+        .contains("400"));
+
+    // The pad records the last touch. A drag leaves it on up, after several moves.
+    let pad = phone.view("id", "pad");
+    let (x, y) = center(&pad);
+    phone.call(
+        "swipe",
+        json!({"x1": x, "y1": y, "x2": x + 40, "y2": y, "duration_ms": 200}),
+    );
+    let log = phone.view("id", "log")["text"].as_str().unwrap().to_owned();
+    let parts: Vec<_> = log.split(' ').collect();
+    assert_eq!(parts[0], "1", "{log}");
+    assert!(parts[3].parse::<u32>().unwrap() >= 1, "{log}");
+
+    let inner = phone.view("id", "inner");
+    assert_eq!(inner["scrollable"], true);
+    let (x, y) = center(&inner);
+    let moved = phone.call(
+        "scroll",
+        json!({"direction": "down", "amount": 40, "x": x, "y": y}),
+    );
+    assert_eq!(moved["scrolled"], 40);
+    let inner = phone.view("id", "inner");
+    let texts: Vec<_> = children(&inner["children"][0])
+        .iter()
+        .map(|v| v["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(texts.first().copied(), Some("Inner 2"));
+    assert!(!texts.contains(&"Inner 1"));
+
+    let list = phone.view("id", "list");
+    let (x, y) = center(&list);
+    let moved = phone.call(
+        "scroll",
+        json!({"direction": "down", "amount": 50, "x": x, "y": y}),
+    );
+    assert_eq!(moved["scrolled"], 50);
+    let rows: Vec<_> = children(&phone.view("id", "list"))
+        .iter()
+        .map(|v| v["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(rows.first().map(String::as_str), Some("Row 2"));
+
+    let across = phone.view("id", "across");
+    let (x, y) = center(&across);
+    let before = phone.view("text", "Middle")["bounds"]["x"]
+        .as_u64()
+        .unwrap();
+    phone.call(
+        "scroll",
+        json!({"direction": "right", "amount": 80, "x": x, "y": y}),
+    );
+    let after = phone.view("text", "Middle")["bounds"]["x"]
+        .as_u64()
+        .unwrap();
+    assert!(after < before);
+
+    // The override runs first. Only the second back, which calls super, leaves.
+    assert_eq!(phone.press("back")["foreground"], GESTURES);
+    assert_eq!(phone.view("id", "status")["text"], "stay 1");
+    assert!(phone.press("back")["foreground"].is_null());
+    phone.close();
+}

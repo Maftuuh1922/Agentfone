@@ -10,5 +10,6 @@ sed 's/setContentView(view);/finish();/' Main.java > "$t/Main.java"
 bash fixture.sh "$t/Main.java"
 mv target/hello.apk target/negative.apk
 bash xml.sh
+bash xml.sh gestures gestures.apk
 bash fixture.sh
 cargo test --locked

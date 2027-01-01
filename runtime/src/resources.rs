@@ -12,6 +12,7 @@ pub enum Value {
     Dim(f32, u8),
     Int(i32),
     Color(u32),
+    List(Vec<Value>),
     Other,
 }
 
@@ -259,11 +260,12 @@ impl Resources {
                 }
                 let body = entry.get(size..)?;
                 if flags & 1 != 0 {
-                    // Bags (styles, arrays) have no scalar representation.
+                    // Arrays become lists. Other bags, such as styles, are not read.
                     if size < 16 || long(entry, 12)? as usize > body.len() / 12 {
                         return None;
                     }
-                    Value::Other
+                    let count = long(entry, 12)? as usize;
+                    list(body, count, pool)?.unwrap_or(Value::Other)
                 } else {
                     typed(body, pool)?
                 }
@@ -293,6 +295,19 @@ impl Resources {
     pub fn value(&self, id: u32) -> Option<Value> {
         self.0.get(&id).cloned()
     }
+}
+
+// aapt2 names array items 0x01000001 plus their index.
+fn list(body: &[u8], count: usize, pool: &mut Pool<'_>) -> Option<Option<Value>> {
+    let mut items = Vec::new();
+    for i in 0..count {
+        let item = body.get(i * 12..)?;
+        if long(item, 0)? != 0x0100_0001 + i as u32 {
+            return Some(None);
+        }
+        items.push(typed(item.get(4..)?, pool)?);
+    }
+    Some((count > 0).then_some(Value::List(items)))
 }
 
 // Sparse pairs store the entry index explicitly. Both short forms use word offsets.

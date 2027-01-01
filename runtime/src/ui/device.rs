@@ -61,9 +61,18 @@ fn refuse<T>(reason: impl Into<String>) -> Result<T, Failure> {
 const NO_FOCUS: &str = "No text field has focus. Tap one first.";
 
 impl Running {
-    fn view(&self, w: &Widget, index: Option<usize>, enabled: bool, children: Vec<View>) -> View {
+    fn view(
+        &self,
+        w: &Widget,
+        index: Option<usize>,
+        branch: Option<usize>,
+        enabled: bool,
+        bounds: [usize; 4],
+        children: Vec<View>,
+    ) -> View {
         let session = &self.session;
         let behind = session.app.modal.unwrap_or(0);
+        let hold = session.app.holds.get(&w.id);
         View {
             class: w.kind.clone(),
             id: (w.id != 0).then(|| {
@@ -71,8 +80,17 @@ impl Running {
                 name.unwrap_or_else(|| format!("{:#010x}", w.id))
             }),
             text: w.text.clone(),
-            bounds: w.rect,
-            clickable: w.clickable() && index.is_some_and(|i| i >= behind),
+            bounds,
+            clickable: (w.clickable() || hold.is_some_and(|h| h.click.is_some()))
+                && index.is_some_and(|i| i >= behind),
+            long_clickable: hold.is_some_and(|h| h.long.is_some()),
+            scrollable: branch.is_some_and(|b| {
+                session
+                    .app
+                    .scrolls
+                    .iter()
+                    .any(|s| s.branch == b && s.max > 0)
+            }),
             enabled,
             focused: index.is_some() && index == session.focus,
             children,
@@ -81,7 +99,8 @@ impl Running {
     fn widget(&self, index: usize) -> Option<View> {
         let app = &self.session.app;
         let w = app.widgets.get(index)?;
-        Some(self.view(w, Some(index), app.enabled(index), vec![]))
+        let bounds = layout::shown(&app.scrolls, index, w.rect).unwrap_or(w.rect);
+        Some(self.view(w, Some(index), None, app.enabled(index), bounds, vec![]))
     }
     fn branches(&self, parent: Option<usize>) -> Vec<View> {
         let app = &self.session.app;
@@ -93,10 +112,26 @@ impl Running {
                     Shape::Painted(i) => (app.widgets.get(*i)?, Some(*i)),
                     Shape::Container(w) => (w, None),
                 };
-                (w.rect[2] > 0 && w.rect[3] > 0)
-                    .then(|| self.view(w, index, b.enabled, self.branches(Some(at))))
+                let bounds = self.visible(at, index, w.rect)?;
+                Some(self.view(
+                    w,
+                    index,
+                    Some(at),
+                    b.enabled,
+                    bounds,
+                    self.branches(Some(at)),
+                ))
             })
             .collect()
+    }
+    /// Visible screen rectangle. Views scrolled out of every viewport are left out.
+    fn visible(&self, branch: usize, index: Option<usize>, rect: [usize; 4]) -> Option<[usize; 4]> {
+        let scrolls = &self.session.app.scrolls;
+        if let Some(i) = index {
+            return layout::shown(scrolls, i, rect);
+        }
+        let port = layout::Port::new(scrolls.iter().filter(|s| s.branches.contains(&branch)));
+        port.show(rect)
     }
     /// The Activity layout, then toasts and the dialog, which sit on top of it.
     fn roots(&self) -> Vec<View> {
@@ -206,7 +241,7 @@ impl mcp::Phone for Device {
         let front = self.front()?;
         let app = &front.session.app;
         let base = app.modal.unwrap_or(0);
-        let hit = layout::hit(&app.widgets[base..], x, y);
+        let hit = layout::hit(&app.widgets[base..], &app.scrolls, x, y);
         let target = hit.and_then(|i| front.widget(base + i));
         self.act(|s| s.tap(x, y))?;
         Ok(target)
@@ -229,14 +264,14 @@ impl mcp::Phone for Device {
         match key {
             Key::Home => self.home = true,
             Key::Back if self.home => {}
-            Key::Back => {
-                let app = &self.front()?.session.app;
-                let own = ("onBackPressed".to_owned(), String::new());
-                if app.modal.is_none() && app.methods.contains_key(&own) {
-                    return refuse("This app handles back itself, which is not supported yet");
+            Key::Back => match self.act(Session::back)? {
+                Back::Handled => {}
+                Back::Home => self.home = true,
+                Back::Gone => {
+                    self.running = None;
+                    self.home = true;
                 }
-                self.home = !self.act(Session::back)?;
-            }
+            },
             Key::Enter | Key::Backspace => {
                 self.front()?;
                 let Some(field) = focus else {
@@ -257,6 +292,68 @@ impl mcp::Phone for Device {
             }
         }
         Ok(())
+    }
+    fn swipe(&mut self, from: [usize; 2], to: [usize; 2], ms: u32) -> Result<(), Failure> {
+        if self.front()?.session.app.modal.is_some() {
+            return refuse("Close the dialog before swiping");
+        }
+        self.act(|s| s.stroke(from, to, ms, false).map(|_| ()))
+    }
+    fn scroll(
+        &mut self,
+        direction: &str,
+        amount: usize,
+        at: [usize; 2],
+    ) -> Result<(usize, usize), Failure> {
+        if self.front()?.session.app.modal.is_some() {
+            return refuse("Close the dialog before scrolling");
+        }
+        let (axis, sign) = match direction {
+            "down" => (1, 1),
+            "up" => (1, -1),
+            "right" => (0, 1),
+            "left" => (0, -1),
+            _ => return refuse("direction must be up, down, left or right"),
+        };
+        let session = &self.front()?.session;
+        let Some(index) = session.scroll_under(at[0], at[1], axis) else {
+            return refuse("Nothing under that point can scroll that way");
+        };
+        let scroll = &session.app.scrolls[index];
+        let room = if sign > 0 {
+            scroll.max.saturating_sub(scroll.at)
+        } else {
+            scroll.at
+        };
+        if room == 0 {
+            return refuse("That view cannot scroll further in that direction");
+        }
+        let moved = amount.min(room);
+        self.act(|s| {
+            let scroll = s.app.scrolls.get_mut(index)?;
+            if sign > 0 {
+                scroll.at += moved;
+            } else {
+                scroll.at -= moved;
+            }
+            s.displayed = None;
+            s.redraw()?;
+            Some(())
+        })?;
+        let left = room - moved;
+        Ok((moved, left))
+    }
+    fn long_press(&mut self, at: [usize; 2], ms: u32) -> Result<(Option<View>, bool), Failure> {
+        if self.front()?.session.app.modal.is_some() {
+            return refuse("Close the dialog before a long press");
+        }
+        let front = self.front()?;
+        let target = front
+            .session
+            .touch_target(at[0], at[1])
+            .and_then(|i| front.widget(i));
+        let handled = self.act(|s| s.stroke(at, at, ms, true))?;
+        Ok((target, handled))
     }
     fn png(&self) -> Result<Vec<u8>, Failure> {
         let mut out = Vec::new();

@@ -1,7 +1,7 @@
 //! Trusted, locally built APKs. Interpret app calls, bind selected platform APIs.
 use super::{
     framework::{Framework, TextGetter},
-    layout::{self, Branch, Screen, Shape, Widget},
+    layout::{self, Branch, Screen, Scroll, Shape, Widget},
     resources::{self, Node, Resources, Value},
     screen::{Frame, H, W},
     Dex, ACT, VIEW,
@@ -95,6 +95,29 @@ enum Reg {
     Builder,
     Pending(u32),
     Text(String),
+    /// IEEE bits. MotionEvent coordinates arrive as floats.
+    Float(u32),
+    Object(std::rc::Rc<std::cell::RefCell<Object>>),
+    Motion(Motion),
+}
+#[derive(Clone)]
+struct Object {
+    class: String,
+    fields: HashMap<usize, Reg>,
+}
+#[derive(Clone, Copy)]
+struct Motion {
+    action: i32,
+    x: f32,
+    y: f32,
+    raw_x: f32,
+    raw_y: f32,
+}
+#[derive(Clone, Default)]
+struct Hold {
+    click: Option<Reg>,
+    long: Option<Reg>,
+    touch: Option<Reg>,
 }
 
 #[derive(Clone, Default)]
@@ -103,6 +126,49 @@ struct Intent {
     extras: HashMap<String, String>,
 }
 const RESULT: &str = "IILandroid/content/Intent;";
+/// Methods with code, including those that return a value. Library classes in
+/// the APK are indexed too; only calls that reach them run.
+fn index(d: &Dex) -> Option<HashMap<(String, String), usize>> {
+    let mut code = HashMap::new();
+    for i in 0..d.u32(96)? {
+        let c = d.row(96, 32, i)?;
+        let class = d.ty(d.u32(c)?)?.to_owned();
+        let data = d.u32(c + 24)?;
+        if data == 0 {
+            continue;
+        }
+        let mut p = data;
+        let fields = d.leb(&mut p)? + d.leb(&mut p)?;
+        let counts = [d.leb(&mut p)?, d.leb(&mut p)?];
+        for _ in 0..fields {
+            d.leb(&mut p)?;
+            d.leb(&mut p)?;
+        }
+        for count in counts {
+            let mut idx = 0;
+            for _ in 0..count {
+                idx += d.leb(&mut p)?;
+                d.leb(&mut p)?;
+                let at = d.leb(&mut p)?;
+                if at != 0 {
+                    let Some(m) = d.row(88, 8, idx) else {
+                        continue;
+                    };
+                    let Some(class_of) = d.ty(d.u16(m).unwrap_or(0)) else {
+                        continue;
+                    };
+                    // A method the descriptor reader cannot name is simply not indexed.
+                    if class_of == class {
+                        if let Some(desc) = call_descriptor(d, idx) {
+                            code.insert((class.clone(), desc), at);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some(code)
+}
 // Decode encoded_array_item entries in static field order, not field-id order.
 fn static_values(d: &Dex, offset: usize, ids: &[usize]) -> Option<HashMap<usize, Reg>> {
     let mut p = offset;
@@ -156,7 +222,7 @@ fn call_descriptor(d: &Dex, id: usize) -> Option<String> {
     let mut s = format!("{}(", d.string(d.u32(m + 4)?)?);
     if list != 0 {
         let n = d.u32(list)?;
-        if n > 4 {
+        if n > 8 {
             return None;
         }
         for i in 0..n {
@@ -180,11 +246,16 @@ struct App {
     owner: String,
     parent: String,
     methods: HashMap<(String, String), usize>,
+    /// Every method with code, keyed by class and `name(args)ret`.
+    code: HashMap<(String, String), usize>,
     fields: HashMap<usize, i32>,
+    holds: HashMap<u32, Hold>,
+    back_super: bool,
     layout: Option<u32>,
     widgets: Vec<Widget>,
     // Views from the layout. Dialogs and toasts exist only as widgets.
     tree: Vec<Branch>,
+    scrolls: Vec<Scroll>,
     collections: HashMap<usize, std::rc::Rc<crate::boot::Instance>>,
     refs: HashMap<usize, (u32, String)>,
     strings: Option<Resources>,
@@ -228,6 +299,7 @@ impl App {
                 }
             }
         }
+        let code = index(d)?;
         let mut app = Self {
             bar: None,
             fab: None,
@@ -241,10 +313,14 @@ impl App {
             owner,
             parent,
             methods,
+            code,
             fields: HashMap::new(),
+            holds: HashMap::new(),
+            back_super: false,
             layout: None,
             widgets: vec![],
             tree: vec![],
+            scrolls: vec![],
             collections: HashMap::new(),
             refs: HashMap::new(),
             strings: None,
@@ -257,6 +333,137 @@ impl App {
             app.run(d, "<clinit>", "", Reg::Nil, 0, &mut 4096)?;
         }
         Some(app)
+    }
+    fn reveal(&self, value: Reg) -> Reg {
+        match value {
+            Reg::Pending(id) => self
+                .widgets
+                .iter()
+                .position(|w| w.id == id)
+                .map(Reg::View)
+                .unwrap_or(Reg::Pending(id)),
+            other => other,
+        }
+    }
+    fn view_id(&self, view: &Reg) -> Option<u32> {
+        match view {
+            Reg::Pending(id) => Some(*id),
+            Reg::View(i) => Some(self.widgets.get(*i)?.id),
+            _ => None,
+        }
+    }
+    /// Calls that the older bindings do not cover: listeners, app methods and
+    /// MotionEvent. `None` inside means the call was handled and returned nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn guest(
+        &mut self,
+        d: &Dex,
+        op: usize,
+        owner: &str,
+        sig: &str,
+        hi: usize,
+        first: &Reg,
+        second: &Reg,
+        _third: &Reg,
+        regs: usize,
+        r: &mut [Reg],
+        depth: usize,
+        fuel: &mut usize,
+    ) -> Option<Option<Option<Reg>>> {
+        let slot = |i: usize| r.get((regs >> (4 * i)) & 15).cloned();
+        let handled = |value: Option<Reg>| Some(Some(value));
+        match (op, owner, sig, hi, first, second) {
+            (0x70, "Ljava/lang/StringBuilder;", "<init>()V", 1, Reg::New(ty), _)
+                if ty == "Ljava/lang/StringBuilder;" =>
+            {
+                r[regs & 15] =
+                    Reg::StringBuilder(std::rc::Rc::new(std::cell::RefCell::new(String::new())));
+                return handled(None);
+            }
+            (0x70, "Ljava/lang/Object;", "<init>()V", 1, Reg::Object(_), _) => {
+                return handled(None);
+            }
+            (
+                0x6e,
+                "Landroid/view/View;",
+                "setOnClickListener(Landroid/view/View$OnClickListener;)V"
+                | "setOnLongClickListener(Landroid/view/View$OnLongClickListener;)V"
+                | "setOnTouchListener(Landroid/view/View$OnTouchListener;)V",
+                2,
+                view,
+                listener,
+            ) if matches!(listener, Reg::Object(_) | Reg::This | Reg::Listener) => {
+                let id = self.view_id(view)?;
+                let hold = self.holds.entry(id).or_default();
+                if sig.starts_with("setOnClick") {
+                    hold.click = Some(listener.clone());
+                } else if sig.starts_with("setOnLong") {
+                    hold.long = Some(listener.clone());
+                } else {
+                    hold.touch = Some(listener.clone());
+                }
+                return handled(None);
+            }
+            (
+                0x6e,
+                "Landroid/view/MotionEvent;",
+                "getActionMasked()I" | "getAction()I",
+                1,
+                Reg::Motion(e),
+                _,
+            ) => return handled(Some(Reg::Int(e.action))),
+            (0x6e, "Landroid/view/MotionEvent;", "getX()F", 1, Reg::Motion(e), _) => {
+                return handled(Some(Reg::Float(e.x.to_bits())));
+            }
+            (0x6e, "Landroid/view/MotionEvent;", "getY()F", 1, Reg::Motion(e), _) => {
+                return handled(Some(Reg::Float(e.y.to_bits())));
+            }
+            (0x6e, "Landroid/view/MotionEvent;", "getRawX()F", 1, Reg::Motion(e), _) => {
+                return handled(Some(Reg::Float(e.raw_x.to_bits())));
+            }
+            (0x6e, "Landroid/view/MotionEvent;", "getRawY()F", 1, Reg::Motion(e), _) => {
+                return handled(Some(Reg::Float(e.raw_y.to_bits())));
+            }
+            (0x6f, _, "onBackPressed()V", 1, Reg::This, _) => {
+                self.back_super = true;
+                return handled(None);
+            }
+            _ => {}
+        }
+        // Only classes from the app package. Library bytecode in the APK stays closed.
+        let target = match (op, first) {
+            (0x70, Reg::New(ty)) if ty == owner => ty.clone(),
+            (0x70, Reg::Object(obj)) if obj.try_borrow().ok()?.class == owner => owner.to_owned(),
+            (0x70, _) => return Some(None),
+            (0x6f, _) => return Some(None),
+            (0x71, _) => owner.to_owned(),
+            (_, Reg::This) if owner == self.owner => self.owner.clone(),
+            (_, Reg::Object(obj)) => obj.try_borrow().ok()?.class.clone(),
+            _ => return Some(None),
+        };
+        if !self.app_class(&target) || !self.code.contains_key(&(target.clone(), sig.to_owned())) {
+            return Some(None);
+        }
+        let mut args = Vec::new();
+        for i in 0..hi {
+            args.push(slot(i)?);
+        }
+        if op == 0x70 {
+            let obj = std::rc::Rc::new(std::cell::RefCell::new(Object {
+                class: target.clone(),
+                fields: HashMap::new(),
+            }));
+            args[0] = Reg::Object(obj.clone());
+            r[regs & 15] = Reg::Object(obj);
+        }
+        let value = self.exec(d, &target, sig, &args, depth + 1, fuel)?;
+        handled((!matches!(value, Reg::Nil)).then_some(value))
+    }
+    fn app_class(&self, class: &str) -> bool {
+        let Some((pkg, _)) = self.owner.rsplit_once('/') else {
+            return class == self.owner;
+        };
+        class == self.owner || class.starts_with(&format!("{pkg}/"))
     }
     fn enabled(&self, widget: usize) -> bool {
         self.tree
@@ -303,35 +510,49 @@ impl App {
         depth: usize,
         fuel: &mut usize,
     ) -> Option<()> {
-        if depth > 12 {
-            return None;
+        let mut args = Vec::new();
+        if name != "<clinit>" {
+            args.push(Reg::This);
         }
-        let code = *self.methods.get(&(name.to_owned(), arg.to_owned()))?;
-        let n = d.u16(code)?;
-        let count = d.u16(code + 2)?;
-        let expected = match (name, arg) {
-            ("<clinit>", "") => 0,
-            ("onActivityResult", RESULT) => 4,
-            (_, "") => 1,
-            _ => 2,
-        };
-        if n > 16 || n < count || count != expected {
-            return None;
-        }
-        let mut r = vec![Reg::Nil; n];
-        if count > 0 {
-            r[n - count] = Reg::This;
-        }
-        if count == 2 {
-            r[n - 1] = input
-        } else if count == 4 {
+        if name == "onActivityResult" && arg == RESULT {
             let Reg::Returned(req, status, intent) = input else {
                 return None;
             };
-            r[n - 3] = Reg::Int(req);
-            r[n - 2] = Reg::Int(status);
-            r[n - 1] = intent.map_or(Reg::Nil, Reg::Intent);
+            args.push(Reg::Int(req));
+            args.push(Reg::Int(status));
+            args.push(intent.map_or(Reg::Nil, Reg::Intent));
+        } else if !arg.is_empty() {
+            args.push(input);
+        } else if name != "<clinit>" && name != "<init>" && !matches!(input, Reg::Nil) {
+            return None;
         }
+        let desc = format!("{name}({arg})V");
+        self.exec(d, &self.owner.clone(), &desc, &args, depth, fuel)?;
+        Some(())
+    }
+    fn exec(
+        &mut self,
+        d: &Dex,
+        class: &str,
+        desc: &str,
+        args: &[Reg],
+        depth: usize,
+        fuel: &mut usize,
+    ) -> Option<Reg> {
+        if depth > 12 {
+            return None;
+        }
+        let code = *self.code.get(&(class.to_owned(), desc.to_owned()))?;
+        let n = d.u16(code)?;
+        let count = d.u16(code + 2)?;
+        if n > 16 || n < count || count != args.len() {
+            return None;
+        }
+        let mut r = vec![Reg::Nil; n];
+        for (slot, arg) in args.iter().enumerate() {
+            r[n - count + slot] = arg.clone();
+        }
+        let name = desc.split('(').next().unwrap_or(desc);
         let mut dialog = [0; 4];
         let mut result = None;
         let mut p = code + 16;
@@ -357,8 +578,22 @@ impl App {
                 Some(v)
             };
             match op {
-                0x0e => return Some(()),
-                0x0c => *r.get_mut(a)? = result.take()?,
+                0x0e => return Some(Reg::Nil),
+                0x0f | 0x11 => return Some(r.get(a)?.clone()),
+                0x0a | 0x0c => *r.get_mut(a)? = result.take()?,
+                0x01 | 0x04 | 0x07 => *r.get_mut(lo)? = r.get(hi)?.clone(),
+                0x87 => {
+                    let Reg::Float(bits) = r.get(hi)? else {
+                        return None;
+                    };
+                    *r.get_mut(lo)? = Reg::Int(f32::from_bits(*bits) as i32);
+                }
+                0xb0 => {
+                    let (Reg::Int(x), Reg::Int(y)) = (r.get(lo)?, r.get(hi)?) else {
+                        return None;
+                    };
+                    *r.get_mut(lo)? = Reg::Int(x.wrapping_add(*y));
+                }
                 0x12 => *r.get_mut(lo)? = Reg::Int((ins as i16 >> 12) as i32),
                 0x13 => *r.get_mut(a)? = Reg::Int(word()? as i16 as i32),
                 0x28 => {
@@ -386,32 +621,84 @@ impl App {
                 0x67 | 0x69..=0x6d if name == "<clinit>" => {
                     *self.statics.get_mut(&word()?)? = r.get(a)?.clone();
                 }
-                0x33 | 0x35 => {
+                0x32..=0x37 => {
                     let delta = word()? as i16;
                     let (Reg::Int(x), Reg::Int(y)) = (r.get(lo)?, r.get(hi)?) else {
                         return None;
                     };
-                    let taken = if op == 0x35 { x >= y } else { x != y };
+                    let taken = match op {
+                        0x32 => x == y,
+                        0x33 => x != y,
+                        0x34 => x < y,
+                        0x35 => x >= y,
+                        0x36 => x > y,
+                        _ => x <= y,
+                    };
                     if taken {
-                        if delta < 2 {
+                        if delta == 0 {
                             return None;
                         }
-                        p += 2 * (delta as usize - 2);
+                        p = (p - 4).checked_add_signed(isize::from(delta) * 2)?;
+                        if p < code + 16 || p >= end {
+                            return None;
+                        }
                     }
                 }
-                0x54 if matches!(r.get(hi)?, Reg::This) => {
+                0x38..=0x3d => {
+                    let delta = word()? as i16;
+                    let Reg::Int(x) = r.get(a)? else {
+                        return None;
+                    };
+                    let taken = match op {
+                        0x38 => *x == 0,
+                        0x39 => *x != 0,
+                        0x3a => *x < 0,
+                        0x3b => *x >= 0,
+                        0x3c => *x > 0,
+                        _ => *x <= 0,
+                    };
+                    if taken {
+                        if delta == 0 {
+                            return None;
+                        }
+                        p = (p - 4).checked_add_signed(isize::from(delta) * 2)?;
+                        if p < code + 16 || p >= end {
+                            return None;
+                        }
+                    }
+                }
+                0x54 => {
                     let key = word()?;
+                    if let Reg::Object(obj) = r.get(hi)? {
+                        let value = obj.try_borrow().ok()?.fields.get(&key).cloned();
+                        *r.get_mut(lo)? = self.reveal(value.unwrap_or(Reg::Nil));
+                        continue;
+                    }
+                    if !matches!(r.get(hi)?, Reg::This) {
+                        return None;
+                    }
                     if let Some(list) = self.collections.get(&key) {
                         *r.get_mut(lo)? = Reg::Collection(list.clone());
                         continue;
                     }
                     let (id, _) = self.refs.get(&key)?;
-                    let idx = self.widgets.iter().position(|w| w.id == *id)?;
-                    *r.get_mut(lo)? = Reg::View(idx);
+                    *r.get_mut(lo)? =
+                        if let Some(idx) = self.widgets.iter().position(|w| w.id == *id) {
+                            Reg::View(idx)
+                        } else {
+                            Reg::Pending(*id)
+                        };
                 }
                 0x22 => *r.get_mut(a)? = Reg::New(d.ty(word()?)?.into()),
                 0x5b => {
                     let key = word()?;
+                    if let Reg::Object(obj) = r.get(hi)? {
+                        obj.try_borrow_mut()
+                            .ok()?
+                            .fields
+                            .insert(key, r.get(lo)?.clone());
+                        continue;
+                    }
                     let field = d.row(80, 8, key)?;
                     if d.ty(d.u16(field)?)? != self.owner || !matches!(r.get(hi)?, Reg::This) {
                         return None;
@@ -423,11 +710,12 @@ impl App {
                         self.collections.insert(key, obj.clone());
                         continue;
                     }
-                    let Reg::Pending(id) = r.get(lo)? else {
-                        return None;
+                    let id = match r.get(lo)? {
+                        Reg::Pending(id) => *id,
+                        Reg::View(i) => self.widgets.get(*i)?.id,
+                        _ => return None,
                     };
-                    self.refs
-                        .insert(key, (*id, d.ty(d.u16(field + 2)?)?.into()));
+                    self.refs.insert(key, (id, d.ty(d.u16(field + 2)?)?.into()));
                 }
                 0x1f if matches!(r.get(a)?, Reg::Pending(_)) => {
                     if !matches!(
@@ -443,16 +731,17 @@ impl App {
                         return None;
                     }
                 }
-                0x52 | 0x59 => {
+                0x52 | 0x55 | 0x59 | 0x5c => {
                     let key = word()?;
                     let f = d.row(80, 8, key)?;
-                    if d.ty(d.u16(f)?)? != self.owner
-                        || d.ty(d.u16(f + 2)?)? != "I"
-                        || !matches!(r.get(hi)?, Reg::This)
-                    {
+                    let kind = d.ty(d.u16(f + 2)?)?;
+                    if !matches!(kind, "I" | "Z") || !matches!(r.get(hi)?, Reg::This) {
                         return None;
                     }
-                    if op == 0x52 {
+                    if d.ty(d.u16(f)?)? != self.owner {
+                        return None;
+                    }
+                    if op == 0x52 || op == 0x55 {
                         *r.get_mut(lo)? = Reg::Int(*self.fields.get(&key).unwrap_or(&0))
                     } else {
                         let Reg::Int(v) = r.get(lo)? else { return None };
@@ -502,6 +791,22 @@ impl App {
                         (
                             0x6e,
                             SB,
+                            "append(Ljava/lang/String;)Ljava/lang/StringBuilder;",
+                            2,
+                            Reg::StringBuilder(s),
+                            Reg::Text(part),
+                        ) => {
+                            let mut text = s.try_borrow_mut().ok()?;
+                            if text.len() + part.len() > 4096 {
+                                return None;
+                            }
+                            text.push_str(part);
+                            result = Some(first.clone());
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            SB,
                             "append(I)Ljava/lang/StringBuilder;",
                             2,
                             Reg::StringBuilder(s),
@@ -539,6 +844,16 @@ impl App {
                         }
                         _ => {}
                     }
+                    match self.guest(
+                        d, op, owner, &sig, hi, &first, &second, &third, args, &mut r, depth, fuel,
+                    ) {
+                        None => return None,
+                        Some(None) => {}
+                        Some(Some(done)) => {
+                            result = done;
+                            continue;
+                        }
+                    }
                     const INTENT: &str = "Landroid/content/Intent;";
                     match (op,owner,sig.as_str(),hi,&first,&second,third){
                      (0x6e,o,"setSupportActionBar(Landroid/support/v7/widget/Toolbar;)V",2,Reg::This,Reg::Pending(id),_) if o==self.owner=>{self.bar=Some(*id);continue},
@@ -575,9 +890,12 @@ impl App {
                         else {
                             return None;
                         };
-                        let (Reg::Builder, Reg::Int(label), Reg::Listener) =
-                            (first, second, r.get((args >> 8) & 15)?)
-                        else {
+                        let listener = r.get((args >> 8) & 15)?;
+                        let (Reg::Builder, Reg::Int(label), true) = (
+                            first,
+                            second,
+                            matches!(listener, Reg::Listener | Reg::Object(_)),
+                        ) else {
                             return None;
                         };
                         dialog[match m {
@@ -630,6 +948,7 @@ impl App {
                                     self.owner.strip_suffix(';')?
                                 )) =>
                         {
+                            // Dialog buttons stay opaque. View listeners are built earlier.
                             *r.get_mut(args & 15)? = Reg::Listener;
                         }
                         (0x6e, BUILDER, m, "I", BUILDER, Reg::Builder, Reg::Int(id)) => {
@@ -724,6 +1043,8 @@ struct Session {
     frame: Frame,
     images: HashMap<String, Vec<u8>>,
     focus: Option<usize>,
+    // Virtual clock for MotionEvent times. Gestures do not wait in real time.
+    clock: u32,
     // Off when stdout carries protocol messages.
     echo: bool,
 }
@@ -740,7 +1061,8 @@ impl Session {
             .map(|v| self.getter.run(&v.text))
             .collect::<Option<Vec<_>>>()?;
         let labels: Vec<_> = self.app.widgets.iter().map(|w| w.text.clone()).collect();
-        if self.displayed.as_ref() != Some(&labels) {
+        // Scroll offsets change the picture without changing any text.
+        if self.displayed.as_ref() != Some(&labels) || !self.app.scrolls.is_empty() {
             #[cfg(target_os = "macos")]
             if self.frame.pixels.is_empty() {
                 let mut surface = match SPARE.lock().ok()?.take() {
@@ -749,7 +1071,8 @@ impl Session {
                 };
                 self.frame.swap_surface(&mut surface);
             }
-            self.frame.draw(&self.app.widgets, &self.images)?;
+            self.frame
+                .draw(&self.app.widgets, &self.app.scrolls, &self.images)?;
             self.displayed = Some(labels);
         }
         if !self.echo {
@@ -772,25 +1095,198 @@ impl Session {
         self.redraw()
     }
     fn tap(&mut self, x: usize, y: usize) -> Option<()> {
+        if self.app.modal.is_some() {
+            return self.dismiss(x, y);
+        }
+        self.stroke([x, y], [x, y], 0, false)?;
+        Some(())
+    }
+    fn dismiss(&mut self, x: usize, y: usize) -> Option<()> {
         self.focus = None;
         if let Some(base) = self.app.modal {
-            if layout::hit(self.app.widgets.get(base..)?, x, y).is_some() {
+            if layout::hit(self.app.widgets.get(base..)?, &[], x, y).is_some() {
                 self.app.widgets.truncate(base);
                 self.app.modal = None;
             }
-            return self.redraw();
         }
-        // A disabled view still takes the press away from whatever is behind it.
-        let hit = layout::hit(&self.app.widgets, x, y);
-        if let Some(i) = hit.filter(|i| self.app.enabled(*i)) {
-            if self.app.widgets.get(i)?.kind == "EditText" {
-                self.focus = Some(i);
+        self.redraw()
+    }
+    /// One finger from `from` to `to`. `long` asks for a long press once the
+    /// pointer has been down for 400 ms. Returns whether a long click ran and
+    /// consumed the gesture.
+    fn stroke(&mut self, from: [usize; 2], to: [usize; 2], ms: u32, long: bool) -> Option<bool> {
+        self.focus = None;
+        let target = self.touch_target(from[0], from[1]);
+        let down = self.clock;
+        self.clock = self.clock.saturating_add(ms);
+        let mut consumed = self.deliver(0, from[0], from[1], down, down, target)?;
+        let mut scrolling = None;
+        let mut last = from;
+        let mut long_handled = false;
+        let steps = (ms / 16).max(u32::from(from != to));
+        for step in 1..=steps {
+            let t = down + ms * step / steps.max(1);
+            let at = [
+                lerp(from[0], to[0], step, steps),
+                lerp(from[1], to[1], step, steps),
+            ];
+            if long && !long_handled && t.saturating_sub(down) >= 400 && near(from, at) {
+                long_handled = self.long_click(target)?;
+                if long_handled {
+                    break;
+                }
             }
-            if let Some(method) = self.app.widgets.get(i)?.click.clone() {
-                self.app
-                    .run(&self.dex, &method, OBJECT, Reg::View(i), 0, &mut 4096)?;
+            if at == last {
+                continue;
+            }
+            if scrolling.is_none() && !near(from, at) {
+                if let Some(i) = target {
+                    let _ = self.deliver(3, last[0], last[1], down, t, Some(i))?;
+                }
+                consumed = false;
+                scrolling = self.scroll_under(from[0], from[1], axis(from, at));
+            }
+            if let Some(i) = scrolling {
+                self.drag(i, last, at);
+            } else if consumed || target.is_some() {
+                consumed = self.deliver(2, at[0], at[1], down, t, target)? || consumed;
+            }
+            last = at;
+        }
+        if long && !long_handled && ms >= 400 && near(from, last) {
+            long_handled = self.long_click(target)?;
+        }
+        if scrolling.is_none() {
+            let _ = self.deliver(1, to[0], to[1], down, down + ms, target)?;
+            if !long_handled && near(from, to) {
+                self.click(target)?;
             }
         }
+        self.settle()?;
+        self.redraw()?;
+        Some(long_handled)
+    }
+    fn touch_target(&self, x: usize, y: usize) -> Option<usize> {
+        let widgets = &self.app.widgets;
+        let scrolls = &self.app.scrolls;
+        layout::under(widgets, scrolls, x, y).or_else(|| layout::hit(widgets, scrolls, x, y))
+    }
+    fn deliver(
+        &mut self,
+        action: i32,
+        x: usize,
+        y: usize,
+        down: u32,
+        time: u32,
+        target: Option<usize>,
+    ) -> Option<bool> {
+        let _ = (down, time);
+        let Some(i) = target else {
+            return Some(false);
+        };
+        let id = self.app.widgets.get(i)?.id;
+        let Some(listener) = self.app.holds.get(&id).and_then(|h| h.touch.clone()) else {
+            return Some(false);
+        };
+        let (lx, ly) = self.local(i, x, y)?;
+        let event = Reg::Motion(Motion {
+            action,
+            x: lx,
+            y: ly,
+            raw_x: x as f32,
+            raw_y: y as f32,
+        });
+        let value = self.invoke_listener(
+            &listener,
+            "onTouch(Landroid/view/View;Landroid/view/MotionEvent;)Z",
+            &[Reg::View(i), event],
+        )?;
+        Some(matches!(value, Reg::Int(n) if n != 0))
+    }
+    fn local(&self, index: usize, x: usize, y: usize) -> Option<(f32, f32)> {
+        let rect = self.app.widgets.get(index)?.rect;
+        let port = layout::Port::new(
+            self.app
+                .scrolls
+                .iter()
+                .filter(|s| s.widgets.contains(&index)),
+        );
+        Some((
+            x as f32 - (rect[0] as f32 - port.shift[0] as f32),
+            y as f32 - (rect[1] as f32 - port.shift[1] as f32),
+        ))
+    }
+    fn long_click(&mut self, target: Option<usize>) -> Option<bool> {
+        let Some(i) = target.filter(|i| self.app.enabled(*i)) else {
+            return Some(false);
+        };
+        let id = self.app.widgets.get(i)?.id;
+        let Some(listener) = self.app.holds.get(&id).and_then(|h| h.long.clone()) else {
+            return Some(false);
+        };
+        let value = self.invoke_listener(
+            &listener,
+            "onLongClick(Landroid/view/View;)Z",
+            &[Reg::View(i)],
+        )?;
+        Some(matches!(value, Reg::Int(n) if n != 0))
+    }
+    fn click(&mut self, target: Option<usize>) -> Option<()> {
+        let Some(i) = target.filter(|i| self.app.enabled(*i)) else {
+            return Some(());
+        };
+        if self.app.widgets.get(i)?.kind == "EditText" {
+            self.focus = Some(i);
+        }
+        let id = self.app.widgets.get(i)?.id;
+        if let Some(listener) = self.app.holds.get(&id).and_then(|h| h.click.clone()) {
+            self.invoke_listener(&listener, "onClick(Landroid/view/View;)V", &[Reg::View(i)])?;
+        } else if let Some(method) = self.app.widgets.get(i)?.click.clone() {
+            self.app
+                .run(&self.dex, &method, OBJECT, Reg::View(i), 0, &mut 4096)?;
+        }
+        Some(())
+    }
+    fn invoke_listener(&mut self, listener: &Reg, desc: &str, args: &[Reg]) -> Option<Reg> {
+        let class = match listener {
+            Reg::This => self.app.owner.clone(),
+            Reg::Object(obj) => obj.try_borrow().ok()?.class.clone(),
+            _ => return None,
+        };
+        let mut all = vec![listener.clone()];
+        all.extend(args.iter().cloned());
+        self.app.exec(&self.dex, &class, desc, &all, 0, &mut 4096)
+    }
+    fn scroll_under(&self, x: usize, y: usize, axis: usize) -> Option<usize> {
+        self.app
+            .scrolls
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, s)| {
+                let port = layout::Port::new(
+                    self.app.scrolls[..i]
+                        .iter()
+                        .filter(|o| o.branches.contains(&s.branch)),
+                );
+                let view = port.show(s.view)?;
+                (s.axis == axis
+                    && s.max > 0
+                    && x >= view[0]
+                    && y >= view[1]
+                    && x - view[0] < view[2]
+                    && y - view[1] < view[3])
+                    .then_some(i)
+            })
+    }
+    fn drag(&mut self, index: usize, from: [usize; 2], to: [usize; 2]) {
+        let axis = self.app.scrolls[index].axis;
+        let delta = from[axis] as i32 - to[axis] as i32;
+        let scroll = &mut self.app.scrolls[index];
+        let next = scroll.at as i32 + delta;
+        scroll.at = next.clamp(0, scroll.max as i32) as usize;
+    }
+    fn settle(&mut self) -> Option<()> {
         if let Some((intent, req)) = self.app.launch.take() {
             if self.caller.is_some() {
                 return None;
@@ -806,7 +1302,7 @@ impl Session {
         } else if self.app.finished {
             self.finish()?;
         }
-        self.redraw()
+        Some(())
     }
     /// Return to the calling Activity. Without setResult it gets
     /// RESULT_CANCELED (0) and no Intent.
@@ -830,18 +1326,44 @@ impl Session {
         self.displayed = None;
         Some(())
     }
-    /// Close the dialog or the current Activity. False means neither is left.
-    fn back(&mut self) -> Option<bool> {
+    /// Close the dialog or the current Activity. `Home` means the root screen
+    /// stays loaded behind the home screen. `Gone` means the app finished itself.
+    fn back(&mut self) -> Option<Back> {
         if let Some(base) = self.app.modal.take() {
             self.app.widgets.truncate(base);
-        } else if self.caller.is_some() {
-            self.finish()?;
-        } else {
-            return Some(false);
+            self.focus = None;
+            self.redraw()?;
+            return Some(Back::Handled);
         }
-        self.focus = None;
-        self.redraw()?;
-        Some(true)
+        let own = self
+            .app
+            .methods
+            .contains_key(&("onBackPressed".into(), String::new()));
+        if own {
+            self.app.back_super = false;
+            self.app
+                .run(&self.dex, "onBackPressed", "", Reg::Nil, 0, &mut 4096)?;
+            if self.app.finished {
+                if self.caller.is_some() {
+                    self.finish()?;
+                    self.focus = None;
+                    self.redraw()?;
+                    return Some(Back::Handled);
+                }
+                return Some(Back::Gone);
+            }
+            if !self.app.back_super {
+                self.redraw()?;
+                return Some(Back::Handled);
+            }
+        }
+        if self.caller.is_some() {
+            self.finish()?;
+            self.focus = None;
+            self.redraw()?;
+            return Some(Back::Handled);
+        }
+        Some(Back::Home)
     }
     #[cfg(target_os = "macos")]
     fn window(&mut self) -> Option<()> {
@@ -893,6 +1415,23 @@ impl Session {
     }
 }
 #[derive(Clone, Copy, PartialEq)]
+enum Back {
+    Handled,
+    Home,
+    Gone,
+}
+fn near(a: [usize; 2], b: [usize; 2]) -> bool {
+    a[0].abs_diff(b[0]) <= 8 && a[1].abs_diff(b[1]) <= 8
+}
+fn axis(a: [usize; 2], b: [usize; 2]) -> usize {
+    usize::from(a[1].abs_diff(b[1]) >= a[0].abs_diff(b[0]))
+}
+fn lerp(a: usize, b: usize, step: u32, steps: u32) -> usize {
+    let a = a as i32;
+    let b = b as i32;
+    (a + (b - a) * step as i32 / steps.max(1) as i32) as usize
+}
+#[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
     Commands,
     Window,
@@ -935,6 +1474,9 @@ fn coordinator(
         if let Shape::Container(v) = &mut branch.view {
             v.rect[1] += 56;
         }
+    }
+    for scroll in &mut screen.scrolls {
+        scroll.view[1] += 56;
     }
     let group = |kind: &str, height| Widget {
         kind: kind.into(),
@@ -995,6 +1537,7 @@ fn create(
     };
     app.widgets = screen.widgets;
     app.tree = screen.tree;
+    app.scrolls = screen.scrolls;
     let mut images = HashMap::new();
     for w in &app.widgets {
         if let Some(path) = &w.src {
@@ -1067,6 +1610,7 @@ fn open(getter: Rc<TextGetter>, apk: &Path, echo: bool) -> Option<Session> {
         frame: Frame::new()?,
         images,
         focus: None,
+        clock: 0,
         echo,
     };
     s.redraw()?;

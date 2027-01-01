@@ -23,6 +23,8 @@ pub struct View {
     pub text: String,
     pub bounds: [usize; 4],
     pub clickable: bool,
+    pub long_clickable: bool,
+    pub scrollable: bool,
     pub enabled: bool,
     pub focused: bool,
     pub children: Vec<View>,
@@ -37,6 +39,8 @@ impl View {
             "text": self.text,
             "bounds": {"x": x, "y": y, "width": width, "height": height},
             "clickable": self.clickable,
+            "long_clickable": self.long_clickable,
+            "scrollable": self.scrollable,
             "enabled": self.enabled,
             "focused": self.focused,
         })
@@ -83,6 +87,15 @@ pub trait Phone {
     /// Gets printable ASCII only.
     fn type_text(&mut self, text: &str) -> Result<(), Failure>;
     fn press(&mut self, key: Key) -> Result<(), Failure>;
+    fn swipe(&mut self, from: [usize; 2], to: [usize; 2], ms: u32) -> Result<(), Failure>;
+    /// Returns pixels moved and pixels still available in that direction.
+    fn scroll(
+        &mut self,
+        direction: &str,
+        amount: usize,
+        at: [usize; 2],
+    ) -> Result<(usize, usize), Failure>;
+    fn long_press(&mut self, at: [usize; 2], ms: u32) -> Result<(Option<View>, bool), Failure>;
     fn png(&self) -> Result<Vec<u8>, Failure>;
 }
 
@@ -242,6 +255,9 @@ impl<P: Phone> Server<P> {
             "tap" => &["x", "y"],
             "type_text" => &["text"],
             "press_key" => &["key"],
+            "swipe" => &["x1", "y1", "x2", "y2", "duration_ms"],
+            "scroll" => &["direction", "amount", "x", "y"],
+            "long_press" => &["x", "y", "id", "duration_ms"],
             _ => return Err(fault(PARAMS, format!("Unknown tool: {name}"))),
         };
         if let Some(extra) = args.keys().find(|k| !allowed.contains(&k.as_str())) {
@@ -305,6 +321,94 @@ impl<P: Phone> Server<P> {
                 phone.type_text(typed)?;
                 structured(json!({"focused": phone.focused().as_ref().map(View::json)}))
             }
+            "swipe" => {
+                let point = |x: &str, y: &str| {
+                    let axis = |key: &str, size: usize| {
+                        let n = usize::try_from(args.get(key)?.as_u64()?).ok()?;
+                        (n < size).then_some(n)
+                    };
+                    Some([axis(x, W)?, axis(y, H)?])
+                };
+                let (Some(from), Some(to)) = (point("x1", "y1"), point("x2", "y2")) else {
+                    return refuse("swipe needs x1, y1, x2 and y2 on the screen".into());
+                };
+                let Some(ms) = args.get("duration_ms").and_then(Value::as_u64) else {
+                    return refuse("duration_ms must be an integer from 0 to 10000".into());
+                };
+                if ms > 10_000 {
+                    return refuse("duration_ms must be an integer from 0 to 10000".into());
+                }
+                phone.swipe(from, to, ms as u32)?;
+                structured(json!({"foreground": phone.foreground()}))
+            }
+            "scroll" => {
+                let Some(direction) = text("direction") else {
+                    return refuse("direction must be up, down, left or right".into());
+                };
+                let Some(amount) = args.get("amount").and_then(Value::as_u64) else {
+                    return refuse("amount must be a positive number of pixels".into());
+                };
+                if amount == 0 || amount > 10_000 {
+                    return refuse("amount must be a positive number of pixels".into());
+                }
+                let axis = |key: &str, size: usize, default: usize| match args.get(key) {
+                    None => Some(default),
+                    Some(v) => {
+                        let n = usize::try_from(v.as_u64()?).ok()?;
+                        (n < size).then_some(n)
+                    }
+                };
+                let (Some(x), Some(y)) = (axis("x", W, W / 2), axis("y", H, H / 2)) else {
+                    return refuse("x and y must be on the screen".into());
+                };
+                let (moved, left) = phone.scroll(direction, amount as usize, [x, y])?;
+                structured(json!({"scrolled": moved, "remaining": left}))
+            }
+            "long_press" => {
+                let ms = match args.get("duration_ms") {
+                    None => 500,
+                    Some(v) => match v.as_u64() {
+                        Some(n) if (400..=10_000).contains(&n) => n,
+                        _ => {
+                            return refuse(
+                                "duration_ms must be an integer from 400 to 10000".into(),
+                            )
+                        }
+                    },
+                };
+                let at = if let Some(id) = text("id") {
+                    if args.contains_key("x") || args.contains_key("y") {
+                        return refuse("long_press takes either id or x and y".into());
+                    }
+                    let roots = phone.views()?;
+                    let mut hits = Vec::new();
+                    for root in &roots {
+                        collect_id(root, id, &mut hits);
+                    }
+                    match hits.as_slice() {
+                        [view] => {
+                            let [x, y, w, h] = view.bounds;
+                            [x + w / 2, y + h / 2]
+                        }
+                        [] => return refuse(format!("No visible view has id {id}")),
+                        _ => return refuse(format!("More than one view has id {id}")),
+                    }
+                } else {
+                    let axis = |key: &str, size: usize| {
+                        let n = usize::try_from(args.get(key)?.as_u64()?).ok()?;
+                        (n < size).then_some(n)
+                    };
+                    let (Some(x), Some(y)) = (axis("x", W), axis("y", H)) else {
+                        return refuse("long_press needs x and y, or id".into());
+                    };
+                    [x, y]
+                };
+                let (target, handled) = phone.long_press(at, ms as u32)?;
+                structured(json!({
+                    "target": target.as_ref().map(View::json),
+                    "handled": handled,
+                }))
+            }
             _ => {
                 let key = text("key").and_then(|name| KEYS.iter().find(|(k, _)| *k == name));
                 let Some((_, key)) = key else {
@@ -325,7 +429,8 @@ const STOPPED: &str = "The app used something this runtime does not support and 
 Call launch_app to start it again.";
 const INSTRUCTIONS: &str = "Controls Android apps on a small phone. Call list_apps and launch_app \
 to open an app. Call dump_ui to find a view, tap the center of its bounds, then call dump_ui or \
-screenshot to see the result. Tap a text field before type_text.";
+screenshot to see the result. Tap a text field before type_text. Use swipe, scroll and long_press \
+for drags, scrolling views and long clicks.";
 
 fn info() -> Value {
     json!({"name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION")})
@@ -355,10 +460,12 @@ fn tools() -> Value {
                 "required": ["x", "y", "width", "height"],
             },
             "clickable": {"type": "boolean"},
+            "long_clickable": {"type": "boolean"},
+            "scrollable": {"type": "boolean"},
             "enabled": {"type": "boolean"},
             "focused": {"type": "boolean"},
         },
-        "required": ["class", "id", "text", "bounds", "clickable", "enabled", "focused"],
+        "required": ["class", "id", "text", "bounds", "clickable", "long_clickable", "scrollable", "enabled", "focused"],
     });
     let mut node = view.clone();
     node["properties"]["children"] = json!({"type": "array", "items": {"$ref": "#/$defs/view"}});
@@ -446,7 +553,66 @@ fn tools() -> Value {
             "outputSchema": object(json!({"foreground": name, "focused": optional})),
             "annotations": write,
         },
+        {
+            "name": "swipe",
+            "description": "Drag one finger from x1,y1 to x2,y2. Sends down, move and up. A drag past 8 pixels can scroll the view under the start point.",
+            "inputSchema": input(json!({
+                "x1": {"type": "integer", "minimum": 0, "maximum": W - 1},
+                "y1": {"type": "integer", "minimum": 0, "maximum": H - 1},
+                "x2": {"type": "integer", "minimum": 0, "maximum": W - 1},
+                "y2": {"type": "integer", "minimum": 0, "maximum": H - 1},
+                "duration_ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+            })),
+            "outputSchema": object(json!({"foreground": name})),
+            "annotations": write,
+        },
+        {
+            "name": "scroll",
+            "description": "Scroll the nearest ScrollView, NestedScrollView, ListView or HorizontalScrollView. down and right reveal content that is further in that direction. x and y choose the point; they default to the center of the screen.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
+                    "amount": {"type": "integer", "minimum": 1, "maximum": 10000},
+                    "x": {"type": "integer", "minimum": 0, "maximum": W - 1},
+                    "y": {"type": "integer", "minimum": 0, "maximum": H - 1},
+                },
+                "required": ["direction", "amount"],
+                "additionalProperties": false,
+            },
+            "outputSchema": object(json!({
+                "scrolled": {"type": "integer", "minimum": 0},
+                "remaining": {"type": "integer", "minimum": 0},
+            })),
+            "annotations": write,
+        },
+        {
+            "name": "long_press",
+            "description": "Hold one point, or the center of the view with the given id. duration_ms defaults to 500 and must be at least 400. handled is true when OnLongClickListener returned true, which also suppresses the click.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "x": {"type": "integer", "minimum": 0, "maximum": W - 1},
+                    "y": {"type": "integer", "minimum": 0, "maximum": H - 1},
+                    "id": {"type": "string"},
+                    "duration_ms": {"type": "integer", "minimum": 400, "maximum": 10000},
+                },
+                "additionalProperties": false,
+            },
+            "outputSchema": object(json!({"target": optional, "handled": {"type": "boolean"}})),
+            "annotations": write,
+        },
     ])
+}
+fn collect_id(view: &View, id: &str, out: &mut Vec<View>) {
+    if view.id.as_deref() == Some(id) {
+        let mut copy = view.clone();
+        copy.children.clear();
+        out.push(copy);
+    }
+    for child in &view.children {
+        collect_id(child, id, out);
+    }
 }
 fn base64(data: &[u8]) -> String {
     const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -482,6 +648,8 @@ mod tests {
                 text: self.typed.clone(),
                 bounds: [10, 10, 20, 20],
                 clickable: true,
+                long_clickable: false,
+                scrollable: false,
                 enabled: true,
                 focused: true,
                 children: vec![],
@@ -531,6 +699,20 @@ mod tests {
             self.open &= key != Key::Home;
             Ok(())
         }
+        fn swipe(&mut self, _: [usize; 2], _: [usize; 2], _: u32) -> Result<(), Failure> {
+            Ok(())
+        }
+        fn scroll(
+            &mut self,
+            _: &str,
+            amount: usize,
+            _: [usize; 2],
+        ) -> Result<(usize, usize), Failure> {
+            Ok((amount, 0))
+        }
+        fn long_press(&mut self, _: [usize; 2], _: u32) -> Result<(Option<View>, bool), Failure> {
+            Ok((Some(self.field()), true))
+        }
         fn png(&self) -> Result<Vec<u8>, Failure> {
             Ok(b"image".to_vec())
         }
@@ -575,7 +757,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 7);
+        assert_eq!(names.len(), 10);
         let hit = &out[2]["result"]["structuredContent"]["target"];
         assert_eq!(hit["id"], "name");
         let root = &out[3]["result"]["structuredContent"]["roots"][0];

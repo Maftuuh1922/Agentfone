@@ -14,6 +14,10 @@
 !/runtime/src/native/win32.rs
 !/runtime/src/native/x11.rs
 !/runtime/src/ui/device.rs
+!/runtime/gestures/AndroidManifest.xml
+!/runtime/gestures/Main.java
+!/runtime/gestures/res/layout/main.xml
+!/runtime/gestures/res/values/strings.xml
 !/runtime/tests/mcp.rs
 !/runtime/tests/window.rs
 !/README.md

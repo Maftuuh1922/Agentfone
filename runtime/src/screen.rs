@@ -1,13 +1,20 @@
+use crate::layout::{Port, Scroll, Widget};
 use fontdue::{Font, FontSettings};
 pub const W: usize = 360;
 pub const H: usize = 640;
+#[derive(PartialEq)]
+struct Place {
+    text: String,
+    port: Port,
+    shown: Option<[usize; 4]>,
+}
 #[derive(Default)]
 pub struct Frame {
     pub pixels: Vec<u32>,
     /// Rows [top, bottom) painted since a host window last took them.
     pub damage: Option<[usize; 2]>,
-    // Geometry and image resources are immutable for a session.
-    painted: Option<Vec<String>>,
+    // Text and place of each widget. Images do not change during a session.
+    painted: Option<Vec<Place>>,
     glyphs: std::collections::HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>,
     font: Option<Box<Font>>,
 }
@@ -54,14 +61,24 @@ impl Frame {
             .insert(key, self.font.as_ref()?.rasterize(a, size));
         Some(())
     }
-    fn rect(&mut self, [x, y, w, h]: [usize; 4], color: u32) {
-        for j in y..y.saturating_add(h).min(H) {
-            for i in x..x.saturating_add(w).min(W) {
-                self.pixels[j * W + i] = color & 0xffffff
-            }
+    fn rect(&mut self, port: &Port, rect: [usize; 4], color: u32) {
+        let Some([x, y, w, h]) = port.show(rect) else {
+            return;
+        };
+        for row in self
+            .pixels
+            .as_chunks_mut::<W>()
+            .0
+            .iter_mut()
+            .skip(y)
+            .take(h)
+        {
+            row[x..x + w].fill(color & 0xffffff);
         }
     }
-    fn image(&mut self, data: &[u8], [x, y, w, h]: [usize; 4]) -> Option<()> {
+    fn image(&mut self, port: &Port, data: &[u8], rect: [usize; 4]) -> Option<()> {
+        let [x, y, w, h] = rect;
+        let [left, top, width, height] = port.cut(rect)?;
         let mut decoder = png::Decoder::new(data);
         decoder.set_transformations(png::Transformations::normalize_to_color8());
         let mut reader = decoder.read_info().ok()?;
@@ -72,8 +89,8 @@ impl Frame {
         let mut buf = vec![0; n];
         let info = reader.next_frame(&mut buf).ok()?;
         let channels = info.color_type.samples();
-        for j in y..(y + h).min(H) {
-            for i in x..(x + w).min(W) {
+        for j in top..top + height {
+            for i in left..left + width {
                 let a = ((j - y) * info.height as usize / h * info.width as usize
                     + (i - x) * info.width as usize / w)
                     * channels;
@@ -88,7 +105,7 @@ impl Frame {
                 } else {
                     255
                 };
-                let dest = &mut self.pixels[j * W + i];
+                let dest = &mut self.pixels[(j - port.shift[1]) * W + i - port.shift[0]];
                 let mut out = 0;
                 for (k, v) in [16, 8, 0].into_iter().zip(rgb) {
                     out |= ((v as u32 * alpha + ((*dest >> k) & 255) * (255 - alpha)) / 255) << k;
@@ -98,7 +115,12 @@ impl Frame {
         }
         Some(())
     }
-    fn text(&mut self, s: &str, size: f32, [l, t, w, h]: [usize; 4], c: u32) {
+    fn text(&mut self, port: &Port, s: &str, size: f32, rect: [usize; 4], c: u32) {
+        let [l, t, w, h] = rect;
+        let Some([left, top, width, height]) = port.cut(rect) else {
+            return;
+        };
+        let (columns, rows) = (left..left + width, top..top + height);
         let y = (t + h / 2) as i32 + (size * 0.35) as i32;
         let width: f32 = s
             .chars()
@@ -110,10 +132,9 @@ impl Frame {
             for (i, v) in alpha.iter().copied().enumerate() {
                 let x = pen.round() as i32 + g.xmin + (i % g.width) as i32;
                 let row = y - g.ymin - g.height as i32 + (i / g.width) as i32;
-                if (l..(l + w).min(W)).contains(&(x as usize))
-                    && (t..(t + h).min(H)).contains(&(row as usize))
-                {
-                    let p = &mut self.pixels[row as usize * W + x as usize];
+                if columns.contains(&(x as usize)) && rows.contains(&(row as usize)) {
+                    let (x, row) = (x as usize - port.shift[0], row as usize - port.shift[1]);
+                    let p = &mut self.pixels[row * W + x];
                     let a = v as u32;
                     *p = [0u32, 8, 16]
                         .iter()
@@ -128,45 +149,55 @@ impl Frame {
     }
     pub fn draw(
         &mut self,
-        widgets: &[crate::layout::Widget],
+        widgets: &[Widget],
+        scrolls: &[Scroll],
         images: &std::collections::HashMap<String, Vec<u8>>,
     ) -> Option<()> {
+        let grow = |d: &mut [usize; 4], [x, y, w, h]: [usize; 4]| {
+            *d = [d[0].min(x), d[1].min(y), d[2].max(x + w), d[3].max(y + h)]
+        };
+        let places: Vec<_> = widgets
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let port = Port::new(scrolls.iter().filter(|s| s.widgets.contains(&i)));
+                Place {
+                    text: v.text.clone(),
+                    port,
+                    shown: port.show(v.rect),
+                }
+            })
+            .collect();
         let mut dirty = [W, H, 0, 0];
         if let Some(previous) = self.painted.as_ref().filter(|v| v.len() == widgets.len()) {
-            for (v, old) in widgets.iter().zip(previous) {
-                if &v.text != old {
-                    let [x, y, w, h] = v.rect;
-                    dirty = [
-                        dirty[0].min(x),
-                        dirty[1].min(y),
-                        dirty[2].max(x.saturating_add(w).min(W)),
-                        dirty[3].max(y.saturating_add(h).min(H)),
-                    ];
+            for (new, old) in places.iter().zip(previous) {
+                if new != old {
+                    for shown in [new.shown, old.shown].into_iter().flatten() {
+                        grow(&mut dirty, shown);
+                    }
                 }
             }
         } else {
             dirty = [0, 0, W, H]
         }
-        self.painted = Some(widgets.iter().map(|v| v.text.clone()).collect());
+        let ports: Vec<_> = places
+            .iter()
+            .map(|place| (place.port, place.shown))
+            .collect();
+        self.painted = Some(places);
         if dirty[0] >= dirty[2] || dirty[1] >= dirty[3] {
             return Some(());
         }
         // Expand to the full bounds of intersecting widgets before repainting
         // in z-order, including any backgrounds beneath transparent text.
         let intersects = |[x, y, w, h]: [usize; 4], d: [usize; 4]| {
-            x < d[2] && y < d[3] && x.saturating_add(w) > d[0] && y.saturating_add(h) > d[1]
+            x < d[2] && y < d[3] && x + w > d[0] && y + h > d[1]
         };
         for _round in 0..16 {
             let before = dirty;
-            for v in widgets {
-                let [x, y, w, h] = v.rect;
-                if intersects(v.rect, dirty) {
-                    dirty = [
-                        dirty[0].min(x),
-                        dirty[1].min(y),
-                        dirty[2].max(x.saturating_add(w).min(W)),
-                        dirty[3].max(y.saturating_add(h).min(H)),
-                    ];
+            for shown in ports.iter().filter_map(|(_, shown)| *shown) {
+                if intersects(shown, dirty) {
+                    grow(&mut dirty, shown);
                 }
             }
             if dirty == before {
@@ -179,30 +210,28 @@ impl Frame {
         let [top, bottom] = self.damage.unwrap_or([H, 0]);
         self.damage = Some([top.min(dirty[1]), bottom.max(dirty[3])]);
         self.rect(
+            &Port::new([].iter()),
             [dirty[0], dirty[1], dirty[2] - dirty[0], dirty[3] - dirty[1]],
             0xfafafa,
         );
-        for v in widgets {
-            if !intersects(v.rect, dirty) {
+        for (v, (port, shown)) in widgets.iter().zip(&ports) {
+            if !shown.is_some_and(|shown| intersects(shown, dirty)) {
                 continue;
             }
             let [x, y, w, h] = v.rect;
-            if w == 0 || h == 0 || x >= W || y >= H {
-                continue;
-            }
             let button = v.kind == "Button";
             if let Some(bg) = v.background {
                 if bg >> 24 != 0 {
-                    self.rect(v.rect, bg)
+                    self.rect(port, v.rect, bg)
                 }
             } else if button {
-                self.rect(v.rect, 0xdbe4f2)
+                self.rect(port, v.rect, 0xdbe4f2)
             }
             if v.kind == "EditText" {
-                self.rect([x, y + h - 1, w, 1], 0x395474)
+                self.rect(port, [x, y + h - 1, w, 1], 0x395474)
             }
             if let Some(path) = &v.src {
-                self.image(images.get(path)?, v.rect)?;
+                self.image(port, images.get(path)?, v.rect)?;
             }
             let size = v.size.clamp(1., 128.);
             // Keep printable glyphs at the default input/alert size. Avoid
@@ -235,7 +264,13 @@ impl Frame {
                 let mut line = String::new();
                 for word in v.text.split_whitespace() {
                     if !line.is_empty() && line.len() + 1 + word.len() > w / 8 {
-                        self.text(&line, size, [x, y + row * 18, w, 18], v.color & 0xffffff);
+                        self.text(
+                            port,
+                            &line,
+                            size,
+                            [x, y + row * 18, w, 18],
+                            v.color & 0xffffff,
+                        );
                         row += 1;
                         line.clear();
                     }
@@ -248,10 +283,16 @@ impl Frame {
                     line.push_str(word);
                 }
                 if !line.is_empty() {
-                    self.text(&line, size, [x, y + row * 18, w, 18], v.color & 0xffffff);
+                    self.text(
+                        port,
+                        &line,
+                        size,
+                        [x, y + row * 18, w, 18],
+                        v.color & 0xffffff,
+                    );
                 }
             } else {
-                self.text(&v.text, size, v.rect, v.color & 0xffffff);
+                self.text(port, &v.text, size, v.rect, v.color & 0xffffff);
             }
             // Retain only a small working set, never the full parsed font.
             if self.glyphs.len() > 256
@@ -301,7 +342,7 @@ mod tests {
             src: None,
             click: None,
         };
-        f.draw(&[v], &Default::default()).unwrap();
+        f.draw(&[v], &[], &Default::default()).unwrap();
         assert!(f.font.is_none());
         assert!((' '..='~').all(|c| f.glyphs.contains_key(&(c, 14f32.to_bits()))));
     }
@@ -320,26 +361,26 @@ mod tests {
             src: None,
             click: None,
         };
-        f.draw(std::slice::from_ref(&v), &images).unwrap();
+        f.draw(std::slice::from_ref(&v), &[], &images).unwrap();
         assert!(f.font.is_none());
         assert!(f.glyphs.contains_key(&('9', 32f32.to_bits())));
         assert_eq!(f.damage.take(), Some([0, H]));
-        f.draw(std::slice::from_ref(&v), &images).unwrap();
+        f.draw(std::slice::from_ref(&v), &[], &images).unwrap();
         assert_eq!(f.damage, None);
         v.text = "99".into();
-        f.draw(std::slice::from_ref(&v), &images).unwrap();
+        f.draw(std::slice::from_ref(&v), &[], &images).unwrap();
         assert_eq!(f.damage, Some([5, 65]));
         let mut reference = Frame::new().unwrap();
-        reference.draw(&[v], &images).unwrap();
+        reference.draw(&[v], &[], &images).unwrap();
         assert!(f.pixels == reference.pixels);
     }
     #[test]
     fn unchanged_frame_skips_paint_and_releases_font() {
         let mut f = Frame::new().unwrap();
         let images = std::collections::HashMap::new();
-        f.draw(&[], &images).unwrap();
+        f.draw(&[], &[], &images).unwrap();
         f.pixels[0] = 123;
-        f.draw(&[], &images).unwrap();
+        f.draw(&[], &[], &images).unwrap();
         assert_eq!(f.pixels[0], 123);
         assert!(f.font.is_none() && f.glyphs.is_empty());
     }
