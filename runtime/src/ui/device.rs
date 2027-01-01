@@ -24,6 +24,7 @@ struct Shot {
     app: Option<App>,
     caller: Option<(App, Images, i32)>,
     ids: HashMap<u32, String>,
+    radio: crate::radio::Cursor,
 }
 struct Step {
     tool: String,
@@ -303,6 +304,8 @@ impl Device {
                 self.crash_code.len() > 16,
             )
         };
+        let mut logs = logs;
+        logs.extend(crate::radio::take_logs());
         let effects = serde_json::json!({
             "ui_diff": watch::diff(before, &after),
             "code": code,
@@ -354,10 +357,12 @@ impl Device {
                 .as_ref()
                 .map(|r| r.ids.clone())
                 .unwrap_or_default(),
+            radio: crate::radio::cursor(),
         }
     }
     fn restore(&mut self, shot: &Shot) -> Result<(), Failure> {
         self.home = shot.home;
+        crate::radio::restore(shot.radio);
         let Some(path) = &shot.path else {
             self.running = None;
             return Ok(());
@@ -620,6 +625,16 @@ impl Device {
             return refuse("Could not remove the APK.");
         }
         Ok(serde_json::json!({"package": package}))
+    }
+    fn note_location(&mut self) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let session = &mut running.session;
+        let _ = session
+            .app
+            .note_location(&session.dexes, &mut session.archive);
+        let _ = session.redraw();
     }
     fn stop_app(&mut self) -> Result<serde_json::Value, Failure> {
         self.awake()?;
@@ -1041,6 +1056,7 @@ impl mcp::Phone for Device {
         }
         self.running = None;
         self.home = true;
+        crate::radio::set_deterministic(deterministic);
         self.watch = watch::Watch::start(self.watch.on, deterministic, seed);
         self.stopped = false;
         self.saved.clear();
@@ -1103,6 +1119,9 @@ impl mcp::Phone for Device {
     }
     fn uninstall_app(&mut self, package: &str) -> Result<serde_json::Value, Failure> {
         Device::uninstall_app(self, package)
+    }
+    fn note_location(&mut self) {
+        Device::note_location(self);
     }
     fn stop_app(&mut self) -> Result<serde_json::Value, Failure> {
         Device::stop_app(self)

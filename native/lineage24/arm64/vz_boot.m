@@ -8,6 +8,21 @@
 #include <string.h>
 #include <unistd.h>
 
+static int networkWanted(void) {
+    const char *flag = getenv("AGENTFONE_NETWORK");
+    if (flag && strcmp(flag, "on") == 0) return 1;
+    const char *home = getenv("HOME");
+    if (!home) return 0;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/.agentfone/network", home);
+    FILE *file = fopen(path, "r");
+    if (!file) return 0;
+    char line[16] = {0};
+    if (!fgets(line, sizeof line, file)) { fclose(file); return 0; }
+    fclose(file);
+    return strncmp(line, "on", 2) == 0;
+}
+
 static NSURL *mediaRoot(void) {
     const char *override = getenv("GW_MEDIA_ROOT");
     if (override && override[0]) {
@@ -71,6 +86,11 @@ int main(int argc, const char *argv[]) {
             if (mem && atoi(mem) > 0) c.memorySize = (uint64_t)atoi(mem) << 20;
             c.networkDevices = @[];
             c.directorySharingDevices = @[];
+            if (networkWanted()) {
+                VZVirtioNetworkDeviceConfiguration *nic = [[VZVirtioNetworkDeviceConfiguration alloc] init];
+                nic.attachment = [[VZNATNetworkDeviceAttachment alloc] init];
+                c.networkDevices = @[nic];
+            }
             c.entropyDevices = @[[[VZVirtioEntropyDeviceConfiguration alloc] init]];
             VZVirtioConsoleDeviceSerialPortConfiguration *port =
                 [[VZVirtioConsoleDeviceSerialPortConfiguration alloc] init];
@@ -99,8 +119,9 @@ int main(int argc, const char *argv[]) {
             if (adb) {
                 fprintf(stderr, "ADB forwarding is left to the QEMU smoke path; VZ stays offline\n");
             }
-            if (c.networkDevices.count || c.directorySharingDevices.count) {
-                fprintf(stderr, "refusing a VZ guest with network or shared folders\n");
+            NSUInteger wantNic = networkWanted() ? 1 : 0;
+            if (c.networkDevices.count != wantNic || c.directorySharingDevices.count) {
+                fprintf(stderr, "refusing a VZ guest with an unexpected network device or shared folders\n");
                 return 1;
             }
             if (![c validateWithError:&err]) {

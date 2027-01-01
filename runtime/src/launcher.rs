@@ -68,6 +68,8 @@ pub enum Pane {
     Recents,
     Shade,
     About,
+    Location,
+    Laptop,
 }
 
 pub struct Home<'a> {
@@ -86,6 +88,8 @@ pub struct Home<'a> {
     pub wallpaper: bool,
     pub menu: Option<usize>,
     pub ram: &'a str,
+    pub network: bool,
+    pub location: &'a str,
 }
 
 pub struct Browse {
@@ -726,13 +730,13 @@ pub fn paint_home(frame: &mut Frame, home: &Home, tick: u64) -> Option<()> {
         tile_add(&mut frame.pixels, font, 132, top + 124);
     } else {
         let shown = home.apps.len().min(8);
-        for i in 0..shown {
+        for (i, app) in home.apps.iter().take(shown).enumerate() {
             let col = i % 4;
             let row = i / 4;
             tile_app(
                 &mut frame.pixels,
                 font,
-                &home.apps[i],
+                app,
                 8 + col * 88,
                 top + 8 + row * 100,
             );
@@ -757,14 +761,28 @@ pub fn paint_home(frame: &mut Frame, home: &Home, tick: u64) -> Option<()> {
             stroke(&mut frame.pixels, [40, 220, 280, 120], FG);
             text(&mut frame.pixels, font, &app.label, 56, 250, 14., FG);
             text(&mut frame.pixels, font, "Info aplikasi", 56, 282, 14., FG);
-            text(&mut frame.pixels, font, "Copot pemasangan", 56, 314, 14., FG);
+            text(
+                &mut frame.pixels,
+                font,
+                "Copot pemasangan",
+                56,
+                314,
+                14.,
+                FG,
+            );
         }
     }
     if home.pane == Pane::Shade {
         shade(&mut frame.pixels, font, home.notices);
     }
+    if home.pane == Pane::Location {
+        location_page(&mut frame.pixels, font, home.location);
+    }
+    if home.pane == Pane::Laptop {
+        laptop_prompt(&mut frame.pixels, font);
+    }
     if home.settings {
-        paint_settings(&mut frame.pixels, font, home.updates_on);
+        paint_settings(&mut frame.pixels, font, home.updates_on, home.network);
     }
     nav(&mut frame.pixels, font);
     crt(&mut frame.pixels, tick);
@@ -780,10 +798,26 @@ fn tile_app(pixels: &mut [u32], font: Option<&Font>, app: &App, x: usize, y: usi
     }
     let (a, b) = two_lines(&app.label, 12);
     let aw = text_width(font, &a, 11.);
-    text(pixels, font, &a, x + 44usize.saturating_sub(aw / 2), y + 64, 11., FG);
+    text(
+        pixels,
+        font,
+        &a,
+        x + 44usize.saturating_sub(aw / 2),
+        y + 64,
+        11.,
+        FG,
+    );
     if !b.is_empty() {
         let bw = text_width(font, &b, 11.);
-        text(pixels, font, &b, x + 44usize.saturating_sub(bw / 2), y + 78, 11., FG);
+        text(
+            pixels,
+            font,
+            &b,
+            x + 44usize.saturating_sub(bw / 2),
+            y + 78,
+            11.,
+            FG,
+        );
     }
 }
 
@@ -855,15 +889,27 @@ fn drawer(pixels: &mut [u32], font: Option<&Font>, home: &Home) {
     } else {
         home.query
     };
-    text(pixels, font, q, 24, 86, 13., if home.query.is_empty() { DIM } else { FG });
-    let mut row = 0;
-    for app in home.apps.iter().filter(|app| {
-        home.query.is_empty()
-            || app
-                .label
-                .to_lowercase()
-                .contains(&home.query.to_lowercase())
-    }) {
+    text(
+        pixels,
+        font,
+        q,
+        24,
+        86,
+        13.,
+        if home.query.is_empty() { DIM } else { FG },
+    );
+    for (row, app) in home
+        .apps
+        .iter()
+        .filter(|app| {
+            home.query.is_empty()
+                || app
+                    .label
+                    .to_lowercase()
+                    .contains(&home.query.to_lowercase())
+        })
+        .enumerate()
+    {
         let y = 108 + row * 52;
         if y > 540 {
             break;
@@ -874,7 +920,6 @@ fn drawer(pixels: &mut [u32], font: Option<&Font>, home: &Home) {
             monogram(pixels, font, &app.label, 20, y, 40);
         }
         text(pixels, font, &app.label, 72, y + 26, 14., FG);
-        row += 1;
     }
     text(pixels, font, "Tentang HP", 16, 580, 14., FG);
     text(pixels, font, "Tambah APK", 200, 580, 14., FG);
@@ -884,7 +929,15 @@ fn recents(pixels: &mut [u32], font: Option<&Font>, home: &Home) {
     fill(pixels, [0, 28, W, 572], BG);
     text(pixels, font, "Aplikasi terkini", 16, 56, 18., FG);
     if home.recents.is_empty() {
-        text(pixels, font, "Tidak ada aplikasi terbuka", 16, 100, 14., MUTED);
+        text(
+            pixels,
+            font,
+            "Tidak ada aplikasi terbuka",
+            16,
+            100,
+            14.,
+            MUTED,
+        );
     }
     for (i, name) in home.recents.iter().enumerate() {
         let y = 80 + i * 72;
@@ -899,6 +952,19 @@ fn shade(pixels: &mut [u32], font: Option<&Font>, notices: &[String]) {
     fill(pixels, [0, 28, W, 280], RAISE);
     stroke(pixels, [0, 28, W, 280], LINE);
     text(pixels, font, "Notifikasi", 16, 56, 16., FG);
+    text(
+        pixels,
+        font,
+        if crate::radio::network_on() {
+            "Jaringan: nyala"
+        } else {
+            "Jaringan: mati"
+        },
+        180,
+        56,
+        13.,
+        FG,
+    );
     if notices.is_empty() {
         text(pixels, font, "Tidak ada notifikasi", 16, 88, 13., MUTED);
     }
@@ -919,7 +985,15 @@ fn about(pixels: &mut [u32], font: Option<&Font>, home: &Home) {
         15.,
         FG,
     );
-    text(pixels, font, &format!("Mesin {}", home.engine), 16, 140, 15., FG);
+    text(
+        pixels,
+        font,
+        &format!("Mesin {}", home.engine),
+        16,
+        140,
+        15.,
+        FG,
+    );
     text(pixels, font, &format!("RAM {}", home.ram), 16, 170, 15., FG);
     text(
         pixels,
@@ -935,6 +1009,20 @@ fn about(pixels: &mut [u32], font: Option<&Font>, home: &Home) {
         FG,
     );
     text(pixels, font, "Ganti mesin", 16, 250, 15., FG);
+    text(
+        pixels,
+        font,
+        if home.network {
+            "Jaringan: nyala"
+        } else {
+            "Jaringan: mati"
+        },
+        16,
+        280,
+        15.,
+        FG,
+    );
+    text(pixels, font, "Lokasi", 16, 310, 15., FG);
 }
 
 fn tile_add(pixels: &mut [u32], font: Option<&Font>, x: usize, y: usize) {
@@ -973,24 +1061,64 @@ fn clip(label: &str, max: usize) -> String {
     out
 }
 
-fn paint_settings(pixels: &mut [u32], font: Option<&Font>, updates_on: bool) {
+fn paint_settings(pixels: &mut [u32], font: Option<&Font>, updates_on: bool, network: bool) {
     dim_all(pixels);
-    fill(pixels, [24, 180, 312, 250], RAISE);
-    stroke(pixels, [24, 180, 312, 250], FG);
-    text(pixels, font, "Pengaturan", 44, 220, 20., FG);
-    stroke(pixels, [44, 244, 272, 40], FG);
-    text(pixels, font, "Ganti mesin", 60, 270, 15., FG);
+    fill(pixels, [24, 120, 312, 360], RAISE);
+    stroke(pixels, [24, 120, 312, 360], FG);
+    text(pixels, font, "Pengaturan", 44, 160, 20., FG);
+    stroke(pixels, [44, 184, 272, 40], FG);
+    text(pixels, font, "Ganti mesin", 60, 210, 15., FG);
     let toggle = if updates_on {
         "Pembaruan: nyala"
     } else {
         "Pembaruan: mati"
     };
-    stroke(pixels, [44, 300, 272, 40], LINE);
-    text(pixels, font, toggle, 60, 326, 15., FG);
-    stroke(pixels, [44, 356, 272, 40], DIM);
-    text(pixels, font, "Tutup", 60, 382, 15., MUTED);
+    stroke(pixels, [44, 232, 272, 40], LINE);
+    text(pixels, font, toggle, 60, 258, 15., FG);
+    let net = if network {
+        "Jaringan: nyala"
+    } else {
+        "Jaringan: mati"
+    };
+    stroke(pixels, [44, 280, 272, 40], LINE);
+    text(pixels, font, net, 60, 306, 15., FG);
+    stroke(pixels, [44, 328, 272, 40], LINE);
+    text(pixels, font, "Lokasi", 60, 354, 15., FG);
+    stroke(pixels, [44, 376, 272, 40], DIM);
+    text(pixels, font, "Tutup", 60, 402, 15., MUTED);
 }
 
+fn location_page(pixels: &mut [u32], font: Option<&Font>, location: &str) {
+    fill(pixels, [0, 28, W, 572], BG);
+    text(pixels, font, "Lokasi", 16, 64, 22., FG);
+    text(pixels, font, location, 16, 100, 14., FG);
+    fill(pixels, [16, 120, 328, 180], 0x102018);
+    stroke(pixels, [16, 120, 328, 180], LINE);
+    text(pixels, font, "Peta", 28, 148, 13., MUTED);
+    for (i, name) in ["Jakarta", "Bandung", "Surabaya", "Laptop"]
+        .iter()
+        .enumerate()
+    {
+        let y = 320 + i * 48;
+        stroke(pixels, [16, y, 328, 40], LINE);
+        text(pixels, font, name, 28, y + 26, 15., FG);
+    }
+}
+
+fn laptop_prompt(pixels: &mut [u32], font: Option<&Font>) {
+    dim_all(pixels);
+    fill(pixels, [24, 200, 312, 180], RAISE);
+    stroke(pixels, [24, 200, 312, 180], FG);
+    text(pixels, font, "Lokasi laptop", 44, 240, 18., FG);
+    text(pixels, font, "Izinkan lokasi laptop?", 44, 276, 14., FG);
+    text(pixels, font, "Bawaannya mati.", 44, 300, 13., MUTED);
+    stroke(pixels, [44, 324, 120, 36], FG);
+    text(pixels, font, "Izinkan", 60, 348, 14., FG);
+    stroke(pixels, [180, 324, 120, 36], DIM);
+    text(pixels, font, "Tolak", 210, 348, 14., MUTED);
+}
+
+#[allow(dead_code)]
 pub fn paint_switch(pixels: &mut [u32]) {
     fill(pixels, [248, 4, 108, 22], RAISE);
     stroke(pixels, [248, 4, 108, 22], LINE);
@@ -1024,6 +1152,7 @@ pub fn hit_consent_cancel(x: usize, y: usize) -> bool {
     inside([180, 384, 120, 36], x, y) || inside([44, 328, 120, 36], x, y)
 }
 
+#[allow(dead_code)]
 pub fn hit_settings(x: usize, y: usize) -> bool {
     inside([0, 548, 180, 28], x, y)
 }
@@ -1065,6 +1194,14 @@ pub fn hit_about_switch(y: usize) -> bool {
     (236..266).contains(&y)
 }
 
+pub fn hit_about_network(y: usize) -> bool {
+    (270..296).contains(&y)
+}
+
+pub fn hit_about_location(y: usize) -> bool {
+    (300..326).contains(&y)
+}
+
 pub fn hit_menu(y: usize) -> Option<u8> {
     if (268..296).contains(&y) {
         Some(0)
@@ -1084,17 +1221,40 @@ pub fn paint_chrome(pixels: &mut [u32], clock: &str, engine: &str) {
 }
 
 pub fn hit_settings_switch(x: usize, y: usize) -> bool {
-    inside([44, 244, 272, 40], x, y)
+    inside([44, 184, 272, 40], x, y)
 }
 
 pub fn hit_settings_updates(x: usize, y: usize) -> bool {
-    inside([44, 300, 272, 40], x, y)
+    inside([44, 232, 272, 40], x, y)
+}
+
+pub fn hit_settings_network(x: usize, y: usize) -> bool {
+    inside([44, 280, 272, 40], x, y)
+}
+
+pub fn hit_settings_location(x: usize, y: usize) -> bool {
+    inside([44, 328, 272, 40], x, y)
 }
 
 pub fn hit_settings_close(x: usize, y: usize) -> bool {
-    inside([44, 356, 272, 40], x, y)
+    inside([44, 376, 272, 40], x, y)
 }
 
+pub fn hit_location_preset(y: usize) -> Option<u8> {
+    (0..4)
+        .find(|i| (320 + *i as usize * 48..360 + *i as usize * 48).contains(&y))
+        .map(|i| i as u8)
+}
+
+pub fn hit_laptop_allow(x: usize, y: usize) -> bool {
+    inside([44, 324, 120, 36], x, y)
+}
+
+pub fn hit_laptop_deny(x: usize, y: usize) -> bool {
+    inside([180, 324, 120, 36], x, y)
+}
+
+#[allow(dead_code)]
 pub fn hit_switch_app(x: usize, y: usize) -> bool {
     inside([248, 4, 108, 22], x, y)
 }

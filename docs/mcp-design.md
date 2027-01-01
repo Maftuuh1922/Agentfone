@@ -187,6 +187,10 @@ Start with `--deterministic --seed N`, or call `phone_start` with `deterministic
 | `stop_app` | none | Unloads the open app |
 | `reload` | optional `keep_state` | Opens the current APK again |
 | `build_and_run` | `project` | Runs `./gradlew assembleDebug` for at most 120 seconds, installs the debug APK even when Gradle leaves it unchanged, and opens that build |
+| `set_network` | `state` `on` or `off` | Turns host networking on or off. The default is off |
+| `set_location` | `lat`, `lon`, optional `accuracy` | Sets the shared location fix |
+| `play_route` | `file`, `speed` | Plays a GPX track. Each location update advances one point |
+| `clear_location` | none | Clears the fix and any playing route |
 
 `install_apk` and `build_and_run` need an apps directory. They read host paths chosen by the caller. The runtime is not a sandbox.
 

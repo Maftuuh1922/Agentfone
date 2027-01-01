@@ -174,6 +174,7 @@
 !/runtime/src/main.rs
 !/runtime/src/mcp.rs
 !/runtime/src/native.rs
+!/runtime/src/radio.rs
 !/runtime/src/native/win32.rs
 !/runtime/src/native/x11.rs
 !/runtime/src/recycler.rs
@@ -194,6 +195,16 @@
 !/runtime/tests/ui.rs
 !/runtime/tests/vm.rs
 !/runtime/tests/window.rs
+!/runtime/radio.sh
+!/runtime/net/AndroidManifest.xml
+!/runtime/net/Main.java
+!/runtime/net/res/layout/main.xml
+!/runtime/net/res/values/strings.xml
+!/runtime/loc/AndroidManifest.xml
+!/runtime/loc/Main.java
+!/runtime/loc/res/layout/main.xml
+!/runtime/loc/res/values/strings.xml
+!/runtime/route.gpx
 !/runtime/ui/Main.java
 !/runtime/ui/res/layout/main.xml
 !/runtime/ui/res/values/strings.xml

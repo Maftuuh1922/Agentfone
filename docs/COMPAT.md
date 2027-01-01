@@ -39,3 +39,9 @@ Before the loader fixes, 1 of 31 apps started (CourtCounter). After the fixes, 3
 | Solitaire | 4 | https://f-droid.org/repo/org.secuso.privacyfriendlysolitaire_4.apk | gagal | launcher load |
 
 The cheap fixes that raised the start count were AndroidX activity parents, activity aliases, longer UTF-8 DEX strings, dex 037 and 039, instance field writes, SharedPreferences defaults, private activity methods, and layout widgets the inflater used to reject.
+
+## Network and location
+
+The same 31 apps were run again after the network toggle and the location service. The pass count did not change. Notes, Diary, Currency, and Markor declare `INTERNET`. Diary also declares a location permission. Notes still starts and stops on a later tap. Diary, Currency, and Markor still fail before any network or location call. No catalog app moved to a passing status because of network or location.
+
+The fixtures that do pass are `runtime/net` and `runtime/loc`, built by `runtime/radio.sh`. With the toggle off, the network fixture shows `offline` and the effects log records the refused request. With the toggle on, it reads `200 hello` from a local HTTP server. Deterministic mode records that response, rewinds, and replays it after the server stops. A local HTTPS server is covered by the radio unit test. The location fixture shows a fix set through MCP, and a two-point GPX route advances on the next launch.

@@ -8,9 +8,17 @@
 #import <Virtualization/Virtualization.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <CommonCrypto/CommonDigest.h>
+static BOOL networkWanted(void){
+    const char *flag=getenv("AGENTFONE_NETWORK");
+    if(flag && strcmp(flag,"on")==0)return YES;
+    NSString *path=[NSHomeDirectory() stringByAppendingPathComponent:@".agentfone/network"];
+    NSString *text=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    return text && [[text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:@"on"];
+}
 static BOOL matches(NSURL *url, NSString *digest){
     FILE *file=fopen(url.fileSystemRepresentation,"rb"); if(!file)return NO;
     unsigned char block[65536],sum[CC_SHA256_DIGEST_LENGTH]; size_t n;
@@ -1302,6 +1310,11 @@ static int bootPhone(BOOL check,GWProfile profile){
     if(profile.cores==3)c.CPUCount=3;
     c.memorySize=(uint64_t)profile.memoryMiB<<20;
     c.networkDevices=@[];c.directorySharingDevices=@[];
+    if(networkWanted()){
+        VZVirtioNetworkDeviceConfiguration *nic=[[VZVirtioNetworkDeviceConfiguration alloc] init];
+        nic.attachment=[[VZNATNetworkDeviceAttachment alloc] init];
+        c.networkDevices=@[nic];
+    }
     if(@available(macOS 15.0,*))c.usbControllers=@[[[VZXHCIControllerConfiguration alloc]init]];
     c.entropyDevices=@[[[VZVirtioEntropyDeviceConfiguration alloc] init]];
     c.memoryBalloonDevices=@[[[VZVirtioTraditionalMemoryBalloonDeviceConfiguration alloc] init]];
@@ -1334,8 +1347,9 @@ static int bootPhone(BOOL check,GWProfile profile){
        c.CPUCount!=(NSUInteger)profile.cores || c.memorySize!=((uint64_t)profile.memoryMiB<<20))return 66;
     gpu.scanouts=@[screen];
     c.graphicsDevices=@[gpu]; c.keyboards=@[[[VZUSBKeyboardConfiguration alloc]init]]; c.pointingDevices=@[[[VZUSBScreenCoordinatePointingDeviceConfiguration alloc] init]];
-    if(c.networkDevices.count||c.directorySharingDevices.count||c.storageDevices.count!=3||![c validateWithError:&err]){NSLog(@"%@",err);return 2;}
-    fprintf(stderr,"validated: ISO ro, 0 NIC, 0 shares, phone-v1\n");
+    NSUInteger wantNic=networkWanted()?1:0;
+    if(c.networkDevices.count!=wantNic||c.directorySharingDevices.count||c.storageDevices.count!=3||![c validateWithError:&err]){NSLog(@"%@",err);return 2;}
+    fprintf(stderr,"validated: ISO ro, %lu NIC, 0 shares, phone-v1\n",(unsigned long)c.networkDevices.count);
     fprintf(stderr,"profile %lux%lu, CPU=%lu, memory=%llu MiB\n",(unsigned long)screen.widthInPixels,(unsigned long)screen.heightInPixels,(unsigned long)c.CPUCount,(unsigned long long)c.memorySize>>20);
     if(check)return 0;
     vm=[[VZVirtualMachine alloc]initWithConfiguration:c];

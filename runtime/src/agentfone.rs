@@ -33,6 +33,7 @@ mod logo;
 mod mcp;
 #[cfg(not(target_os = "macos"))]
 mod native;
+mod radio;
 mod resources;
 mod screen;
 mod sha256;
@@ -475,6 +476,7 @@ fn main() {
             Some("recents") => launcher::Pane::Recents,
             Some("shade") => launcher::Pane::Shade,
             Some("about") => launcher::Pane::About,
+            Some("lokasi") => launcher::Pane::Location,
             _ => launcher::Pane::Home,
         };
         let mut frame = match screen::Frame::new() {
@@ -491,7 +493,7 @@ fn main() {
             engine: "LITE",
             clock: &clock,
             update: None,
-            settings: false,
+            settings: view.as_deref() == Some("settings"),
             updates_on: true,
             browse: None,
             pane,
@@ -501,6 +503,8 @@ fn main() {
             wallpaper: true,
             menu: None,
             ram: launcher::LITE_RAM,
+            network: crate::radio::network_on(),
+            location: "Jakarta -6.20880, 106.84560",
         };
         if launcher::paint_home(&mut frame, &home, 1).is_none()
             || frame.save(path.to_str().unwrap_or("")).is_none()

@@ -324,6 +324,10 @@ struct App {
     /// Holder objects for the visible list rows, keyed by widget index.
     holders: HashMap<usize, Reg>,
     watch: watch::Watch,
+    internet: bool,
+    location: bool,
+    fault: bool,
+    listeners: Vec<Reg>,
 }
 impl App {
     fn dex<'a>(dexes: &'a [Dex], class: &str, homes: &HashMap<String, usize>) -> Option<&'a Dex> {
@@ -375,9 +379,7 @@ impl App {
             objects: HashMap::new(),
             bar: None,
             fab: None,
-            statics: {
-                static_values(d, d.u32(c + 28)?, &ids)?
-            },
+            statics: { static_values(d, d.u32(c + 28)?, &ids)? },
             incoming: Intent::default(),
             launch: None,
             reply: None,
@@ -404,6 +406,10 @@ impl App {
             dialog_no: None,
             holders: HashMap::new(),
             watch: watch::Watch::off(),
+            internet: false,
+            location: false,
+            fault: false,
+            listeners: Vec::new(),
         };
         Some(app)
     }
@@ -442,10 +448,32 @@ impl App {
         r: &mut [Reg],
         depth: usize,
         fuel: &mut usize,
-        apk: Option<&mut ZipArchive<File>>,
+        mut apk: Option<&mut ZipArchive<File>>,
     ) -> Option<Option<Option<Reg>>> {
-        let slot = |i: usize| r.get((regs >> (4 * i)) & 15).cloned();
         let handled = |value: Option<Reg>| Some(Some(value));
+        if let Some(done) = self.radio_call(
+            op,
+            owner,
+            sig,
+            hi,
+            first,
+            second,
+            _third,
+            regs,
+            r,
+            dexes,
+            fuel,
+            apk.as_deref_mut(),
+        ) {
+            for line in crate::radio::take_logs() {
+                self.watch.log(line);
+            }
+            return Some(done);
+        }
+        if self.fault {
+            return None;
+        }
+        let slot = |i: usize| r.get((regs >> (4 * i)) & 15).cloned();
         match (op, owner, sig, hi, first, second) {
             (0x70, "Ljava/lang/StringBuilder;", "<init>()V", 1, Reg::New(ty), _)
                 if ty == "Ljava/lang/StringBuilder;" =>
@@ -486,15 +514,28 @@ impl App {
             {
                 return handled(Some(Reg::Text(self.watch.uuid())));
             }
-            (0x71, "Ljava/util/regex/Pattern;", "compile(Ljava/lang/String;)Ljava/util/regex/Pattern;", 1, Reg::Text(_), _)
-            | (0x71, "Ljava/util/regex/Pattern;", "compile(Ljava/lang/String;I)Ljava/util/regex/Pattern;", 2, Reg::Text(_), Reg::Int(_)) =>
-            {
-                return handled(Some(Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(
-                    Object {
+            (
+                0x71,
+                "Ljava/util/regex/Pattern;",
+                "compile(Ljava/lang/String;)Ljava/util/regex/Pattern;",
+                1,
+                Reg::Text(_),
+                _,
+            )
+            | (
+                0x71,
+                "Ljava/util/regex/Pattern;",
+                "compile(Ljava/lang/String;I)Ljava/util/regex/Pattern;",
+                2,
+                Reg::Text(_),
+                Reg::Int(_),
+            ) => {
+                return handled(Some(Reg::Object(std::rc::Rc::new(
+                    std::cell::RefCell::new(Object {
                         class: "Ljava/util/regex/Pattern;".into(),
                         fields: HashMap::new(),
-                    },
-                )))));
+                    }),
+                ))));
             }
             (0x71, "Ljava/lang/Long;", "toString(J)Ljava/lang/String;", 1, Reg::Wide(n), _) => {
                 return handled(Some(Reg::Text(n.to_string())));
@@ -564,8 +605,6 @@ impl App {
             _ => return Some(None),
         };
         if !self.app_class(&target) || !self.code.contains_key(&(target.clone(), sig.to_owned())) {
-            if op == 0x70 && matches!(first, Reg::This) {
-            }
             return Some(None);
         }
         let mut args = Vec::new();
@@ -720,7 +759,8 @@ impl App {
                 return Some(class);
             }
             class = parent_of(dexes, &class)?;
-            if class == ACT || class == COMPAT || class == ANDROIDX || class == "Ljava/lang/Object;" {
+            if class == ACT || class == COMPAT || class == ANDROIDX || class == "Ljava/lang/Object;"
+            {
                 return None;
             }
         }
@@ -792,8 +832,10 @@ impl App {
         let mut p = code + 16;
         let end = p + 2 * d.u32(code + 12)?;
         d.0.get(p..end)?;
+        let mut thrown = None;
         while p < end {
             *fuel = fuel.checked_sub(1)?;
+            let insn = p;
             let ins = d.u16(p)?;
             let op = ins & 255;
             let a = ins >> 8;
@@ -812,10 +854,24 @@ impl App {
                 Some(v)
             };
             match op {
+                0x00 => {}
+                0x16 => {
+                    let value = word()? as i16 as i64;
+                    *r.get_mut(a)? = Reg::Wide(value);
+                }
+                0x0d => {
+                    *r.get_mut(a)? = thrown.take().unwrap_or(Reg::Nil);
+                }
                 0x0e => return Some(Reg::Nil),
                 0x0f..=0x11 => return Some(r.get(a)?.clone()),
                 0x0a..=0x0c => *r.get_mut(a)? = result.take()?,
                 0x01 | 0x04 | 0x07 => *r.get_mut(lo)? = r.get(hi)?.clone(),
+                0x8e => {
+                    let Reg::Int(v) = r.get(hi)? else {
+                        return None;
+                    };
+                    *r.get_mut(lo)? = Reg::Int(*v & 0xffff);
+                }
                 0x87 => {
                     let Reg::Float(bits) = r.get(hi)? else {
                         return None;
@@ -846,13 +902,17 @@ impl App {
                 0x1c => *r.get_mut(a)? = Reg::Class(d.ty(word()?)?.into()),
                 0x60 | 0x62..=0x66 => {
                     let id = word()?;
-                    let v = self.statics.get(&id).cloned().unwrap_or_else(|| {
-                        if op == 0x62 {
-                            Reg::Nil
-                        } else {
-                            Reg::Int(0)
-                        }
-                    });
+                    let v = self
+                        .statics
+                        .get(&id)
+                        .cloned()
+                        .or_else(|| {
+                            let field = d.row(80, 8, id)?;
+                            let class = d.ty(d.u16(field)?)?;
+                            let name = d.string(d.u32(field + 4)?)?;
+                            framework_static(class, name)
+                        })
+                        .unwrap_or(if op == 0x62 { Reg::Nil } else { Reg::Int(0) });
                     if (op == 0x62) != matches!(v, Reg::Text(_) | Reg::Nil | Reg::Object(_)) {
                         return None;
                     }
@@ -993,8 +1053,7 @@ impl App {
                         }
                         Reg::View(i) => {
                             let id = self.widgets.get(*i)?.id;
-                            self.refs
-                                .insert(key, (id, d.ty(d.u16(field + 2)?)?.into()));
+                            self.refs.insert(key, (id, d.ty(d.u16(field + 2)?)?.into()));
                         }
                         value @ (Reg::Text(_)
                         | Reg::Nil
@@ -1037,6 +1096,14 @@ impl App {
                     let want = d.ty(word()?)?;
                     match r.get(a)? {
                         Reg::Text(_) if want == "Ljava/lang/String;" => {}
+                        Reg::Object(obj)
+                            if obj.try_borrow().ok().is_some_and(|obj| {
+                                obj.class == want
+                                    || want == "Ljava/lang/Object;"
+                                    || want == "Ljava/net/URLConnection;"
+                                    || want == "Ljava/io/InputStream;"
+                                    || want == "Ljava/net/Socket;"
+                            }) => {}
                         Reg::View(i)
                             if want == VIEW
                                 || want.starts_with("Landroid/widget/")
@@ -1096,34 +1163,28 @@ impl App {
                     let v = v.wrapping_add((w as i16 >> 8) as i32);
                     *r.get_mut(a)? = Reg::Int(v)
                 }
-                0x6e..=0x72 => {
+                0x6e..=0x72 | 0x74..=0x78 => {
                     let id = word()?;
-                    let args = word()?;
-                    let first = if hi == 0 {
-                        Reg::Nil
-                    } else {
-                        r.get(args & 15)?.clone()
+                    let packed = word()?;
+                    let range = op >= 0x74;
+                    let count = if range { a } else { hi };
+                    let base = packed;
+                    let reg = |i: usize| -> Option<Reg> {
+                        let slot = if range {
+                            base + i
+                        } else {
+                            (packed >> (4 * i)) & 15
+                        };
+                        r.get(slot).cloned()
                     };
-                    let second = match hi {
-                        0 | 1 => Reg::Nil,
-                        2..=4 => r.get((args >> 4) & 15)?.clone(),
-                        _ => return None,
-                    };
+                    let first = if count == 0 { Reg::Nil } else { reg(0)? };
+                    let second = if count < 2 { Reg::Nil } else { reg(1)? };
                     result = None;
                     let owner = d.ty(d.u16(d.row(88, 8, id)?)?)?;
-                    if self.watch.deterministic
-                        && (owner.starts_with("Ljava/net/") || owner.starts_with("Landroid/net/"))
-                    {
-                        self.watch
-                            .log("network is off in deterministic mode".into());
-                        return None;
-                    }
                     let sig = call_descriptor(d, id)?;
-                    let third = if hi >= 3 {
-                        r.get((args >> 8) & 15)?.clone()
-                    } else {
-                        Reg::Nil
-                    };
+                    let third = if count >= 3 { reg(2)? } else { Reg::Nil };
+                    let args = packed;
+                    let hi = count;
                     match (op,owner,sig.as_str(),hi,&first,&second,&third){
                     (0x70,o,"<init>(Landroid/content/Context;Ljava/util/LinkedList;)V"|"<init>(Landroid/content/Context;Ljava/util/ArrayList;)V",3,Reg::New(t),Reg::This,Reg::Collection(list)) if o==t && sig.contains(list.ty.as_str())=>{r[args&15]=Reg::Adapter(std::rc::Rc::new(recycler::Adapter::bind(d,o,list.clone())?));continue;}
                     (0x6e,RECYCLER,"setAdapter(Landroid/support/v7/widget/RecyclerView$Adapter;)V",2,Reg::Pending(id),Reg::Adapter(adapter),_) if self.recycler==Some(*id)=>{self.adapter=Some(adapter.clone());continue;}
@@ -1179,6 +1240,60 @@ impl App {
                         }
                         (0x6e, SB, "toString()Ljava/lang/String;", 1, Reg::StringBuilder(s), _) => {
                             result = Some(Reg::Text(s.try_borrow().ok()?.clone()));
+                            continue;
+                        }
+                        (0x6e, SB, "length()I", 1, Reg::StringBuilder(s), _) => {
+                            result = Some(Reg::Int(s.try_borrow().ok()?.len() as i32));
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            SB,
+                            "append(Ljava/lang/Object;)Ljava/lang/StringBuilder;"
+                            | "append(Ljava/lang/CharSequence;)Ljava/lang/StringBuilder;",
+                            2,
+                            Reg::StringBuilder(s),
+                            Reg::Text(_) | Reg::StringBuilder(_),
+                        ) => {
+                            let piece = match second {
+                                Reg::Text(text) => text.clone(),
+                                Reg::StringBuilder(other) => other.try_borrow().ok()?.clone(),
+                                _ => return None,
+                            };
+                            let mut text = s.try_borrow_mut().ok()?;
+                            if text.len() + piece.len() > 4096 {
+                                return None;
+                            }
+                            text.push_str(&piece);
+                            result = Some(first.clone());
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            SB,
+                            "append(C)Ljava/lang/StringBuilder;",
+                            2,
+                            Reg::StringBuilder(s),
+                            Reg::Int(ch),
+                        ) => {
+                            let mut text = s.try_borrow_mut().ok()?;
+                            if let Some(ch) = char::from_u32(*ch as u32) {
+                                text.push(ch);
+                            }
+                            result = Some(first.clone());
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            SB,
+                            "append(D)Ljava/lang/StringBuilder;",
+                            2 | 3,
+                            Reg::StringBuilder(s),
+                            Reg::Wide(bits),
+                        ) => {
+                            let mut text = s.try_borrow_mut().ok()?;
+                            text.push_str(&f64::from_bits(*bits as u64).to_string());
+                            result = Some(first.clone());
                             continue;
                         }
                         (
@@ -1242,7 +1357,18 @@ impl App {
                         fuel,
                         apk.as_deref_mut(),
                     ) {
-                        None => return None,
+                        None => {
+                            if self.fault {
+                                self.fault = false;
+                                if let Some(target) = catch_target(d, code, insn) {
+                                    thrown =
+                                        Some(radio_object("Ljava/lang/Exception;", HashMap::new()));
+                                    p = target;
+                                    continue;
+                                }
+                            }
+                            return None;
+                        }
                         Some(None) => {}
                         Some(Some(done)) => {
                             result = done;
@@ -1446,7 +1572,18 @@ impl App {
                         {
                             self.run(dexes, method, "I", v, (depth + 1, fuel), apk.as_deref_mut())?
                         }
-                        _ => return None,
+                        _ => {
+                            if self.fault {
+                                self.fault = false;
+                                if let Some(target) = catch_target(d, code, insn) {
+                                    thrown =
+                                        Some(radio_object("Ljava/lang/Exception;", HashMap::new()));
+                                    p = target;
+                                    continue;
+                                }
+                            }
+                            return None;
+                        }
                     }
                 }
                 _ => return None,
@@ -1454,6 +1591,60 @@ impl App {
         }
         None
     }
+}
+
+fn sleb(d: &Dex, p: &mut usize) -> Option<i32> {
+    let mut n = 0i32;
+    let mut shift = 0;
+    loop {
+        let b = *d.0.get(*p)?;
+        *p += 1;
+        n |= ((b & 127) as i32) << shift;
+        shift += 7;
+        if b < 128 {
+            if shift < 32 && b & 0x40 != 0 {
+                n |= !0 << shift;
+            }
+            return Some(n);
+        }
+        if shift >= 32 {
+            return None;
+        }
+    }
+}
+fn catch_target(d: &Dex, code: usize, pc: usize) -> Option<usize> {
+    let tries = d.u16(code + 6)?;
+    if tries == 0 {
+        return None;
+    }
+    let insns = d.u32(code + 12)?;
+    let mut at = code + 16 + insns * 2;
+    if insns % 2 == 1 {
+        at += 2;
+    }
+    let handlers = at + tries * 8;
+    let units = (pc - (code + 16)) / 2;
+    for i in 0..tries {
+        let item = at + i * 8;
+        let start = d.u32(item)?;
+        let count = d.u16(item + 4)?;
+        let off = d.u16(item + 6)?;
+        if units >= start && units < start + count {
+            let mut p = handlers + off;
+            let size = sleb(d, &mut p)?;
+            let typed = size.unsigned_abs() as usize;
+            let mut addr = None;
+            for _ in 0..typed {
+                let _ty = d.leb(&mut p)?;
+                addr = Some(d.leb(&mut p)?);
+            }
+            if size <= 0 {
+                addr = Some(d.leb(&mut p)?);
+            }
+            return Some(code + 16 + addr? * 2);
+        }
+    }
+    None
 }
 #[cfg(target_os = "macos")]
 static SPARE: std::sync::Mutex<Option<Frame>> = std::sync::Mutex::new(None);
@@ -2126,6 +2317,430 @@ fn load_dexes(z: &mut ZipArchive<File>) -> Option<Vec<Dex>> {
     }
     (!dexes.is_empty()).then_some(dexes)
 }
+fn framework_static(class: &str, name: &str) -> Option<Reg> {
+    let text = match (class, name) {
+        ("Landroid/location/LocationManager;", "GPS_PROVIDER") => "gps",
+        ("Landroid/location/LocationManager;", "NETWORK_PROVIDER") => "network",
+        ("Landroid/location/LocationManager;", "PASSIVE_PROVIDER") => "passive",
+        ("Landroid/content/Context;", "LOCATION_SERVICE") => "location",
+        ("Landroid/content/Context;", "CONNECTIVITY_SERVICE") => "connectivity",
+        _ => return None,
+    };
+    Some(Reg::Text(text.into()))
+}
+fn radio_object(class: &str, fields: HashMap<usize, Reg>) -> Reg {
+    Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(Object {
+        class: class.into(),
+        fields,
+    })))
+}
+fn field_text(value: &Reg, key: usize) -> Option<String> {
+    let Reg::Object(obj) = value else {
+        return None;
+    };
+    match obj.try_borrow().ok()?.fields.get(&key)? {
+        Reg::Text(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+impl App {
+    #[allow(clippy::too_many_arguments)]
+    fn radio_call(
+        &mut self,
+        op: usize,
+        owner: &str,
+        sig: &str,
+        hi: usize,
+        first: &Reg,
+        second: &Reg,
+        third: &Reg,
+        regs: usize,
+        r: &mut [Reg],
+        dexes: &[Dex],
+        fuel: &mut usize,
+        apk: Option<&mut ZipArchive<File>>,
+    ) -> Option<Option<Option<Reg>>> {
+        let handled = |value: Option<Reg>| Some(Some(value));
+        let range = op >= 0x74;
+        let slot = |i: usize| {
+            let index = if range {
+                regs + i
+            } else {
+                (regs >> (4 * i)) & 15
+            };
+            r.get(index).cloned()
+        };
+        match (op, owner, sig, hi, first, second) {
+            (
+                0x6e,
+                class,
+                "getSystemService(Ljava/lang/String;)Ljava/lang/Object;",
+                2,
+                Reg::This | Reg::Context,
+                Reg::Text(name),
+            ) if class == self.owner
+                || class == self.parent
+                || class == ACT
+                || class == "Landroid/content/Context;" =>
+            {
+                let service = match name.as_str() {
+                    "location" => "Landroid/location/LocationManager;",
+                    "connectivity" => "Landroid/net/ConnectivityManager;",
+                    _ => return None,
+                };
+                return handled(Some(radio_object(service, HashMap::new())));
+            }
+            (
+                0x70,
+                "Ljava/net/URL;",
+                "<init>(Ljava/lang/String;)V",
+                2,
+                Reg::New(ty),
+                Reg::Text(url),
+            ) if ty == "Ljava/net/URL;" => {
+                let mut fields = HashMap::new();
+                fields.insert(1, Reg::Text(url.clone()));
+                r[regs & 15] = radio_object("Ljava/net/URL;", fields);
+                return handled(None);
+            }
+            (0x6e, "Ljava/net/URL;", "openConnection()Ljava/net/URLConnection;", 1, url, _) => {
+                let text = field_text(url, 1)?;
+                let mut fields = HashMap::new();
+                fields.insert(1, Reg::Text(text));
+                fields.insert(2, Reg::Text("GET".into()));
+                return handled(Some(radio_object("Ljava/net/HttpURLConnection;", fields)));
+            }
+            (0x6e, "Ljava/net/URL;", "toString()Ljava/lang/String;", 1, url, _) => {
+                return handled(Some(Reg::Text(field_text(url, 1)?)));
+            }
+            (
+                0x6e,
+                "Ljava/net/HttpURLConnection;" | "Ljava/net/URLConnection;",
+                "setRequestMethod(Ljava/lang/String;)V",
+                2,
+                conn,
+                Reg::Text(method),
+            ) => {
+                if let Reg::Object(obj) = conn {
+                    obj.try_borrow_mut()
+                        .ok()?
+                        .fields
+                        .insert(2, Reg::Text(method.clone()));
+                }
+                return handled(None);
+            }
+            (
+                0x6e,
+                "Ljava/net/HttpURLConnection;" | "Ljava/net/URLConnection;",
+                "getResponseCode()I" | "connect()V",
+                1,
+                conn,
+                _,
+            ) => {
+                let status = self.fetch_conn(conn)?;
+                if sig.starts_with("connect") {
+                    return handled(None);
+                }
+                return handled(Some(Reg::Int(status)));
+            }
+            (
+                0x6e,
+                "Ljava/net/HttpURLConnection;" | "Ljava/net/URLConnection;",
+                "getInputStream()Ljava/io/InputStream;",
+                1,
+                conn,
+                _,
+            ) => {
+                self.fetch_conn(conn)?;
+                let body = field_text(conn, 4).unwrap_or_default();
+                let mut fields = HashMap::new();
+                fields.insert(1, Reg::Text(body));
+                fields.insert(2, Reg::Int(0));
+                return handled(Some(radio_object("Ljava/io/InputStream;", fields)));
+            }
+            (0x6e, "Ljava/net/HttpURLConnection;", "disconnect()V", 1, _, _) => {
+                return handled(None);
+            }
+            (0x6e, "Ljava/io/InputStream;", "read()I", 1, stream, _) => {
+                let Reg::Object(obj) = stream else {
+                    return None;
+                };
+                let mut obj = obj.try_borrow_mut().ok()?;
+                let body = match obj.fields.get(&1) {
+                    Some(Reg::Text(text)) => text.clone(),
+                    _ => return None,
+                };
+                let at = match obj.fields.get(&2) {
+                    Some(Reg::Int(at)) => *at as usize,
+                    _ => 0,
+                };
+                let bytes = body.as_bytes();
+                if at >= bytes.len() {
+                    return handled(Some(Reg::Int(-1)));
+                }
+                obj.fields.insert(2, Reg::Int((at + 1) as i32));
+                return handled(Some(Reg::Int(bytes[at] as i32)));
+            }
+            (0x6e, "Ljava/io/InputStream;", "close()V", 1, _, _) => return handled(None),
+            (
+                0x71,
+                "Ljava/net/InetAddress;",
+                "getByName(Ljava/lang/String;)Ljava/net/InetAddress;",
+                1,
+                Reg::Text(host),
+                _,
+            ) => {
+                let Ok(ip) = crate::radio::resolve(host, self.internet) else {
+                    self.fault = true;
+                    return None;
+                };
+                let mut fields = HashMap::new();
+                fields.insert(1, Reg::Text(host.clone()));
+                fields.insert(2, Reg::Text(ip));
+                return handled(Some(radio_object("Ljava/net/InetAddress;", fields)));
+            }
+            (0x6e, "Ljava/net/InetAddress;", "getHostAddress()Ljava/lang/String;", 1, addr, _) => {
+                return handled(Some(Reg::Text(field_text(addr, 2)?)));
+            }
+            (
+                0x6e,
+                "Landroid/net/ConnectivityManager;",
+                "getActiveNetworkInfo()Landroid/net/NetworkInfo;",
+                1,
+                _,
+                _,
+            ) => {
+                if !crate::radio::network_on() {
+                    return handled(Some(Reg::Nil));
+                }
+                return handled(Some(radio_object(
+                    "Landroid/net/NetworkInfo;",
+                    HashMap::new(),
+                )));
+            }
+            (0x6e, "Landroid/net/NetworkInfo;", "isConnected()Z" | "isAvailable()Z", 1, _, _) => {
+                return handled(Some(Reg::Int(i32::from(crate::radio::network_on()))));
+            }
+            (
+                0x70,
+                "Ljava/net/Socket;",
+                "<init>(Ljava/lang/String;I)V",
+                3,
+                Reg::New(ty),
+                Reg::Text(host),
+            ) if ty == "Ljava/net/Socket;" => {
+                let Reg::Int(port) = third else {
+                    return None;
+                };
+                let Ok(body) = crate::radio::connect(host, *port as u16, self.internet, false)
+                else {
+                    self.fault = true;
+                    return None;
+                };
+                let mut fields = HashMap::new();
+                fields.insert(1, Reg::Text(String::from_utf8_lossy(&body).into_owned()));
+                r[regs & 15] = radio_object("Ljava/net/Socket;", fields);
+                return handled(None);
+            }
+            (
+                0x6e,
+                "Ljava/net/Socket;" | "Ljavax/net/ssl/SSLSocket;",
+                "getInputStream()Ljava/io/InputStream;",
+                1,
+                socket,
+                _,
+            ) => {
+                let body = field_text(socket, 1).unwrap_or_default();
+                let mut fields = HashMap::new();
+                fields.insert(1, Reg::Text(body));
+                fields.insert(2, Reg::Int(0));
+                return handled(Some(radio_object("Ljava/io/InputStream;", fields)));
+            }
+            (
+                0x71,
+                "Ljavax/net/ssl/SSLSocketFactory;",
+                "getDefault()Ljavax/net/SocketFactory;",
+                0,
+                _,
+                _,
+            ) => {
+                return handled(Some(radio_object(
+                    "Ljavax/net/ssl/SSLSocketFactory;",
+                    HashMap::new(),
+                )));
+            }
+            (
+                0x6e,
+                "Ljavax/net/ssl/SSLSocketFactory;" | "Ljavax/net/SocketFactory;",
+                "createSocket(Ljava/lang/String;I)Ljava/net/Socket;",
+                3,
+                _,
+                Reg::Text(host),
+            ) => {
+                let Reg::Int(port) = third else {
+                    return None;
+                };
+                let Ok(body) = crate::radio::connect(host, *port as u16, self.internet, true)
+                else {
+                    self.fault = true;
+                    return None;
+                };
+                let mut fields = HashMap::new();
+                fields.insert(1, Reg::Text(String::from_utf8_lossy(&body).into_owned()));
+                return handled(Some(radio_object("Ljavax/net/ssl/SSLSocket;", fields)));
+            }
+            (
+                0x6e,
+                "Landroid/location/LocationManager;",
+                "getLastKnownLocation(Ljava/lang/String;)Landroid/location/Location;",
+                2,
+                _,
+                _,
+            ) => {
+                if !self.location || crate::radio::peek_location().is_none() {
+                    return handled(Some(Reg::Nil));
+                }
+                return handled(Some(peek_reg()));
+            }
+            (
+                0x6e,
+                "Landroid/location/LocationManager;",
+                "isProviderEnabled(Ljava/lang/String;)Z",
+                2,
+                _,
+                _,
+            ) => return handled(Some(Reg::Int(1))),
+            (
+                0x6e | 0x74,
+                "Landroid/location/LocationManager;",
+                "requestLocationUpdates(Ljava/lang/String;JFLandroid/location/LocationListener;)V",
+                5 | 6,
+                _,
+                _,
+            ) => {
+                let listener = slot(if hi >= 6 { 5 } else { 4 })?;
+                if self.location {
+                    self.listeners.push(listener);
+                    if crate::radio::peek_location().is_some() {
+                        let fix = location_reg();
+                        self.fire_location(dexes, fuel, apk, &fix)?;
+                    }
+                }
+                return handled(None);
+            }
+            (0x6e, "Landroid/location/Location;", "getLatitude()D", 1, loc, _) => {
+                return handled(Some(wide_field(loc, 1)?));
+            }
+            (0x6e, "Landroid/location/Location;", "getLongitude()D", 1, loc, _) => {
+                return handled(Some(wide_field(loc, 2)?));
+            }
+            (0x6e, "Landroid/location/Location;", "getAccuracy()F", 1, loc, _) => {
+                return handled(Some(float_field(loc, 3)?));
+            }
+            (
+                0x6e,
+                "Landroid/location/Location;",
+                "isFromMockProvider()Z" | "isMock()Z",
+                1,
+                _,
+                _,
+            ) => {
+                return handled(Some(Reg::Int(0)));
+            }
+            (0x6e, "Landroid/location/Location;", "getProvider()Ljava/lang/String;", 1, _, _) => {
+                return handled(Some(Reg::Text("gps".into())));
+            }
+            _ => {}
+        }
+        None
+    }
+    fn fetch_conn(&mut self, conn: &Reg) -> Option<i32> {
+        if let Some(Reg::Int(status)) = object_field(conn, 3) {
+            return Some(status);
+        }
+        let url = field_text(conn, 1)?;
+        let method = field_text(conn, 2).unwrap_or_else(|| "GET".into());
+        let Ok((status, body)) = crate::radio::request(&method, &url, self.internet) else {
+            self.fault = true;
+            return None;
+        };
+        if let Reg::Object(obj) = conn {
+            let mut obj = obj.try_borrow_mut().ok()?;
+            obj.fields.insert(3, Reg::Int(status as i32));
+            obj.fields
+                .insert(4, Reg::Text(String::from_utf8_lossy(&body).into_owned()));
+        }
+        Some(status as i32)
+    }
+    fn fire_location(
+        &mut self,
+        dexes: &[Dex],
+        fuel: &mut usize,
+        mut apk: Option<&mut ZipArchive<File>>,
+        fix: &Reg,
+    ) -> Option<()> {
+        let desc = "onLocationChanged(Landroid/location/Location;)V";
+        let listeners = self.listeners.clone();
+        for listener in listeners {
+            let class = match &listener {
+                Reg::Object(obj) => obj.try_borrow().ok()?.class.clone(),
+                Reg::This => self.owner.clone(),
+                _ => continue,
+            };
+            if !self.code.contains_key(&(class.clone(), desc.to_owned())) {
+                continue;
+            }
+            let args = [listener, fix.clone()];
+            self.exec(dexes, &class, desc, &args, 1, fuel, apk.as_deref_mut())?;
+        }
+        for widget in &mut self.widgets {
+            if widget.id != 0 {
+                if let Some(text) = self.deferred.remove(&widget.id) {
+                    widget.text = text;
+                }
+            }
+        }
+        Some(())
+    }
+    fn note_location(&mut self, dexes: &[Dex], apk: &mut ZipArchive<File>) -> Option<()> {
+        if !self.location || self.listeners.is_empty() {
+            return Some(());
+        }
+        let Some(_) = crate::radio::peek_location() else {
+            return Some(());
+        };
+        let fix = location_reg();
+        let mut fuel = 4096;
+        self.fire_location(dexes, &mut fuel, Some(apk), &fix)
+    }
+}
+fn object_field(value: &Reg, key: usize) -> Option<Reg> {
+    let Reg::Object(obj) = value else {
+        return None;
+    };
+    obj.try_borrow().ok()?.fields.get(&key).cloned()
+}
+fn wide_field(value: &Reg, key: usize) -> Option<Reg> {
+    object_field(value, key)
+}
+fn float_field(value: &Reg, key: usize) -> Option<Reg> {
+    object_field(value, key)
+}
+fn peek_reg() -> Reg {
+    fix_reg(crate::radio::peek_location())
+}
+fn location_reg() -> Reg {
+    fix_reg(crate::radio::location())
+}
+fn fix_reg(fix: Option<crate::radio::Fix>) -> Reg {
+    let mut fields = HashMap::new();
+    if let Some(fix) = fix {
+        fields.insert(1, Reg::Wide(fix.lat.to_bits() as i64));
+        fields.insert(2, Reg::Wide(fix.lon.to_bits() as i64));
+        fields.insert(3, Reg::Float(fix.accuracy.to_bits()));
+    }
+    radio_object("Landroid/location/Location;", fields)
+}
 fn create(
     dexes: &[Dex],
     owner: String,
@@ -2136,6 +2751,20 @@ fn create(
     let mut app = App::load(dexes, owner)?;
     app.watch = watch;
     app.incoming = incoming;
+    if let Some(manifest) = resources::xml(&entry(z, "AndroidManifest.xml")?) {
+        app.internet = manifest.children.iter().any(|node| {
+            node.name == "uses-permission"
+                && attr(node, "name") == Some("android.permission.INTERNET")
+        });
+        app.location = manifest.children.iter().any(|node| {
+            node.name == "uses-permission"
+                && matches!(
+                    attr(node, "name"),
+                    Some("android.permission.ACCESS_FINE_LOCATION")
+                        | Some("android.permission.ACCESS_COARSE_LOCATION")
+                )
+        });
+    }
     if app.code_for(dexes, "<clinit>", "").is_some() {
         // A failed static initializer still leaves the activity able to inflate.
         let _ = app.run(dexes, "<clinit>", "", Reg::Nil, (0, &mut 4096), None);
@@ -2173,10 +2802,7 @@ fn create(
     let mut images = HashMap::new();
     for w in &app.widgets {
         if let Some(path) = &w.src {
-            images.insert(
-                path.clone(),
-                entry(z, path)?,
-            );
+            images.insert(path.clone(), entry(z, path)?);
         }
     }
     for (id, ty) in app.refs.values() {
@@ -2205,10 +2831,14 @@ fn create(
     } else {
         drop(res)
     }
-    for (i, (v, node)) in app.widgets.iter_mut().zip(&root.children).enumerate() {
-        if let Some(text) = app.deferred.remove(&v.id) {
-            v.text = text;
+    for v in &mut app.widgets {
+        if v.id != 0 {
+            if let Some(text) = app.deferred.remove(&v.id) {
+                v.text = text;
+            }
         }
+    }
+    for (i, (v, node)) in app.widgets.iter_mut().zip(&root.children).enumerate() {
         if root.name.ends_with("ConstraintLayout")
             && matches!(
                 node.attrs.get("visibility"),
@@ -2353,6 +2983,7 @@ fn open_with(
     Some(s)
 }
 pub fn watch_for(trace: bool, deterministic: bool, seed: u64) -> watch::Watch {
+    crate::radio::set_deterministic(deterministic);
     watch::Watch::start(trace, deterministic, seed)
 }
 pub fn start_with(jar: &Path, apk: &Path, mode: Mode, watch: watch::Watch) -> Option<()> {

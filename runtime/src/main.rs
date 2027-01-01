@@ -28,6 +28,7 @@ mod layout;
 mod mcp;
 #[cfg(not(target_os = "macos"))]
 mod native;
+mod radio;
 mod resources;
 mod screen;
 mod ui;

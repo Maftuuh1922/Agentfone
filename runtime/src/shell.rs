@@ -95,7 +95,7 @@ pub fn run(force: Option<Engine>, skip_picker: bool) -> Option<Next> {
                         continue;
                     }
                     Input::Idle => continue,
-                    Input::Key(_) | Input::Up(_, _) => continue,
+                    Input::Key(_) | Input::Up => continue,
                     Input::Close => return Some(Next::Quit),
                 }
             }
@@ -252,6 +252,7 @@ fn vm_progress(total: u64) -> crate::fetch::Progress {
 }
 
 enum Lite {
+    #[allow(dead_code)]
     Switch,
     Quit,
 }
@@ -287,6 +288,7 @@ fn lite(frame: &mut Frame, window: &mut Host, update_ver: &mut Option<String>) -
             let view_browse = browse.as_ref().map(|(_, entries)| entries.as_slice());
             let recent_names: Vec<String> = parked.iter().map(|(name, _)| name.clone()).collect();
             let ram = rss_label();
+            let place = location_label();
             launcher::paint_home(
                 frame,
                 &Home {
@@ -305,11 +307,17 @@ fn lite(frame: &mut Frame, window: &mut Host, update_ver: &mut Option<String>) -
                     wallpaper,
                     menu,
                     ram: &ram,
+                    network: crate::radio::network_on(),
+                    location: &place,
                 },
                 launcher::tick(),
             )?;
         }
-        let wait = if press.is_some() && !held { 480 } else { u32::MAX };
+        let wait = if press.is_some() && !held {
+            480
+        } else {
+            u32::MAX
+        };
         match window.next_wait(frame, wait)? {
             Input::Move(x, y) => {
                 if let Some((px, py)) = press {
@@ -333,7 +341,7 @@ fn lite(frame: &mut Frame, window: &mut Host, update_ver: &mut Option<String>) -
                     }
                 }
             }
-            Input::Up(_, _) => {
+            Input::Up => {
                 if let Some((x, y)) = press.take() {
                     if !held {
                         if let Some(open) = phone.as_mut() {
@@ -357,7 +365,7 @@ fn lite(frame: &mut Frame, window: &mut Host, update_ver: &mut Option<String>) -
                                         pane = launcher::Pane::Recents;
                                     }
                                 }
-                            } else if y >= 28 && y < 600 {
+                            } else if (28..600).contains(&y) {
                                 open.tap(x, y)?;
                                 if let Some(text) = open.toast() {
                                     if notices.last() != Some(&text) {
@@ -433,6 +441,14 @@ fn rss_label() -> String {
     }
 }
 
+fn location_label() -> String {
+    match crate::radio::peek_location() {
+        Some(fix) => format!("{:.5}, {:.5}", fix.lat, fix.lon),
+        None => "Belum diatur".into(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn home_tap(
     x: usize,
     y: usize,
@@ -497,17 +513,62 @@ fn home_tap(
             *wallpaper = !*wallpaper;
         } else if launcher::hit_about_switch(y) {
             *settings = true;
+        } else if launcher::hit_about_network(y) {
+            crate::radio::set_network(!crate::radio::network_on());
+        } else if launcher::hit_about_location(y) {
+            *pane = launcher::Pane::Location;
         }
         return;
     }
     if *settings {
         if launcher::hit_settings_switch(x, y) {
             *settings = false;
+        } else if launcher::hit_settings_updates(x, y) {
+            crate::update::set_updates(!crate::update::updates_enabled());
+        } else if launcher::hit_settings_network(x, y) {
+            crate::radio::set_network(!crate::radio::network_on());
+        } else if launcher::hit_settings_location(x, y) {
+            *settings = false;
+            *pane = launcher::Pane::Location;
+        } else if launcher::hit_settings_close(x, y) {
+            *settings = false;
         }
         return;
     }
+    if *pane == launcher::Pane::Location {
+        match launcher::hit_location_preset(y) {
+            Some(0) => crate::radio::set_location(-6.2088, 106.8456, 5.0),
+            Some(1) => crate::radio::set_location(-6.9175, 107.6191, 5.0),
+            Some(2) => crate::radio::set_location(-7.2575, 112.7521, 5.0),
+            Some(3) => *pane = launcher::Pane::Laptop,
+            _ => *pane = launcher::Pane::Home,
+        }
+        return;
+    }
+    if *pane == launcher::Pane::Laptop {
+        if launcher::hit_laptop_deny(x, y) {
+            *pane = launcher::Pane::Location;
+            return;
+        }
+        if launcher::hit_laptop_allow(x, y) {
+            if let Ok(text) = std::env::var("AGENTFONE_HOST_LOCATION") {
+                let mut parts = text.split_whitespace();
+                if let (Some(lat), Some(lon)) = (parts.next(), parts.next()) {
+                    if let (Ok(lat), Ok(lon)) = (lat.parse(), lon.parse()) {
+                        crate::radio::set_location(lat, lon, 20.0);
+                    }
+                }
+            }
+        }
+        *pane = launcher::Pane::Location;
+        return;
+    }
     if *pane == launcher::Pane::Shade {
-        *pane = launcher::Pane::Home;
+        if x > 170 && (40..72).contains(&y) {
+            crate::radio::set_network(!crate::radio::network_on());
+        } else {
+            *pane = launcher::Pane::Home;
+        }
         return;
     }
     if *pane == launcher::Pane::Recents {
@@ -567,7 +628,8 @@ fn home_tap(
         return;
     }
     let top = launcher::home_top(update_ver.is_some());
-    if let Some(index) = launcher::hit_dock(apps.len(), x, y).or_else(|| launcher::hit_app(apps.len(), x, y, top))
+    if let Some(index) =
+        launcher::hit_dock(apps.len(), x, y).or_else(|| launcher::hit_app(apps.len(), x, y, top))
     {
         launch_index(index, phone, apps, note, getter);
     } else if apps.is_empty() && launcher::hit_app(0, x, y, top).is_some() {
@@ -643,7 +705,7 @@ fn pick_apk() -> Option<PathBuf> {
 
 enum Input {
     Tap(usize, usize),
-    Up(usize, usize),
+    Up,
     Move(usize, usize),
     Key(usize),
     Close,
@@ -684,7 +746,7 @@ impl Host {
                 2 => Input::Key(x),
                 3 => Input::Move(x, y),
                 4 => Input::Idle,
-                6 => Input::Up(x, y),
+                6 => Input::Up,
                 0 => Input::Close,
                 _ => return None,
             })
@@ -698,7 +760,7 @@ impl Host {
                     .next_wait(&frame.pixels, frame.damage, timeout)?
                 {
                     Event::Tap(x, y) => Input::Tap(x, y),
-                    Event::Up(x, y) => Input::Up(x, y),
+                    Event::Up(_, _) => Input::Up,
                     Event::Move(x, y) => Input::Move(x, y),
                     Event::Key(key) => Input::Key(key),
                     Event::Close => Input::Close,
@@ -721,6 +783,12 @@ pub fn launch_vm() -> Option<()> {
     let name = bin.file_name().and_then(|name| name.to_str()).unwrap_or("");
     if name == "gawai" || name == "gawai.exe" {
         cmd.args(["run", "--display", "--adb"]);
+        if crate::radio::network_on() {
+            cmd.arg("--internet");
+        }
+    }
+    if let Some(fix) = crate::radio::peek_location() {
+        cmd.env("AGENTFONE_LOCATION", format!("{} {}", fix.lat, fix.lon));
     }
     let status = cmd.status().ok()?;
     status.success().then_some(())
