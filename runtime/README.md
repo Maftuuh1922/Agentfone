@@ -1,4 +1,10 @@
-# Single-process Activity probe (Mac Intel)
+# Agentfone Lite
+
+Agentfone Lite is the single-process phone. `cargo build --release --locked` writes `target/release/agentfone` and `target/release/phone-runtime`. The lite engine stays in `phone-runtime`. The launcher, VM download, and update check live in `agentfone`, so the lite idle path does not carry that code. Open `agentfone` with no arguments to choose LITE, VM, or AUTO. `--engine lite|vm|auto` skips that screen. `agentfone install app.apk` copies a package into `~/.agentfone/apps`, and `agentfone apps` lists that folder. The lite home screen reads the same folder. Dropping an APK into that folder is enough; the home screen also has Tambah APK. If the VM image is missing, the VM card shows `PERLU UNDUH` and choosing VM asks before the download. `agentfone vm install|status|remove` does the same from the command line. `agentfone update --check|--apply` checks the latest GitHub release. The window title is `Agentfone`.
+
+The VM image is not published yet. The signed manifest format is `runtime/vm-manifest.py`. A download checks the Ed25519 signature, resumes with HTTP Range, and stores the image under `~/.agentfone/vm/<version>/`. The image is fetched again only when that version changes. The native VM launcher still has to boot that image.
+
+The lite window was measured on 1 January 2027 on this x86_64 machine. CourtCounter idle Rss, from `measure_window.py` under xvfb, had launch medians 7.484, 7.512 and 7.418 MiB; the median of those is 7.484 MiB, which the LITE card shows. Headless CourtCounter idle Rss on the same build had launch medians 7.684, 7.652 and 7.648 MiB; the median is 7.652 MiB. The launcher window alone, three launches, 10 `VmRSS` samples 200 ms apart after a 2 s settle, had launch medians 6728, 6812 and 6796 KiB (6.637 MiB). Before this redesign the same launcher measurement was 6.531 MiB. The lite window mapped in a median 22.8 ms over five launches; the launcher window mapped in a median 24.9 ms over three launches. The LITE card shows 23 ms. These figures are from this machine, not a private-memory budget.
 
 Only run locally built fixtures. Not a sandbox, installer, DEX verifier, or general Android implementation. Only the reviewed CourtCounter source build below is in scope beyond our fixtures. From `runtime/`, set `ANDROID_HOME` to an SDK with `platforms;android-37.0` and `build-tools;37.0.0`, put JDK 21 and stable Cargo on PATH, and use a private writable TMPDIR. Requires zip and Python 3.
 
@@ -111,7 +117,7 @@ Measured on 1 January 2027 on the same x86_64 virtual machine, with rustc 1.101.
 {
   "mcpServers": {
     "agentfone": {
-      "command": "/absolute/path/to/runtime/target/release/phone-runtime",
+      "command": "/absolute/path/to/runtime/target/release/agentfone",
       "args": ["--mcp", "/absolute/path/to/framework.jar", "/absolute/path/to/apps"]
     }
   }

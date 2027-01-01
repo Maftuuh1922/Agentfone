@@ -40,7 +40,7 @@ static void releasePixels(void *info, const void *data, size_t size) {
 @end
 
 // Called from main only. Return on each down event, before dequeuing mouse-up.
-int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t w, size_t h, size_t *x, size_t *y) {
+int phone_wait(void *token, ReleaseFrame release, const uint32_t *pixels, size_t w, size_t h, size_t *x, size_t *y, int timeout_ms) {
     static NSWindow *window;
     static PhoneCanvas *view;
     @autoreleasepool {
@@ -55,7 +55,8 @@ int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
                 backing:NSBackingStoreBuffered defer:NO];
             window.releasedWhenClosed = NO;
-            window.title = @"Phone | API 37";
+            window.title = @"Agentfone";
+            window.acceptsMouseMovedEvents = YES;
             view = [[PhoneCanvas alloc] initWithFrame:rect];
             view.layer = [CALayer layer];
             view.wantsLayer = YES;
@@ -95,8 +96,10 @@ int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
         }
         while (window.visible) {
             @autoreleasepool {
+                NSDate *until = timeout_ms < 0 ? NSDate.distantFuture : [NSDate dateWithTimeIntervalSinceNow:timeout_ms / 1000.0];
                 NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
-                    untilDate:NSDate.distantFuture inMode:NSDefaultRunLoopMode dequeue:YES];
+                    untilDate:until inMode:NSDefaultRunLoopMode dequeue:YES];
+                if (!event && timeout_ms >= 0) return 4;
                 if (event && event.type == NSEventTypeKeyDown && event.window == window &&
                     !(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) &&
                     event.characters.length >= 1) {
@@ -106,6 +109,14 @@ int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
                 }
                 if (event) [NSApp sendEvent:event];
                 [NSApp updateWindows];
+                if (event && event.type == NSEventTypeMouseMoved && event.window == window) {
+                    NSPoint point = [view convertPoint:event.locationInWindow fromView:nil];
+                    if (NSPointInRect(point, view.bounds)) {
+                        *x = (size_t)point.x;
+                        *y = (size_t)point.y;
+                        return 3;
+                    }
+                }
                 if (view.pending) {
                     view.pending = NO;
                     *x = (size_t)view.press.x;
@@ -114,7 +125,7 @@ int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
                         NSInteger delta = view.wheel;
                         view.wheel = 0;
                         *x = (size_t)delta;
-                        return 3;
+                        return 5;
                     }
                     return 1;
                 }
@@ -122,4 +133,8 @@ int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
         }
         return 0;
     }
+}
+
+int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t w, size_t h, size_t *x, size_t *y) {
+    return phone_wait(token, release, pixels, w, h, x, y, -1);
 }

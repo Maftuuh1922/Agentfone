@@ -712,7 +712,7 @@ screenshot to see the result. Tap a text field before type_text. Use swipe, scro
 for drags, scrolling views and long clicks.";
 
 fn info() -> Value {
-    json!({"name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION")})
+    json!({"name": "agentfone", "version": env!("CARGO_PKG_VERSION")})
 }
 fn failed(text: &str) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": true})

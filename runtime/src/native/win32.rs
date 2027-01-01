@@ -86,6 +86,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             0
         }
+        WM_MOUSEMOVE => {
+            let (x, y) = (lp as u16 as i16, (lp >> 16) as u16 as i16);
+            if let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) {
+                push(Event::Move(x, y));
+            }
+            0
+        }
         WM_CHAR => {
             // Ctrl+H also arrives as 8.
             let control = GetKeyState(i32::from(VK_CONTROL)) < 0;
@@ -164,6 +171,16 @@ impl Window {
     }
     /// Show changed rows, then block until the next input event.
     pub fn next(&mut self, pixels: &[u32], damage: Option<[usize; 2]>) -> Option<Event> {
+        self.next_wait(pixels, damage, None)
+    }
+
+    /// Like `next`, but returns `Idle` when `timeout_ms` passes with no input.
+    pub fn next_wait(
+        &mut self,
+        pixels: &[u32],
+        damage: Option<[usize; 2]>,
+        timeout_ms: Option<u32>,
+    ) -> Option<Event> {
         if pixels.len() != self.width * self.height {
             return None;
         }
@@ -199,6 +216,22 @@ impl Window {
                     }
                 }
                 let mut msg: MSG = std::mem::zeroed();
+                if let Some(ms) = timeout_ms {
+                    let ready = PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE);
+                    if ready == 0 {
+                        let waited = MsgWaitForMultipleObjects(0, null(), 0, ms, QS_ALLINPUT);
+                        if waited == 258 {
+                            return Some(Event::Idle);
+                        }
+                        continue;
+                    }
+                    if msg.message == WM_QUIT {
+                        return Some(Event::Close);
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                    continue;
+                }
                 match GetMessageW(&mut msg, null_mut(), 0, 0) {
                     -1 => return None,
                     0 => return Some(Event::Close),
@@ -240,7 +273,13 @@ mod tests {
         post(WM_LBUTTONDOWN, 0, 700 << 16);
         post(WM_LBUTTONDOWN, 0, 148 << 16 | 90);
         let all = Some([0, h]);
-        assert_eq!(window.next(&pixels, all), Some(Event::Tap(90, 148)));
+        let take = |window: &mut Window, pixels: &[u32], damage| loop {
+            match window.next(pixels, damage) {
+                Some(Event::Move(_, _)) => {}
+                other => break other,
+            }
+        };
+        assert_eq!(take(&mut window, &pixels, all), Some(Event::Tap(90, 148)));
         assert_eq!((pixel(0, 0), pixel(359, 639)), (0x332211, 0x332211));
 
         pixels.fill(0x445566);
@@ -249,11 +288,11 @@ mod tests {
         post(WM_CHAR, 8, 0);
         post(WM_CLOSE, 0, 0);
         let rows = Some([100, 200]);
-        assert_eq!(window.next(&pixels, rows), Some(Event::Key(0x68)));
+        assert_eq!(take(&mut window, &pixels, rows), Some(Event::Key(0x68)));
         assert_eq!((pixel(9, 99), pixel(9, 100)), (0x332211, 0x665544));
         assert_eq!((pixel(9, 199), pixel(9, 200)), (0x665544, 0x332211));
-        assert_eq!(window.next(&pixels, None), Some(Event::Key(13)));
-        assert_eq!(window.next(&pixels, None), Some(Event::Key(8)));
-        assert_eq!(window.next(&pixels, None), Some(Event::Close));
+        assert_eq!(take(&mut window, &pixels, None), Some(Event::Key(13)));
+        assert_eq!(take(&mut window, &pixels, None), Some(Event::Key(8)));
+        assert_eq!(take(&mut window, &pixels, None), Some(Event::Close));
     }
 }

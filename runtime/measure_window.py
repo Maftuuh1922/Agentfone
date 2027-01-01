@@ -81,7 +81,7 @@ def visible(pid, window):
     shape = xdotool('getwindowgeometry', '--shell', window)
     if not {'WIDTH=360', 'HEIGHT=640'} <= set(shape):
         raise RuntimeError(shape)
-    if window not in xdotool('search', '--onlyvisible', '--name', '^Phone . API 37$'):
+    if window not in xdotool('search', '--onlyvisible', '--name', '^Agentfone$'):
         raise RuntimeError(f'window of {pid} is not visible')
 
 
@@ -114,7 +114,7 @@ def main():
                 else:
                     score(child, 0, 0)
                     window = xdotool('search', '--sync', '--onlyvisible', '--name',
-                                     '^Phone . API 37$')[0]
+                                     '^Agentfone$')[0]
                 medians['idle'].append(sample(child, window, launch, 'idle'))
                 for x, y, a, b in [(32, 382, 0, 0), (90, 148, 3, 0), (90, 204, 5, 0),
                                    (270, 260, 5, 1)]:
