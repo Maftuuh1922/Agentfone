@@ -79,3 +79,4 @@ out/
 *-out/
 target/
 __pycache__/
+!/LICENSE

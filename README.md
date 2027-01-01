@@ -10,7 +10,7 @@ Website: [agentfone-chi.vercel.app](https://agentfone-chi.vercel.app)
 
 Formerly Gawai. Source, binaries, and paths in this tree still use the Gawai names.
 
-[![License](https://img.shields.io/badge/license-not%20published-lightgrey)](#license)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Platforms](https://img.shields.io/badge/platforms-Intel%20Mac-blue)](#supported-platforms)
 [![Stars](https://img.shields.io/github/stars/Maftuuh1922/Agentfone?style=flat)](https://github.com/Maftuuh1922/Agentfone/stargazers)
 
@@ -105,4 +105,4 @@ Open an issue or a pull request against `main`.
 
 ## License
 
-This `main` tree does not include a license file. No license grant is published here yet. Android images keep their own licenses and are not redistributed in this repository.
+Agentfone is licensed under the [Apache License 2.0](LICENSE). Android images keep their own licenses and are not redistributed in this repository.
