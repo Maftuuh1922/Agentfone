@@ -204,3 +204,21 @@ App-only captures (third run per APK, title bars removed). Google Developer Trai
 ### 2027-01-01 — #10 RecyclerView population loop
 
 `e4e842694e94a26e0dbdb157ff71129b72479cb5` (`runtime/src/ui.rs`, `src/boot.rs`, `tests/ui.rs`, README): signed const/16, forward if-ge, fuel-limited goto, collection field reads and host bindings for StringBuilder and LinkedList.addLast. With FRAMEWORK, PHONE_BOOT and RECYCLER_APK set, `cargo test --offline --locked --test ui recycler_population_loop -- --ignored` went from 0/20 to 20/20 increments; `PHONE_TRACE=1 target/debug/phone-runtime --ui "$FRAMEWORK" "$RECYCLER_APK" </dev/null` reached `LinkedList size=20`, exited the loop at 0041 and stopped at 0048 check-cast to support-v7 RecyclerView. No visible list, adapter execution, screenshot or window memory result. Not a string-content assertion. With TWO_APK also set, fmt, Clippy, test.sh and `cargo test --locked --offline -- --include-ignored` passed (24 tests). [PR CI](https://github.com/Maftuuh1922/Agentfone/actions/runs/53102494079) passed macOS and Ubuntu without external fixtures. Window measurements above remain specific to c86496b.
+
+### 2027-01-01 — Intel Mac, serial VM vs runtime, idle after integer addition
+
+Two visible windows **in sequence**, not identical APKs. Full offline enforcing Android 17 PR #6 `8f6f772` after reset, 360×640, 3 vCPU, 2048 MiB configured, Calculator History 6+2=8; then native 1× CourtCounter (+3,+3,+2 → 8:0), release binary SHA-256 `e3167c8412646415e11f989ff7ff2f4855d9c0aceeedf048764e9adb7f368e39` before the cast change. No compilation, tests or reviewers during sampling. `top -l 4 -s 3 -o cpu -n 4 -stats pid,command,cpu` final three pre-launch idle percentages: VM 95.94/97.18/97.39, runtime 93.56/97.45/95.82. Both stopped. No speedup or same-APK inference.
+
+| Visible state | RSS median / max MiB | Physical footprint median / max MiB | Process CPU, one core=100% | Host idle mean |
+|---|---:|---:|---:|---:|
+| Android Calculator | 3512.012 / 3512.031 | 2080.492 / 2080.492 | 3.697% | 95.699% |
+| CourtCounter | 37.270 / 37.285 | 12.742 / 12.758 | 0.0021% | 96.032% |
+
+`python3 meter12.py vm 19748 19824` then `python3 meter12.py lite 21069` (private lab): proc_pid_rusage V0 at 1 s × 10 after input, sum like counters per tick for Phone + VZ, then median/max. RSS may double count shared pages. Guest allocation not added. CPU = change in user+system ns / elapsed monotonic ns × 100. Not startup peaks or whole-Mac memory. Concurrent `top -l 11 -s 1 -n 6 -o cpu -stats pid,command,cpu`, discard first; highest observed per PID in the six displayed rows, not simultaneous:
+
+- VM: top 20735 16.0%, VZ 19824 11.0%, sysmond 362 10.7%, Telegram 10675 8.7%, python3.14 1382 5.2%, Activity Monitor 93458 3.6%, Hermes Helper 1239 2.9%.
+- Runtime: top 21266 19.0%, NotificationCenter 980 10.4%, sysmond 362 10.4%, WindowServer 202 10.3%, Telegram 10675 5.3%, python3.14 1382 4.4%, Activity Monitor 93458 3.7%.
+
+### 2027-01-01 — #10 support-v7 RecyclerView cast, 6fd7062c2f36d3cfae6da91f1aad3e5ce11c88d2
+
+Independent review passed tree `24e96fc93fcfe37de20894e647bbd6d4149e3e4a`. `cargo test --offline --locked --test ui recycler_population_loop -- --ignored` first failed to reach pc 0050. The pending view cast now resolves the activity XML and checks the included layout for a unique matching direct child ID and exact support-v7 class. `PHONE_TRACE=1 target/debug/phone-runtime --ui "$FRAMEWORK" "$RECYCLER_APK" </dev/null` passes 0048 and 004a; first unsupported call at 0050 is `WordListAdapter.<init>(Context,LinkedList)`. A local negative APK with one XML class name changed stopped at 0048. Still no frame, screenshot or memory figure for this app. Missing/duplicate-ID regression fixtures remain useful. Clean index export: generate fixtures with `bash test.sh` before `cargo test --locked --offline -- --include-ignored` (24 passed; direct clean run without generated probe APKs fails). fmt and Clippy passed. [PR CI](https://github.com/Maftuuh1922/Agentfone/actions/runs/53110110013) macOS and Ubuntu passed without external fixtures.
