@@ -36,11 +36,28 @@ Default root, overridable with `GW_MEDIA_ROOT`:
 ~/Library/Application Support/Gawai/native/lineage24/
   live.iso
   kernel
-  preview5/phone-vz-v2.iso
+  preview5/phone-vz-v2.iso  (intermediate / QEMU)
+  preview5/phone-vz-v3.iso  (Intel Mac VZ)
   preview5/phone-init-v1.img
   preview5/driver.img
   preview5/seed.img
   preview5/phone-v1/data.img
+```
+
+For Intel VZ, `preview.sh` builds `finger.c` with Android NDK 28.2.13676358
+(`ANDROID_NDK_HOME`, default `~/Library/Android/sdk/ndk/28.2.13676358`)
+and macOS libcompression. The local v3 derivative changes one pinned EROFS
+cluster in a private clone of v2. The original service, credentials, IDC and
+SELinux policy are unchanged. Only the exact Apple USB digitizer is grabbed;
+contact is a single direct finger with no pen or hover axes. Replacement
+requires the expected executable, cluster and final ISO hashes. Do not
+regenerate pins on failure. Existing v2 and QEMU media are untouched.
+
+From `native/lineage24/enforcing/devfix`, test the event sequence with:
+
+```sh
+inc="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/darwin-x86_64/sysroot/usr/include/linux"
+clang -Wall -Werror -idirafter "$inc" test_finger.c -o "$TMPDIR/test-finger" && "$TMPDIR/test-finger"
 ```
 
 `preview.sh` refuses to boot-check unless the Phone ISO, ramdisk, driver, and

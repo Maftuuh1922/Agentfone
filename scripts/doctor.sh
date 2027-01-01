@@ -59,7 +59,7 @@ check_file() {
 if [ "$os" = Darwin ]; then
   check_file "$media/kernel" "kernel"
   check_file "$media/preview5/phone-init-v1.img" "phone ramdisk"
-  check_file "$media/preview5/phone-vz-v2.iso" "phone ISO"
+  check_file "$media/preview5/phone-vz-v3.iso" "phone ISO"
   check_file "$media/preview5/driver.img" "graphics driver disk"
   check_file "$media/preview5/seed.img" "seed userdata"
   avail=$(df -g "$HOME" | awk 'NR==2 {print $4}')

@@ -68,6 +68,9 @@
 !/native/lineage24/enforcing/devfix/vz_pins.h
 !/native/lineage24/enforcing/devfix/vz_pins.py
 !/native/lineage24/enforcing/devfix/vz_profile.py
+!/native/lineage24/enforcing/devfix/finger.c
+!/native/lineage24/enforcing/devfix/finger_image.py
+!/native/lineage24/enforcing/devfix/test_finger.c
 !/native/lineage24/enforcing/probe.py
 !/native/lineage24/gps/AndroidManifest.xml
 !/native/lineage24/gps/Main.java

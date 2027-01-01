@@ -50,6 +50,7 @@ fi
 
 python3 -B phone_image.py
 python3 -B vz_profile.py
+python3 -B finger_image.py
 
 gps_out="$here/../../gps/out"
 if [ ! -f "$gps_out/Gawai-GPS-Test.apk" ] || [ ! -f "$here/../../gps/monitor/out/Gawai-GPS-Monitor.apk" ] || [ ! -f "$here/../../gps/drive/out/Gawai-GPS-Drive.apk" ]; then

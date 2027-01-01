@@ -59,7 +59,7 @@ HELPER = 'com.apple.Virtualization.VirtualMachine'
 
 PHONE = os.path.expanduser('~/Applications/Gawai Phone.app/Contents/MacOS/GawaiPreview')
 PHONE_ROOT = os.path.join(os.path.dirname(ISO), 'preview5')
-PHONE_ISO = os.path.join(PHONE_ROOT, 'phone-vz-v2.iso')
+PHONE_ISO = os.path.join(PHONE_ROOT, 'phone-vz-v3.iso')
 PHONE_DATA = os.path.join(PHONE_ROOT, 'phone-v1', 'data.img')
 
 
