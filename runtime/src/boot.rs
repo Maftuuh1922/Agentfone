@@ -15,7 +15,7 @@ fn image(name: &str) -> Option<Dex> {
         .take(16777217)
         .read_to_end(&mut data)
         .ok()?;
-    let d = Dex(data);
+    let d = Dex(super::Storage::Heap(data));
     (d.0.len() <= 16777216 && d.0.starts_with(b"dex\n039\0") && d.u32(32)? == d.0.len())
         .then_some(d)
 }

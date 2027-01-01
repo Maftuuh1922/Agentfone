@@ -12,6 +12,8 @@ public final class Main extends Activity {
     private int backs;
     private boolean allow;
     private int moves;
+    private int attempts;
+    private int cancels;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -31,6 +33,8 @@ public final class Main extends Activity {
         pass.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
+                attempts = attempts + 1;
+                log.setText("attempts " + attempts);
                 status.setText("passed");
                 return false;
             }
@@ -46,10 +50,13 @@ public final class Main extends Activity {
             @Override
             public boolean onTouch(View v, MotionEvent e) {
                 int action = e.getActionMasked();
+                if (action == MotionEvent.ACTION_CANCEL) {
+                    cancels = cancels + 1;
+                }
                 if (action == MotionEvent.ACTION_MOVE) {
                     moves = moves + 1;
                 }
-                log.setText(action + " " + ((int) e.getX()) + " " + ((int) e.getY()) + " " + moves);
+                log.setText(action + " " + ((int) e.getX()) + " " + ((int) e.getY()) + " " + moves + " " + cancels);
                 return true;
             }
         });

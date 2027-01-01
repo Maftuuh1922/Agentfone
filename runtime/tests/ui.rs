@@ -73,4 +73,15 @@ fn recycler_population_loop() {
     assert!(trace.contains("onCreate pc=0041 op=14"));
     assert!(trace.contains("onCreate pc=0048 op=1f"));
     assert!(trace.contains("onCreate pc=0050 op=70"));
+    assert!(
+        out.status.success(),
+        "{}",
+        &trace[trace.len().saturating_sub(320)..]
+    );
+    let labels = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        labels.starts_with("Word 0 | Word 1 | Word 2 | Word 3"),
+        "{labels}"
+    );
+    assert!(labels.contains("Word 9"));
 }

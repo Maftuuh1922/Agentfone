@@ -19,6 +19,7 @@ fn real_framework() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("getText executed"));
     assert!(out.status.success(), "{:?}", out);
     let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("5 read-only DEX mappings"));
     for s in [
         "Landroid/app/Activity;",
         "Landroid/widget/TextView;",

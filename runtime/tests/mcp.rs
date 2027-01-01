@@ -317,6 +317,7 @@ fn swipe_scroll_long_press_and_app_back() {
         .refused("long_press", json!({"id": "pass", "duration_ms": 200}))
         .contains("400"));
 
+    let attempts = phone.view("id", "log")["text"].clone();
     // The pad records the last touch. A drag leaves it on up, after several moves.
     let pad = phone.view("id", "pad");
     let (x, y) = center(&pad);
@@ -327,7 +328,11 @@ fn swipe_scroll_long_press_and_app_back() {
     let log = phone.view("id", "log")["text"].as_str().unwrap().to_owned();
     let parts: Vec<_> = log.split(' ').collect();
     assert_eq!(parts[0], "1", "{log}");
-    assert!(parts[3].parse::<u32>().unwrap() >= 1, "{log}");
+    assert_eq!(
+        (attempts.as_str(), parts[3], parts[4]),
+        (Some("attempts 1"), "12", "0"),
+        "{log}"
+    );
 
     let inner = phone.view("id", "inner");
     assert_eq!(inner["scrollable"], true);

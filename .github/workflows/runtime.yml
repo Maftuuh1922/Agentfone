@@ -124,9 +124,16 @@ jobs:
       - name: Score CourtCounter through its X11 window
         run: xvfb-run -a -s '-screen 0 1280x1024x24' cargo test --locked --test window -- --ignored
       - run: cargo build --release --locked
-      - name: Measure RSS with the window open
+      - name: Measure CourtCounter headless and X11 in sequence
         run: |
-          xvfb-run -a -s '-screen 0 1280x1024x24' python3 measure_window.py "$COURT_APK" >window.jsonl
-          # xvfb-run sends both output streams to stdout.
-          grep MiB window.jsonl | tee summary.txt
-          { echo '### CourtCounter with the X11 window open'; echo '```'; cat summary.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          sha256sum target/release/phone-runtime "$COURT_APK" "$FRAMEWORK"
+          for mode in mcp x11; do
+            if [ "$mode" = mcp ]; then
+              python3 measure_window.py "$COURT_APK" --mcp >"$mode.jsonl" 2>&1 || { cat "$mode.jsonl"; exit 1; }
+            else
+              xvfb-run -a -s '-screen 0 1280x1024x24' python3 measure_window.py "$COURT_APK" >"$mode.jsonl" 2>&1 || { cat "$mode.jsonl"; exit 1; }
+            fi
+            echo "CourtCounter mode=$mode"
+            cat "$mode.jsonl"
+            { echo "### CourtCounter $mode"; echo '```'; grep MiB "$mode.jsonl"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          done
