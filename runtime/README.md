@@ -9,7 +9,7 @@ target/release/phone-runtime target/hello.apk
 python3 measure.py
 ```
 
-`test.sh` builds five unsigned fixtures before Cargo integration tests. The control changes the greeting; a second control replaces setContentView with unsupported finish. `measure.py` checks stdout before sampling a waiting process retaining the DEX and output, not an active render loop. Each row contains ten macOS RUSAGE_INFO_V0 pairs [resident, physical footprint] in bytes. Two fixtures are not two independent Android apps. Do not extrapolate to product memory.
+`test.sh` builds the unsigned fixtures before Cargo integration tests. The control changes the greeting; a second control replaces setContentView with unsupported finish. `measure.py` checks stdout before sampling a waiting process retaining the DEX and output, not an active render loop. Each row contains ten macOS RUSAGE_INFO_V0 pairs [resident, physical footprint] in bytes. Two fixtures are not two independent Android apps. Do not extrapolate to product memory.
 
 For the initial text-only probe the known entry class is fixed. The original CLI path loads stored classes.dex (038), resolves the constructor and onCreate by class data and descriptor, and interprets a straight-line subset of register instructions. Host bindings model a single TextView; setContentView produces terminal text, not pixels. The APK targets API 37 but uses no API-37-only features. No manifest dispatch, signature checks, ART, JNI, Binder, permissions, resources, input or GPU. Unsupported opcodes fail; malformed inputs are outside scope. No tinydroid code, assets or text used. Format references: [DEX](https://source.android.com/docs/core/runtime/dex-format), [instructions](https://source.android.com/docs/core/runtime/dalvik-bytecode).
 ## Stage 3: XML Activities on Linux and macOS
@@ -105,7 +105,7 @@ Measured on 1 January 2027 on the same x86_64 virtual machine, with rustc 1.101.
 
 ### Using Agentfone with an MCP client
 
-`--mcp` lets a local MCP client open apps, read the screen, tap, swipe, scroll, long-press, type and press keys, without a window. Put the APKs in a directory and add the runtime to the client as a stdio server. Most clients accept this form; the name of the file depends on the client:
+`--mcp` lets a local MCP client open apps, read the screen, tap, swipe, scroll, long-press, type and press keys, without a window. `--deterministic --seed N` fixes the clock and random stream. `--no-trace` turns off action effects. Put the APKs in a directory and add the runtime to the client as a stdio server. Most clients accept this form; the name of the file depends on the client:
 
 ```json
 {
@@ -118,7 +118,9 @@ Measured on 1 January 2027 on the same x86_64 virtual machine, with rustc 1.101.
 }
 ```
 
-The last argument can also be a single APK, which then opens at once. A typical session is `list_apps`, `launch_app`, `dump_ui`, `tap` on the center of a view, `type_text` if it is a text field, then `dump_ui` or `screenshot` to see the result. The tools are `list_apps`, `launch_app`, `dump_ui`, `screenshot`, `tap`, `type_text`, `press_key`, `swipe`, `scroll` and `long_press`. See [the design](../docs/mcp-design.md) for their arguments and limits.
+The last argument can also be a single APK, which then opens at once. A typical session is `list_apps`, `launch_app`, `dump_ui`, `tap` on the center of a view, `type_text` if it is a text field, then `dump_ui` or `screenshot` to see the result. Action replies include `effects`. `timeline` and `rewind` need deterministic mode. See [the design](../docs/mcp-design.md) for every tool, its arguments and its limits.
+
+CourtCounter MCP memory was measured with `measure_window.py --mcp`, alternating the previous `lite/runtime` release and this release, twice each, on 1 January 2027. Idle Rss medians were 7.402 and 7.383 MiB before, and 7.715 and 7.707 MiB after. Peak VmHWM was 22.742 and 22.766 MiB before, and 22.902 and 22.953 MiB after. A separate run of the new release, alternating tracing on and off, measured idle Rss 7.668 and 7.715 MiB with tracing on, and 7.676 and 7.637 MiB with `--no-trace`.
 
 If the client reports that the server failed to start, run the same command in a terminal. Waiting silently for input means that it works. Skipped APKs are named on stderr. Use trusted APKs only, as everywhere in this runtime. Listed apps are not all supported; `launch_app` says so when one cannot start.
 

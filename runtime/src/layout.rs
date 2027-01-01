@@ -23,11 +23,13 @@ impl Widget {
 }
 /// One view of the layout, with siblings in paint order. Painting and hit tests
 /// keep using the flat widget list, so unpainted containers exist only here.
+#[derive(Clone)]
 pub struct Branch {
     pub parent: Option<usize>,
     pub enabled: bool,
     pub view: Shape,
 }
+#[derive(Clone)]
 pub enum Shape {
     /// Index in the widget list.
     Painted(usize),
@@ -42,6 +44,7 @@ pub struct Screen {
 }
 /// A view that scrolls along one axis. Its content is laid out in full, and
 /// rectangles inside it stay as if the offset were zero.
+#[derive(Clone)]
 pub struct Scroll {
     pub branch: usize,
     /// What moves with it, in the tree and in the widget list.

@@ -97,6 +97,79 @@ pub trait Phone {
     ) -> Result<(usize, usize), Failure>;
     fn long_press(&mut self, at: [usize; 2], ms: u32) -> Result<(Option<View>, bool), Failure>;
     fn png(&self) -> Result<Vec<u8>, Failure>;
+    /// Called before an action when effects are being recorded.
+    fn begin(&mut self) {}
+    /// Effects of the action that just finished. None when tracing is off.
+    fn finish(&mut self, _crash: Option<String>) -> Option<Value> {
+        None
+    }
+    fn explain(&self) -> Result<Value, Failure> {
+        Err(Failure::Refused("No action has been recorded.".into()))
+    }
+    fn timeline(&self) -> Result<Value, Failure> {
+        Err(Failure::Refused("No timeline is being recorded.".into()))
+    }
+    fn rewind(&mut self, _step: usize) -> Result<Value, Failure> {
+        Err(Failure::Refused("Rewind needs deterministic mode.".into()))
+    }
+    fn rewind_to_crash(&mut self) -> Result<Value, Failure> {
+        Err(Failure::Refused("No crash has been recorded.".into()))
+    }
+    fn start_phone(
+        &mut self,
+        _engine: &str,
+        _deterministic: bool,
+        _seed: u64,
+    ) -> Result<Value, Failure> {
+        Err(Failure::Refused("phone_start is not available.".into()))
+    }
+    fn stop_phone(&mut self) -> Result<Value, Failure> {
+        Err(Failure::Refused("phone_stop is not available.".into()))
+    }
+    fn status(&self) -> Result<Value, Failure> {
+        Err(Failure::Refused("phone_status is not available.".into()))
+    }
+    fn reset_phone(&mut self) -> Result<Value, Failure> {
+        Err(Failure::Refused("phone_reset is not available.".into()))
+    }
+    fn snapshot_save(&mut self, _name: &str) -> Result<Value, Failure> {
+        Err(Failure::Refused("snapshot_save is not available.".into()))
+    }
+    fn snapshot_restore(&mut self, _name: &str) -> Result<Value, Failure> {
+        Err(Failure::Refused(
+            "snapshot_restore is not available.".into(),
+        ))
+    }
+    fn install_apk(&mut self, _path: &str) -> Result<Value, Failure> {
+        Err(Failure::Refused("install_apk is not available.".into()))
+    }
+    fn uninstall_app(&mut self, _package: &str) -> Result<Value, Failure> {
+        Err(Failure::Refused("uninstall_app is not available.".into()))
+    }
+    fn stop_app(&mut self) -> Result<Value, Failure> {
+        Err(Failure::Refused("stop_app is not available.".into()))
+    }
+    fn reload(&mut self, _keep_state: bool) -> Result<Value, Failure> {
+        Err(Failure::Refused("reload is not available.".into()))
+    }
+    fn logs(&self) -> Result<Value, Failure> {
+        Err(Failure::Refused("logs is not available.".into()))
+    }
+    fn tap_element(&mut self, _id: Option<&str>, _text: Option<&str>) -> Result<Value, Failure> {
+        Err(Failure::Refused("tap_element is not available.".into()))
+    }
+    fn wait_for(
+        &mut self,
+        _id: Option<&str>,
+        _text: Option<&str>,
+        _timeout_ms: u64,
+    ) -> Result<Value, Failure> {
+        Err(Failure::Refused("wait_for is not available.".into()))
+    }
+    fn build_and_run(&mut self, _project: &str) -> Result<Value, Failure> {
+        Err(Failure::Refused("build_and_run is not available.".into()))
+    }
+    fn record_step(&mut self, _tool: &str, _arguments: &Map<String, Value>) {}
 }
 
 struct Fault(i64, String, Option<Value>);
@@ -106,12 +179,16 @@ fn fault(code: i64, message: impl Into<String>) -> Fault {
 struct Server<P> {
     phone: P,
     legacy: bool,
+    recording: bool,
+    tape: Vec<Value>,
 }
 
 pub fn serve(phone: impl Phone, mut input: impl BufRead, mut out: impl Write) -> io::Result<()> {
     let mut server = Server {
         phone,
         legacy: false,
+        recording: false,
+        tape: Vec::new(),
     };
     let mut line = Vec::new();
     loop {
@@ -250,27 +327,133 @@ impl<P: Phone> Server<P> {
             Some(_) => return Err(fault(PARAMS, "arguments must be an object")),
         };
         let allowed: &[&str] = match name {
-            "list_apps" | "dump_ui" | "screenshot" => &[],
-            "launch_app" => &["package"],
+            "list_apps"
+            | "dump_ui"
+            | "screenshot"
+            | "explain_last_action"
+            | "timeline"
+            | "rewind_to_crash"
+            | "phone_stop"
+            | "phone_status"
+            | "phone_reset"
+            | "stop_app"
+            | "logs" => &[],
+            "launch_app" | "uninstall_app" => &["package"],
             "tap" => &["x", "y"],
             "type_text" => &["text"],
             "press_key" => &["key"],
             "swipe" => &["x1", "y1", "x2", "y2", "duration_ms"],
             "scroll" => &["direction", "amount", "x", "y"],
             "long_press" => &["x", "y", "id", "duration_ms"],
+            "rewind" => &["step"],
+            "phone_start" => &["engine", "deterministic", "seed"],
+            "record" => &["action"],
+            "replay" => &["actions"],
+            "snapshot_save" | "snapshot_restore" => &["name"],
+            "install_apk" => &["path"],
+            "reload" => &["keep_state"],
+            "tap_element" | "wait_for" => &["id", "text", "timeout_ms"],
+            "build_and_run" => &["project"],
             _ => return Err(fault(PARAMS, format!("Unknown tool: {name}"))),
         };
         if let Some(extra) = args.keys().find(|k| !allowed.contains(&k.as_str())) {
             return Ok(failed(&format!("Unknown argument: {extra}")));
         }
-        Ok(self
-            .run(name, args)
-            .unwrap_or_else(|failure| match failure {
-                Failure::Refused(reason) => failed(&reason),
-                Failure::Stopped => failed(STOPPED),
-            }))
+        if name == "record" {
+            return Ok(self.record(args));
+        }
+        if name == "replay" {
+            return Ok(self.replay(args));
+        }
+        let action = matches!(
+            name,
+            "launch_app"
+                | "tap"
+                | "type_text"
+                | "press_key"
+                | "swipe"
+                | "scroll"
+                | "long_press"
+                | "tap_element"
+                | "stop_app"
+                | "reload"
+                | "install_apk"
+                | "uninstall_app"
+        );
+        if action {
+            self.phone.begin();
+        }
+        let outcome = self.run(name, args);
+        Ok(match outcome {
+            Ok(mut value) => {
+                if action {
+                    if let Some(effects) = self.phone.finish(None) {
+                        value["structuredContent"]["effects"] = effects;
+                        value["content"][0]["text"] = json!(value["structuredContent"].to_string());
+                    }
+                    self.phone.record_step(name, args);
+                    if self.recording {
+                        self.tape.push(json!({"tool": name, "arguments": args}));
+                    }
+                }
+                value
+            }
+            Err(Failure::Refused(reason)) => failed(&reason),
+            Err(Failure::Stopped) => {
+                let mut value = failed(STOPPED);
+                if action {
+                    if let Some(effects) = self.phone.finish(Some(STOPPED.into())) {
+                        value["structuredContent"] = effects;
+                    }
+                    self.phone.record_step(name, args);
+                    if self.recording {
+                        self.tape.push(json!({"tool": name, "arguments": args}));
+                    }
+                }
+                value
+            }
+        })
     }
 
+    fn record(&mut self, args: &Map<String, Value>) -> Value {
+        match args.get("action").and_then(Value::as_str) {
+            Some("start") => {
+                self.recording = true;
+                self.tape.clear();
+                structured(json!({"recording": true}))
+            }
+            Some("stop") => {
+                self.recording = false;
+                structured(json!({"recording": false, "actions": self.tape.clone()}))
+            }
+            _ => failed("action must be start or stop"),
+        }
+    }
+    fn replay(&mut self, args: &Map<String, Value>) -> Value {
+        let Some(actions) = args.get("actions").and_then(Value::as_array) else {
+            return failed("actions must be an array of recorded tool calls");
+        };
+        let mut last = json!({});
+        for action in actions {
+            let Some(tool) = action.get("tool").and_then(Value::as_str) else {
+                return failed("each action needs a tool name");
+            };
+            let empty = Map::new();
+            let arguments = action
+                .get("arguments")
+                .and_then(Value::as_object)
+                .unwrap_or(&empty);
+            let mut params = Map::new();
+            params.insert("name".into(), json!(tool));
+            params.insert("arguments".into(), Value::Object(arguments.clone()));
+            match self.tool(&params) {
+                Ok(value) if value["isError"] == false => last = value,
+                Ok(value) => return value,
+                Err(fault) => return failed(&fault.1),
+            }
+        }
+        last
+    }
     fn run(&mut self, name: &str, args: &Map<String, Value>) -> Result<Value, Failure> {
         use crate::screen::{H, W};
         let refuse = |reason: String| Err(Failure::Refused(reason));
@@ -281,6 +464,89 @@ impl<P: Phone> Server<P> {
                 let app = |a: &Listing| json!({"package": a.package, "label": a.label});
                 let apps: Vec<_> = phone.apps()?.iter().map(app).collect();
                 structured(json!({"apps": apps, "foreground": phone.foreground()}))
+            }
+            "explain_last_action" => structured(phone.explain()?),
+            "timeline" => structured(phone.timeline()?),
+            "rewind" => {
+                let Some(step) = args.get("step").and_then(Value::as_u64) else {
+                    return refuse("step must be a step number from timeline".into());
+                };
+                structured(phone.rewind(step as usize)?)
+            }
+            "rewind_to_crash" => structured(phone.rewind_to_crash()?),
+            "phone_start" => {
+                let engine = text("engine").unwrap_or("lite");
+                let deterministic = args
+                    .get("deterministic")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let seed = args.get("seed").and_then(Value::as_u64).unwrap_or(0);
+                structured(phone.start_phone(engine, deterministic, seed)?)
+            }
+            "phone_stop" => structured(phone.stop_phone()?),
+            "phone_status" => structured(phone.status()?),
+            "phone_reset" => structured(phone.reset_phone()?),
+            "snapshot_save" => {
+                let Some(name) = text("name").filter(|n| !n.is_empty()) else {
+                    return refuse("name must be a non-empty string".into());
+                };
+                structured(phone.snapshot_save(name)?)
+            }
+            "snapshot_restore" => {
+                let Some(name) = text("name").filter(|n| !n.is_empty()) else {
+                    return refuse("name must be a non-empty string".into());
+                };
+                structured(phone.snapshot_restore(name)?)
+            }
+            "install_apk" => {
+                let Some(path) = text("path") else {
+                    return refuse("path must be an APK file".into());
+                };
+                structured(phone.install_apk(path)?)
+            }
+            "uninstall_app" => {
+                let Some(package) = text("package") else {
+                    return refuse("package must be a string from list_apps".into());
+                };
+                structured(phone.uninstall_app(package)?)
+            }
+            "stop_app" => structured(phone.stop_app()?),
+            "reload" => {
+                let keep = args
+                    .get("keep_state")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                structured(phone.reload(keep)?)
+            }
+            "logs" => structured(phone.logs()?),
+            "tap_element" => {
+                let id = text("id");
+                let label = text("text");
+                if id.is_none() && label.is_none() {
+                    return refuse("tap_element needs id or text".into());
+                }
+                structured(phone.tap_element(id, label)?)
+            }
+            "wait_for" => {
+                let id = text("id");
+                let label = text("text");
+                if id.is_none() && label.is_none() {
+                    return refuse("wait_for needs id or text".into());
+                }
+                let timeout = args
+                    .get("timeout_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(1000);
+                if timeout > 10_000 {
+                    return refuse("timeout_ms must be an integer from 0 to 10000".into());
+                }
+                structured(phone.wait_for(id, label, timeout)?)
+            }
+            "build_and_run" => {
+                let Some(project) = text("project") else {
+                    return refuse("project must be a directory with gradlew".into());
+                };
+                structured(phone.build_and_run(project)?)
             }
             "launch_app" => {
                 let Some(package) = text("package") else {
@@ -602,9 +868,148 @@ fn tools() -> Value {
             "outputSchema": object(json!({"target": optional, "handled": {"type": "boolean"}})),
             "annotations": write,
         },
+        {
+            "name": "explain_last_action",
+            "description": "Return the full effects of the last action, including every recorded app method.",
+            "inputSchema": input(json!({})),
+            "annotations": read,
+        },
+        {
+            "name": "timeline",
+            "description": "List the actions recorded since the phone started, with the effects of each one. Earlier branches stay visible and are not run.",
+            "inputSchema": input(json!({})),
+            "annotations": read,
+        },
+        {
+            "name": "rewind",
+            "description": "Restore the phone to its state after the given timeline step. Needs deterministic mode.",
+            "inputSchema": input(json!({"step": {"type": "integer", "minimum": 0}})),
+            "annotations": write,
+        },
+        {
+            "name": "rewind_to_crash",
+            "description": "Restore the phone to the step before the last crash, and return that crash.",
+            "inputSchema": input(json!({})),
+            "annotations": write,
+        },
+        {
+            "name": "phone_start",
+            "description": "Start the lite phone again. engine vm or auto reports that the VM is not available.",
+            "inputSchema": input(json!({
+                "engine": {"type": "string", "enum": ["lite", "vm", "auto"]},
+                "deterministic": {"type": "boolean"},
+                "seed": {"type": "integer", "minimum": 0},
+            })),
+            "annotations": write,
+        },
+        {
+            "name": "record",
+            "description": "Start or stop recording action tool calls. stop returns the recorded actions.",
+            "inputSchema": input(json!({"action": {"type": "string", "enum": ["start", "stop"]}})),
+            "annotations": write,
+        },
+        {
+            "name": "replay",
+            "description": "Run recorded actions in order on the current phone.",
+            "inputSchema": input(json!({"actions": {"type": "array"}})),
+            "annotations": write,
+        },
+        {
+            "name": "phone_stop",
+            "description": "Unload the current app and refuse further actions until phone_start.",
+            "inputSchema": input(json!({})),
+            "annotations": write,
+        },
+        {
+            "name": "phone_status",
+            "description": "Report the lite engine, the open app, and resident memory when the host exposes it.",
+            "inputSchema": input(json!({})),
+            "annotations": read,
+        },
+        {
+            "name": "phone_reset",
+            "description": "Restart the lite phone with the current deterministic settings and an empty timeline.",
+            "inputSchema": input(json!({})),
+            "annotations": write,
+        },
+        {
+            "name": "snapshot_save",
+            "description": "Save the current phone state under a name.",
+            "inputSchema": input(json!({"name": {"type": "string"}})),
+            "annotations": write,
+        },
+        {
+            "name": "snapshot_restore",
+            "description": "Restore a state saved by snapshot_save.",
+            "inputSchema": input(json!({"name": {"type": "string"}})),
+            "annotations": write,
+        },
+        {
+            "name": "install_apk",
+            "description": "Copy an APK into the apps directory. The path is a host file the runtime can read.",
+            "inputSchema": input(json!({"path": {"type": "string"}})),
+            "annotations": write,
+        },
+        {
+            "name": "uninstall_app",
+            "description": "Remove an installed APK from the apps directory.",
+            "inputSchema": input(json!({"package": {"type": "string"}})),
+            "annotations": write,
+        },
+        {
+            "name": "stop_app",
+            "description": "Unload the open app and return to the home screen.",
+            "inputSchema": input(json!({})),
+            "annotations": write,
+        },
+        {
+            "name": "reload",
+            "description": "Open the current APK again. keep_state restores the in-memory app state after the reload.",
+            "inputSchema": input(json!({"keep_state": {"type": "boolean"}})),
+            "annotations": write,
+        },
+        {
+            "name": "logs",
+            "description": "Return Log lines and the app methods from the last action, including a crash.",
+            "inputSchema": input(json!({})),
+            "annotations": read,
+        },
+        {
+            "name": "tap_element",
+            "description": "Tap the center of the unique view with the given id or text.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "text": {"type": "string"},
+                },
+                "additionalProperties": false,
+            },
+            "annotations": write,
+        },
+        {
+            "name": "wait_for",
+            "description": "Wait until a view with the given id or text is on screen. timeout_ms defaults to 1000.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "text": {"type": "string"},
+                    "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+                },
+                "additionalProperties": false,
+            },
+            "annotations": read,
+        },
+        {
+            "name": "build_and_run",
+            "description": "Run ./gradlew assembleDebug in the project, install the APK, and open it.",
+            "inputSchema": input(json!({"project": {"type": "string"}})),
+            "annotations": write,
+        },
     ])
 }
-fn collect_id(view: &View, id: &str, out: &mut Vec<View>) {
+pub fn collect_id(view: &View, id: &str, out: &mut Vec<View>) {
     if view.id.as_deref() == Some(id) {
         let mut copy = view.clone();
         copy.children.clear();
@@ -757,7 +1162,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 10);
+        assert_eq!(names.len(), 30);
         let hit = &out[2]["result"]["structuredContent"]["target"];
         assert_eq!(hit["id"], "name");
         let root = &out[3]["result"]["structuredContent"]["roots"][0];
