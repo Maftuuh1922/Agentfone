@@ -336,7 +336,7 @@ impl Device {
             effects,
             crash,
         });
-        if self.steps.len() % 8 == 0 {
+        if self.steps.len() % 8 == 0 || catalog_step(tool) || tool == "snapshot_restore" {
             self.shots.push((self.steps.len(), self.shot()));
         }
     }
@@ -586,6 +586,14 @@ impl Device {
                 let _ = std::fs::remove_file(&stage);
                 return refuse("Could not replace the catalog APK.");
             }
+            if self
+                .running
+                .as_ref()
+                .is_some_and(|running| running.package == package)
+            {
+                self.running = None;
+                self.home = true;
+            }
         }
         Ok(serde_json::json!({
             "package": package,
@@ -707,12 +715,11 @@ impl Device {
         if !gradlew.is_file() {
             return refuse("project must contain gradlew.");
         }
-        let started = std::time::SystemTime::now();
         let output = run_build(&gradlew, dir)?;
         if !output.0 {
             return refuse(output.1);
         }
-        let Some(apk) = debug_apk(dir, started) else {
+        let Some(apk) = debug_apk(dir) else {
             return refuse("The build produced no debug APK.");
         };
         let installed = self.install_apk(apk.to_str().unwrap_or(""))?;
@@ -955,9 +962,11 @@ impl mcp::Phone for Device {
         }
         if self.steps[step..]
             .iter()
-            .any(|item| catalog_step(&item.tool))
+            .any(|item| catalog_step(&item.tool) || item.tool == "snapshot_restore")
         {
-            return refuse("rewind cannot cross an install, uninstall, or build.");
+            return refuse(
+                "rewind cannot cross an install, uninstall, build, or snapshot restore.",
+            );
         }
         let checkpoint = self.shot();
         let found = self
@@ -981,7 +990,7 @@ impl mcp::Phone for Device {
         // matches the first visit, including the clock and the random stream.
         let replay: Vec<_> = self.steps[from..step]
             .iter()
-            .filter(|item| !catalog_step(&item.tool))
+            .filter(|item| !catalog_step(&item.tool) && item.tool != "snapshot_restore")
             .map(|s| (s.tool.clone(), s.arguments.clone()))
             .collect();
         self.replaying = true;
@@ -1160,7 +1169,7 @@ fn rss_kib() -> Option<u64> {
 fn catalog_step(tool: &str) -> bool {
     matches!(tool, "install_apk" | "uninstall_app" | "build_and_run")
 }
-fn debug_apk(project: &Path, started: std::time::SystemTime) -> Option<PathBuf> {
+fn debug_apk(project: &Path) -> Option<PathBuf> {
     let mut dirs = vec![
         project.join("app/build/outputs/apk/debug"),
         project.join("build/outputs/apk/debug"),
@@ -1188,10 +1197,6 @@ fn debug_apk(project: &Path, started: std::time::SystemTime) -> Option<PathBuf> 
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("apk"))
             {
-                continue;
-            }
-            let modified = meta.modified().ok()?;
-            if modified + std::time::Duration::from_secs(2) < started {
                 continue;
             }
             if !found.iter().any(|seen| seen == &path) {

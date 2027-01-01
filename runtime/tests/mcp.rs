@@ -598,7 +598,7 @@ fn build_and_run_opens_the_built_apk() {
         permissions.set_mode(0o755);
         std::fs::set_permissions(&gradlew, permissions).unwrap();
     }
-    let mut phone = Client::start(&apps.0);
+    let mut phone = Client::start_with(&apps.0, &["--deterministic", "--seed", "2"]);
     let built = phone.call("build_and_run", json!({"project": project}));
     assert_eq!(built["foreground"], COURT);
     assert_eq!(phone.view("id", "team_a_score")["text"], "0");
@@ -607,6 +607,33 @@ fn build_and_run_opens_the_built_apk() {
     assert_eq!(phone.view("id", "team_a_score")["text"], "3");
     let again = phone.call("build_and_run", json!({"project": project}));
     assert_eq!(again["foreground"], COURT);
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    let up_to_date = project.join("gradlew");
+    std::fs::write(
+        &up_to_date,
+        "#!/bin/sh\n# The debug APK is already current.\nexit 0\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = std::fs::metadata(&up_to_date).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&up_to_date, permissions).unwrap();
+    }
+    let current = phone.call("build_and_run", json!({"project": project}));
+    assert_eq!(current["foreground"], COURT);
+    let built_steps = phone.call("timeline", json!({}));
+    let build_step = built_steps["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rposition(|step| step["tool"] == "build_and_run")
+        .unwrap() as u64
+        + 1;
+    phone.tap(&plus);
+    assert_eq!(phone.view("id", "team_a_score")["text"], "3");
+    phone.call("rewind", json!({"step": build_step}));
     assert_eq!(phone.view("id", "team_a_score")["text"], "0");
     phone.call("uninstall_app", json!({"package": COURT}));
     assert!(phone.call("list_apps", json!({}))["apps"]
@@ -630,10 +657,19 @@ fn install_and_rewind_do_not_repeat_catalog_changes() {
     phone.launch(COURT);
     let refused = phone.refused("rewind", json!({"step": 0}));
     assert!(refused.contains("install"));
+    let timeline = phone.call("timeline", json!({}));
+    let install_step = timeline["steps"].as_array().unwrap().len() as u64;
+    phone.call("rewind", json!({"step": install_step}));
     assert_eq!(
         phone.call("list_apps", json!({}))["apps"][0]["package"],
         COURT
     );
+    phone.call("record", json!({"action": "start"}));
+    phone.launch(COURT);
+    phone.call("install_apk", json!({"path": source}));
+    let tape = phone.call("record", json!({"action": "stop"}));
+    assert_eq!(tape["actions"].as_array().unwrap().len(), 1);
+    assert_eq!(tape["actions"][0]["tool"], "launch_app");
     let replayed = phone.refused(
         "replay",
         json!({"actions": [{"tool": "install_apk", "arguments": {"path": source}}]}),
@@ -641,4 +677,85 @@ fn install_and_rewind_do_not_repeat_catalog_changes() {
     assert!(replayed.contains("recorded phone actions"));
     phone.close();
     let _ = std::fs::remove_file(&source);
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and COURT_APK from court.sh"]
+fn rewind_to_uninstall_does_not_reopen_the_removed_apk() {
+    let apps = Apps::new("gone", &["COURT_APK"]);
+    let mut phone = Client::start_with(&apps.0, &["--deterministic", "--seed", "5"]);
+    phone.launch(COURT);
+    phone.call("uninstall_app", json!({"package": COURT}));
+    let timeline = phone.call("timeline", json!({}));
+    let step = timeline["steps"].as_array().unwrap().len() as u64;
+    assert_eq!(
+        timeline["steps"][step as usize - 1]["tool"],
+        "uninstall_app"
+    );
+    phone.call("rewind", json!({"step": step}));
+    assert!(phone.call("list_apps", json!({}))["foreground"].is_null());
+    assert!(phone.call("list_apps", json!({}))["apps"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and COURT_APK from court.sh"]
+fn snapshot_restore_is_a_rewind_barrier() {
+    let apps = Apps::new("snap", &["COURT_APK"]);
+    let mut phone = Client::start_with(&apps.0, &["--deterministic", "--seed", "6"]);
+    phone.launch(COURT);
+    phone.call("snapshot_save", json!({"name": "start"}));
+    let plus = phone.view("text", "+3 Points");
+    phone.tap(&plus);
+    phone.call("snapshot_restore", json!({"name": "start"}));
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    let timeline = phone.call("timeline", json!({}));
+    let step = timeline["steps"].as_array().unwrap().len() as u64;
+    assert_eq!(
+        timeline["steps"][step as usize - 1]["tool"],
+        "snapshot_restore"
+    );
+    phone.tap(&plus);
+    phone.call("rewind", json!({"step": step}));
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    assert!(phone
+        .refused("rewind", json!({"step": step - 1}))
+        .contains("snapshot restore"));
+    phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and the swap fixtures from xml.sh"]
+fn replacing_an_installed_apk_drops_the_running_session() {
+    let apps = Apps::new("swap", &[]);
+    let first = swap_apk("SWAP_A_APK", "swap-a.apk");
+    let second = swap_apk("SWAP_B_APK", "swap-b.apk");
+    let mut phone = Client::start(&apps.0);
+    phone.call("install_apk", json!({"path": first}));
+    phone.launch("dev.lab.swap");
+    assert_eq!(phone.view("id", "status")["text"], "one");
+    let bad = std::env::temp_dir().join(format!("phone-bad-{}.apk", std::process::id()));
+    std::fs::write(&bad, b"no zip").unwrap();
+    assert!(phone
+        .refused("install_apk", json!({"path": bad}))
+        .contains("readable"));
+    assert_eq!(phone.view("id", "status")["text"], "one");
+    phone.call("install_apk", json!({"path": second}));
+    phone.launch("dev.lab.swap");
+    assert_eq!(phone.view("id", "status")["text"], "two");
+    phone.close();
+    let _ = std::fs::remove_file(&bad);
+}
+
+fn swap_apk(variable: &str, name: &str) -> std::path::PathBuf {
+    std::env::var_os(variable)
+        .map(Into::into)
+        .unwrap_or_else(|| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join(name)
+        })
 }

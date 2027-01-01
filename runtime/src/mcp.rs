@@ -379,6 +379,8 @@ impl<P: Phone> Server<P> {
                 | "reload"
                 | "install_apk"
                 | "uninstall_app"
+                | "build_and_run"
+                | "snapshot_restore"
         );
         if action {
             self.phone.begin();
@@ -392,7 +394,7 @@ impl<P: Phone> Server<P> {
                         value["content"][0]["text"] = json!(value["structuredContent"].to_string());
                     }
                     self.phone.record_step(name, args);
-                    if self.recording {
+                    if self.recording && replayable(name) {
                         self.tape.push(json!({"tool": name, "arguments": args}));
                     }
                 }
@@ -406,7 +408,7 @@ impl<P: Phone> Server<P> {
                         value["structuredContent"] = json!({"effects": effects});
                     }
                     self.phone.record_step(name, args);
-                    if self.recording {
+                    if self.recording && replayable(name) {
                         self.tape.push(json!({"tool": name, "arguments": args}));
                     }
                 }

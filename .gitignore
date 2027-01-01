@@ -22,6 +22,12 @@
 !/runtime/crash/AndroidManifest.xml
 !/runtime/crash/Main.java
 !/runtime/crash/res/layout/main.xml
+!/runtime/swap-a/AndroidManifest.xml
+!/runtime/swap-a/Main.java
+!/runtime/swap-a/res/layout/main.xml
+!/runtime/swap-b/AndroidManifest.xml
+!/runtime/swap-b/Main.java
+!/runtime/swap-b/res/layout/main.xml
 !/runtime/tests/mcp.rs
 !/runtime/tests/window.rs
 !/README.md
