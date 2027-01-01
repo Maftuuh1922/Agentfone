@@ -35,7 +35,7 @@ For a scale comparison, set `PHONE_SCALE=1` (default) or `PHONE_SCALE=2` before 
 
 The input loop is event driven. It dispatches each mouse-down before waiting for another event, rather than polling the button once per frame. To check short clicks on CourtCounter, click blank space (32,382), then (90,148), (90,204), (270,260), (180,584), relative to the content top-left. Expect 0:0, 3:0, 5:0, 5:1, 0:0 in both the window and stdout. Close using the title bar. This tests press handling, not Android gesture cancellation or a native keyboard.
 
-`--ui` and `--window` share a CPU framebuffer. The manifest selects the launcher Activity. Its DEX calls setContentView(int); resources.arsc selects binary XML. The API 37 LayoutInflater.inflate(int, ViewGroup) definition is required, but measurement, inflation and drawing are Rust bindings, not execution of that method. The runtime interprets the translation-disabled platform TextView.getText branch. UI mode loads only classes.dex and classes4.dex for this pinned jar and releases both platform images once the fixed translation-off getter path is resolved. Each text read interprets the retained opcode/register words for that path, not arbitrary branches. `--framework` inspects all five. CI does not obtain the platform jar; run the ignored tests locally.
+`--ui` and `--window` share a CPU framebuffer. The manifest selects the launcher Activity. Its DEX calls setContentView(int); resources.arsc selects binary XML. The API 37 LayoutInflater.inflate(int, ViewGroup) definition is required, but measurement, inflation and drawing are Rust bindings, not execution of that method. The runtime interprets the translation-disabled platform TextView.getText branch. UI mode loads only classes.dex and classes4.dex for this pinned jar and releases both platform images once the fixed translation-off getter path is resolved. Each text read interprets the retained opcode/register words for that path, not arbitrary branches. `--framework` inspects all five. Only the `court-linux` CI job obtains the platform jar, for the CourtCounter window and MCP tests; run the other ignored tests locally.
 
 Supported subset: FrameLayout, weighted LinearLayout, RelativeLayout (parent bottom/center horizontal only), View, TextView, Button, EditText (click then `edit sample` via stdin, not an IME), PNG ImageView, dp/sp at density and font scale 1. `bounds` lists painted rectangles. No theme engine, accurate text shaping, native keyboard or full resource configuration selection. This is a trusted-input probe, not an APK sandbox. Do not run downloaded binaries.
 
@@ -49,7 +49,52 @@ python3 measure_court.py "$COURT" >court.jsonl
 target/release/phone-runtime --window "$FRAMEWORK" "$COURT" # unlocked Mac only
 ```
 
-The interpreter executes Activity integer field access, literal arithmetic, XML callbacks and nested app display methods. Host bindings cover AppCompatActivity/Activity construction and onCreate, setContentView, findViewById, String.valueOf(int), and TextView.setText. No support library execution, menus, Binder, JNI, ART or system server. Unsupported instructions stop execution. Measurements use steady-state process RSS (macOS ps or Linux smaps_rollup), plus PSS on Linux only. They exclude the window, peak load and VM. No tinydroid code, assets or text used.
+The interpreter executes Activity integer field access, literal arithmetic, XML callbacks and nested app display methods. Host bindings cover AppCompatActivity/Activity construction and onCreate, setContentView, findViewById, String.valueOf(int), and TextView.setText. No support library execution, menus, Binder, JNI, ART or system server. Unsupported instructions stop execution. Measurements use steady-state process RSS (macOS ps or Linux smaps_rollup), plus PSS on Linux only. They exclude the window, peak load and VM; see below for the Linux window. No tinydroid code, assets or text used.
+
+### Windows on Linux and Windows
+
+`--window` also opens a native window on Linux (X11, through the pure-Rust x11rb) and on Windows (Win32, through windows-sys). Both follow the Mac window: one fixed 360×640 surface at 1x, sent straight from the Rust framebuffer without a second copy in this process. Only changed rows are sent, and nothing is drawn while the app is idle. The loop blocks until the next event. Left clicks, printable ASCII and backspace reach the app. The code is in `src/native/`.
+
+- Linux needs an X server with a 32-bit RGB visual and DejaVuSans.ttf. On a Wayland desktop it needs Xwayland; there is no native Wayland window.
+- Windows needs Arial. The process does not declare DPI awareness, so Windows may scale the window on a high-density display.
+- Touch relies on the system turning it into a left click. It has not been tested with a touch device.
+- There is no IME, drag, scroll or resize.
+
+**Interactive testing on a physical Windows machine was not done.** CI runs the automated tests on a hosted Windows runner. One of them opens a real window, reads back painted pixels and posts mouse, key and close messages.
+
+To test CourtCounter in an X11 window with injected clicks, use a display without other windows. The test compares the window with the headless PNG after each click, and again after the window is hidden and shown:
+
+```sh
+export FRAMEWORK=/absolute/path/to/framework.jar COURT_APK="$COURT"
+xvfb-run -a -s '-screen 0 1280x1024x24' cargo test --locked --test window -- --ignored
+```
+
+#### Memory with the window open on Linux
+
+```sh
+# Needs xvfb and xdotool
+cargo build --release --locked
+xvfb-run -a -s '-screen 0 1280x1024x24' python3 measure_window.py "$COURT" >window.jsonl
+```
+
+The script starts three fresh processes one after another. For each, it waits for the 0:0 output and a visible 360×640 window, waits two more seconds, then takes ten samples 200 ms apart of `Rss` and `Pss` in `/proc/PID/smaps_rollup`. It clicks blank space and then through 3:0, 5:0 and 5:1, checking stdout after each click, waits two seconds and samples again. The table shows the median of the three process medians, with their range. Peak is the highest `VmHWM`, which covers startup. MiB is KiB / 1024.
+
+| CourtCounter, X11 window open | RSS | PSS |
+| --- | --- | --- |
+| Idle at 0:0 | 22.719 MiB (22.680–22.730) | 21.071 MiB (21.036–21.083) |
+| After clicking to 5:1 | 22.719 MiB (22.680–22.730) | 21.071 MiB (21.036–21.083) |
+| Peak | 22.930 MiB | |
+
+Measured on 1 January 2027 on an x86_64 virtual machine with Ubuntu 24.04.5, Linux 6.12.120, Xvfb 21.1.12 and rustc 1.101.0. Both rows are equal because the clicks reuse memory the process already holds; a separate check counted no page faults across five clicks. The numbers cover the runtime process only. The X server keeps the window pixels in its own process, which is not counted. Linux RSS is not comparable with the macOS resident size or physical footprint. The `court-linux` CI job repeats this measurement and prints its own numbers.
+
+### MCP server
+
+`--mcp` runs one app headless and serves `dump_ui`, `screenshot` and `tap` to a local MCP client over stdio. See [the design](../docs/mcp-design.md) for the protocol, the remaining tools and the limits.
+
+```sh
+target/release/phone-runtime --mcp "$FRAMEWORK" "$COURT"
+FRAMEWORK="$FRAMEWORK" COURT_APK="$COURT" cargo test --locked --test mcp -- --ignored
+```
 
 ## Additional compatibility probes
 
