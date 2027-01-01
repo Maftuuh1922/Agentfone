@@ -35,7 +35,7 @@ For a scale comparison, set `PHONE_SCALE=1` (default) or `PHONE_SCALE=2` before 
 
 The input loop is event driven. It dispatches each mouse-down before waiting for another event, rather than polling the button once per frame. To check short clicks on CourtCounter, click blank space (32,382), then (90,148), (90,204), (270,260), (180,584), relative to the content top-left. Expect 0:0, 3:0, 5:0, 5:1, 0:0 in both the window and stdout. Close using the title bar. This tests press handling, not Android gesture cancellation or a native keyboard.
 
-`--ui` and `--window` share a CPU framebuffer. The manifest selects the launcher Activity. Its DEX calls setContentView(int); resources.arsc selects binary XML. The API 37 LayoutInflater.inflate(int, ViewGroup) definition is required, but measurement, inflation and drawing are Rust bindings, not execution of that method. The runtime interprets the translation-disabled platform TextView.getText branch. UI mode loads only classes.dex and classes4.dex for this pinned jar and releases both platform images once the fixed translation-off getter path is resolved. Each text read interprets the retained opcode/register words for that path, not arbitrary branches. `--framework` inspects all five. Only the `court-linux` CI job obtains the platform jar, for the CourtCounter window and MCP tests; run the other ignored tests locally.
+`--ui` and `--window` share a CPU framebuffer. The manifest selects the launcher Activity. Its DEX calls setContentView(int); resources.arsc selects binary XML. The API 37 LayoutInflater.inflate(int, ViewGroup) definition is required, but measurement, inflation and drawing are Rust bindings, not execution of that method. The runtime interprets the translation-disabled platform TextView.getText branch. UI mode loads only classes.dex and classes4.dex for this pinned jar and releases both platform images once the fixed translation-off getter path is resolved. Each text read interprets the retained opcode/register words for that path, not arbitrary branches. `--framework` inspects all five. Only the `court-linux` CI job obtains the platform jar, for the window and MCP tests; run the other ignored tests locally.
 
 Supported subset: FrameLayout, weighted LinearLayout, RelativeLayout (parent bottom/center horizontal only), View, TextView, Button, EditText (click then `edit sample` via stdin, not an IME), PNG ImageView, dp/sp at density and font scale 1. `bounds` lists painted rectangles. No theme engine, accurate text shaping, native keyboard or full resource configuration selection. This is a trusted-input probe, not an APK sandbox. Do not run downloaded binaries.
 
@@ -81,19 +81,43 @@ The script starts three fresh processes one after another. For each, it waits fo
 
 | CourtCounter, X11 window open | RSS | PSS |
 | --- | --- | --- |
-| Idle at 0:0 | 22.719 MiB (22.680–22.730) | 21.071 MiB (21.036–21.083) |
-| After clicking to 5:1 | 22.719 MiB (22.680–22.730) | 21.071 MiB (21.036–21.083) |
-| Peak | 22.930 MiB | |
+| Idle at 0:0 | 22.734 MiB (22.734–22.832) | 21.083 MiB (21.083–21.181) |
+| After clicking to 5:1 | 22.734 MiB (22.734–22.832) | 21.083 MiB (21.083–21.181) |
+| Peak | 22.832 MiB | |
 
 Measured on 1 January 2027 on an x86_64 virtual machine with Ubuntu 24.04.5, Linux 6.12.120, Xvfb 21.1.12 and rustc 1.101.0. Both rows are equal because the clicks reuse memory the process already holds; a separate check counted no page faults across five clicks. The numbers cover the runtime process only. The X server keeps the window pixels in its own process, which is not counted. Linux RSS is not comparable with the macOS resident size or physical footprint. The `court-linux` CI job repeats this measurement and prints its own numbers.
 
-### MCP server
+Keeping layout containers for the `dump_ui` tree did not change this noticeably. The release build before that change (44723e8) and the one with it were measured alternately on the same machine, twice each. RSS was the same idle and after clicking:
 
-`--mcp` runs one app headless and serves `dump_ui`, `screenshot` and `tap` to a local MCP client over stdio. See [the design](../docs/mcp-design.md) for the protocol, the remaining tools and the limits.
+| Build | RSS, run 1 | RSS, run 2 | Highest peak |
+| --- | --- | --- | --- |
+| Before | 22.715 MiB (22.691–22.766) | 22.711 MiB (22.680–22.777) | 23.016 MiB |
+| With the view tree | 22.734 MiB (22.734–22.832) | 22.719 MiB (22.707–22.824) | 22.832 MiB |
+
+### Using Agentfone with an MCP client
+
+`--mcp` lets a local MCP client open apps, read the screen, tap, type and press keys, without a window. Put the APKs in a directory and add the runtime to the client as a stdio server. Most clients accept this form; the name of the file depends on the client:
+
+```json
+{
+  "mcpServers": {
+    "agentfone": {
+      "command": "/absolute/path/to/runtime/target/release/phone-runtime",
+      "args": ["--mcp", "/absolute/path/to/framework.jar", "/absolute/path/to/apps"]
+    }
+  }
+}
+```
+
+The last argument can also be a single APK, which then opens at once. A typical session is `list_apps`, `launch_app`, `dump_ui`, `tap` on the center of a view, `type_text` if it is a text field, then `dump_ui` or `screenshot` to see the result. The tools are `list_apps`, `launch_app`, `dump_ui`, `screenshot`, `tap`, `type_text` and `press_key`. See [the design](../docs/mcp-design.md) for their arguments and limits.
+
+If the client reports that the server failed to start, run the same command in a terminal. Waiting silently for input means that it works. Skipped APKs are named on stderr. Use trusted APKs only, as everywhere in this runtime. Listed apps are not all supported; `launch_app` says so when one cannot start.
+
+To run the end-to-end tests, set `TWO_APK` and `DIALOG_APK` to the TwoActivities and DialogForAlert builds from `compat.sh` (see below):
 
 ```sh
-target/release/phone-runtime --mcp "$FRAMEWORK" "$COURT"
-FRAMEWORK="$FRAMEWORK" COURT_APK="$COURT" cargo test --locked --test mcp -- --ignored
+export FRAMEWORK=/absolute/path/to/framework.jar COURT_APK="$COURT" TWO_APK=... DIALOG_APK=...
+cargo test --locked --test mcp -- --ignored
 ```
 
 ## Additional compatibility probes
