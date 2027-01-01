@@ -43,6 +43,10 @@ mod vm;
 const MAIN: &str = "Ldev/lab/hello/Main;";
 const ACT: &str = "Landroid/app/Activity;";
 const VIEW: &str = "Landroid/widget/TextView;";
+/// DEX string bytes that are valid UTF-8, including non-ASCII text.
+fn mutf8(bytes: &[u8]) -> Option<&str> {
+    std::str::from_utf8(bytes).ok()
+}
 const LIMIT: u64 = 65536;
 enum Storage {
     Heap(Vec<u8>),
@@ -121,14 +125,11 @@ impl Dex {
         DECODES.with(|n| n.set(n.get() + 1));
         let mut p = self.u32(self.row(56, 4, i)?)?;
         let n = self.leb(&mut p)?;
-        if n > 512 || *self.0.get(p + n)? != 0 {
+        if n > 8192 || *self.0.get(p + n)? != 0 {
             return None;
         }
         let s = self.0.get(p..p + n)?;
-        if !s.iter().all(|b| (32..127).contains(b)) {
-            return None;
-        }
-        std::str::from_utf8(s).ok()
+        mutf8(s)
     }
     // Compare only the prefix required for an ASCII query. In DEX MUTF-8,
     // encoded NUL sorts before ASCII; non-ASCII code units sort after it.
@@ -468,12 +469,22 @@ fn main() {
             eprintln!("--home-shot needs a new PNG path");
             std::process::exit(2);
         };
+        let view = args.next().and_then(|s| s.to_str().map(str::to_owned));
+        let pane = match view.as_deref() {
+            Some("drawer") => launcher::Pane::Drawer,
+            Some("recents") => launcher::Pane::Recents,
+            Some("shade") => launcher::Pane::Shade,
+            Some("about") => launcher::Pane::About,
+            _ => launcher::Pane::Home,
+        };
         let mut frame = match screen::Frame::new() {
             Some(frame) => frame,
             None => std::process::exit(1),
         };
         let apps = library::list();
         let clock = launcher::clock();
+        let notices = vec!["Contoh notifikasi".to_owned()];
+        let recents = vec!["Court Counter".to_owned()];
         let home = launcher::Home {
             apps: &apps,
             note: "",
@@ -483,6 +494,13 @@ fn main() {
             settings: false,
             updates_on: true,
             browse: None,
+            pane,
+            query: "",
+            notices: &notices,
+            recents: &recents,
+            wallpaper: true,
+            menu: None,
+            ram: launcher::LITE_RAM,
         };
         if launcher::paint_home(&mut frame, &home, 1).is_none()
             || frame.save(path.to_str().unwrap_or("")).is_none()

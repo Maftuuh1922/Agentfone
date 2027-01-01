@@ -61,6 +61,15 @@ const CARDS: [Card; 3] = [
     },
 ];
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    Home,
+    Drawer,
+    Recents,
+    Shade,
+    About,
+}
+
 pub struct Home<'a> {
     pub apps: &'a [App],
     pub note: &'a str,
@@ -70,6 +79,13 @@ pub struct Home<'a> {
     pub settings: bool,
     pub updates_on: bool,
     pub browse: Option<&'a [Browse]>,
+    pub pane: Pane,
+    pub query: &'a str,
+    pub notices: &'a [String],
+    pub recents: &'a [String],
+    pub wallpaper: bool,
+    pub menu: Option<usize>,
+    pub ram: &'a str,
 }
 
 pub struct Browse {
@@ -293,11 +309,22 @@ fn mix(bg: u32, fg: u32, alpha: u32) -> u32 {
 
 fn logo(pixels: &mut [u32], left: usize, top: usize, side: usize) {
     let side = side.max(1);
+    let src = crate::logo::SIDE;
     for y in 0..side {
         for x in 0..side {
-            let sx = x * crate::logo::SIDE / side;
-            let sy = y * crate::logo::SIDE / side;
-            let gray = crate::logo::PIXELS[sy * crate::logo::SIDE + sx];
+            let x0 = x * src / side;
+            let x1 = ((x + 1) * src / side).max(x0 + 1).min(src);
+            let y0 = y * src / side;
+            let y1 = ((y + 1) * src / side).max(y0 + 1).min(src);
+            let mut sum = 0u32;
+            let mut n = 0u32;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    sum += u32::from(crate::logo::PIXELS[sy * src + sx]);
+                    n += 1;
+                }
+            }
+            let gray = (sum / n.max(1)) as u8;
             if gray < 18 {
                 continue;
             }
@@ -414,8 +441,8 @@ pub fn paint_picker(
     let ver = concat!("v", env!("CARGO_PKG_VERSION"));
     let vw = text_width(font, ver, 12.);
     text(&mut frame.pixels, font, ver, W - 20 - vw, 28, 12., DIM);
-    logo(&mut frame.pixels, (W - 88) / 2, 36, 88);
-    text(&mut frame.pixels, font, "Pilih mesin", 20, 168, 26., FG);
+    logo(&mut frame.pixels, (W - 112) / 2, 40, 112);
+    text(&mut frame.pixels, font, "Pilih mesin", 20, 176, 26., FG);
     text(
         &mut frame.pixels,
         font,
@@ -608,19 +635,31 @@ fn dim_all(pixels: &mut [u32]) {
 pub fn paint_home(frame: &mut Frame, home: &Home, tick: u64) -> Option<()> {
     let font = font();
     frame.pixels.fill(BG);
-    fill(&mut frame.pixels, [0, 0, W, 36], RAISE);
-    fill(&mut frame.pixels, [0, 35, W, 1], LINE);
-    text(&mut frame.pixels, font, home.clock, 16, 24, 14., FG);
-    let ew = text_width(font, home.engine, 13.);
-    text(
-        &mut frame.pixels,
-        font,
-        home.engine,
-        W - 16 - ew,
-        24,
-        13.,
-        MUTED,
-    );
+    if home.wallpaper {
+        wallpaper(&mut frame.pixels);
+    }
+    status(&mut frame.pixels, font, home);
+    if home.pane == Pane::About {
+        about(&mut frame.pixels, font, home);
+        nav(&mut frame.pixels, font);
+        crt(&mut frame.pixels, tick);
+        frame.damage = Some([0, H]);
+        return Some(());
+    }
+    if home.pane == Pane::Drawer {
+        drawer(&mut frame.pixels, font, home);
+        nav(&mut frame.pixels, font);
+        crt(&mut frame.pixels, tick);
+        frame.damage = Some([0, H]);
+        return Some(());
+    }
+    if home.pane == Pane::Recents {
+        recents(&mut frame.pixels, font, home);
+        nav(&mut frame.pixels, font);
+        crt(&mut frame.pixels, tick);
+        frame.damage = Some([0, H]);
+        return Some(());
+    }
     let mut top = 52;
     if let Some(version) = home.update {
         fill(&mut frame.pixels, [12, 44, 336, 36], RAISE);
@@ -686,40 +725,48 @@ pub fn paint_home(frame: &mut Frame, home: &Home, tick: u64) -> Option<()> {
         );
         tile_add(&mut frame.pixels, font, 132, top + 124);
     } else {
-        let count = format!("{} aplikasi", home.apps.len());
-        text(&mut frame.pixels, font, "Aplikasi", 20, top + 22, 16., FG);
-        let cw = text_width(font, &count, 12.);
+        let shown = home.apps.len().min(8);
+        for i in 0..shown {
+            let col = i % 4;
+            let row = i / 4;
+            tile_app(
+                &mut frame.pixels,
+                font,
+                &home.apps[i],
+                8 + col * 88,
+                top + 8 + row * 100,
+            );
+        }
+        dock(&mut frame.pixels, font, home.apps);
         text(
             &mut frame.pixels,
             font,
-            &count,
-            W - 20 - cw,
-            top + 22,
-            12.,
-            MUTED,
+            "Geser ke atas untuk semua aplikasi",
+            48,
+            492,
+            11.,
+            DIM,
         );
-        let slots = home.apps.len() + 1;
-        for i in 0..slots.min(12) {
-            let col = i % 3;
-            let row = i / 3;
-            let x = 18 + col * 112;
-            let y = top + 36 + row * 118;
-            if i < home.apps.len() {
-                tile_app(&mut frame.pixels, font, &home.apps[i], x, y);
-            } else {
-                tile_add(&mut frame.pixels, font, x, y);
-            }
-        }
     }
     if !home.note.is_empty() {
-        text(&mut frame.pixels, font, home.note, 16, 600, 12., MUTED);
+        text(&mut frame.pixels, font, home.note, 16, 478, 12., MUTED);
     }
-    fill(&mut frame.pixels, [0, 608, W, 32], RAISE);
-    fill(&mut frame.pixels, [0, 608, W, 1], LINE);
-    text(&mut frame.pixels, font, "Pengaturan", 16, 630, 13., FG);
+    if let Some(index) = home.menu {
+        if let Some(app) = home.apps.get(index) {
+            fill(&mut frame.pixels, [40, 220, 280, 120], RAISE);
+            stroke(&mut frame.pixels, [40, 220, 280, 120], FG);
+            text(&mut frame.pixels, font, &app.label, 56, 250, 14., FG);
+            text(&mut frame.pixels, font, "Info aplikasi", 56, 282, 14., FG);
+            text(&mut frame.pixels, font, "Copot pemasangan", 56, 314, 14., FG);
+        }
+    }
+    if home.pane == Pane::Shade {
+        shade(&mut frame.pixels, font, home.notices);
+    }
     if home.settings {
         paint_settings(&mut frame.pixels, font, home.updates_on);
     }
+    nav(&mut frame.pixels, font);
     crt(&mut frame.pixels, tick);
     frame.damage = Some([0, H]);
     Some(())
@@ -727,14 +774,167 @@ pub fn paint_home(frame: &mut Frame, home: &Home, tick: u64) -> Option<()> {
 
 fn tile_app(pixels: &mut [u32], font: Option<&Font>, app: &App, x: usize, y: usize) {
     if let Some(png) = &app.icon {
-        blit_png(pixels, png, x + 22, y, 56);
+        blit_png(pixels, png, x + 20, y, 48);
     } else {
-        monogram(pixels, font, &app.label, x + 22, y, 56);
+        monogram(pixels, font, &app.label, x + 20, y, 48);
     }
-    let label = clip(&app.label, 12);
-    let lw = text_width(font, &label, 12.);
-    let lx = x + 50usize.saturating_sub(lw / 2);
-    text(pixels, font, &label, lx.min(x + 8), y + 76, 12., FG);
+    let (a, b) = two_lines(&app.label, 12);
+    let aw = text_width(font, &a, 11.);
+    text(pixels, font, &a, x + 44usize.saturating_sub(aw / 2), y + 64, 11., FG);
+    if !b.is_empty() {
+        let bw = text_width(font, &b, 11.);
+        text(pixels, font, &b, x + 44usize.saturating_sub(bw / 2), y + 78, 11., FG);
+    }
+}
+
+fn two_lines(label: &str, width: usize) -> (String, String) {
+    let chars: Vec<char> = label.chars().collect();
+    if chars.len() <= width {
+        return (label.to_owned(), String::new());
+    }
+    let first: String = chars.iter().take(width).collect();
+    let rest: String = chars.iter().skip(width).take(width).collect();
+    (first, rest)
+}
+
+fn wallpaper(pixels: &mut [u32]) {
+    for y in 28..600 {
+        for x in 0..W {
+            let band = ((x / 18) + (y / 22)) % 7 == 0;
+            if band {
+                put(pixels, x as i32, y as i32, 0x141414);
+            }
+        }
+    }
+}
+
+fn status(pixels: &mut [u32], font: Option<&Font>, home: &Home) {
+    fill(pixels, [0, 0, W, 28], RAISE);
+    text(pixels, font, home.clock, 10, 19, 13., FG);
+    text(pixels, font, home.engine, 78, 19, 12., MUTED);
+    // Signal, wifi, battery. Drawn, not font glyphs, so the bar stays sharp.
+    for i in 0..4 {
+        fill(pixels, [268 + i * 5, 16 - i * 3, 3, 4 + i * 3], FG);
+    }
+    stroke(pixels, [292, 8, 14, 10], FG);
+    fill(pixels, [296, 12, 6, 3], FG);
+    stroke(pixels, [314, 9, 28, 12], FG);
+    fill(pixels, [342, 12, 3, 6], FG);
+    fill(pixels, [317, 12, 18, 6], FG);
+}
+
+fn dock(pixels: &mut [u32], font: Option<&Font>, apps: &[App]) {
+    fill(pixels, [8, 508, 344, 84], RAISE);
+    stroke(pixels, [8, 508, 344, 84], LINE);
+    for (i, app) in apps.iter().take(4).enumerate() {
+        let x = 16 + i * 84;
+        if let Some(png) = &app.icon {
+            blit_png(pixels, png, x + 16, 516, 44);
+        } else {
+            monogram(pixels, font, &app.label, x + 16, 516, 44);
+        }
+        let label = clip(&app.label, 10);
+        text(pixels, font, &label, x, 576, 10., MUTED);
+    }
+}
+
+fn nav(pixels: &mut [u32], font: Option<&Font>) {
+    fill(pixels, [0, 600, W, 40], RAISE);
+    fill(pixels, [0, 600, W, 1], LINE);
+    text(pixels, font, "Kembali", 28, 626, 13., FG);
+    text(pixels, font, "Beranda", 148, 626, 13., FG);
+    text(pixels, font, "Terkini", 268, 626, 13., FG);
+}
+
+fn drawer(pixels: &mut [u32], font: Option<&Font>, home: &Home) {
+    fill(pixels, [0, 28, W, 572], BG);
+    text(pixels, font, "Semua aplikasi", 16, 52, 18., FG);
+    stroke(pixels, [16, 64, 328, 32], LINE);
+    let q = if home.query.is_empty() {
+        "Cari aplikasi"
+    } else {
+        home.query
+    };
+    text(pixels, font, q, 24, 86, 13., if home.query.is_empty() { DIM } else { FG });
+    let mut row = 0;
+    for app in home.apps.iter().filter(|app| {
+        home.query.is_empty()
+            || app
+                .label
+                .to_lowercase()
+                .contains(&home.query.to_lowercase())
+    }) {
+        let y = 108 + row * 52;
+        if y > 540 {
+            break;
+        }
+        if let Some(png) = &app.icon {
+            blit_png(pixels, png, 20, y, 40);
+        } else {
+            monogram(pixels, font, &app.label, 20, y, 40);
+        }
+        text(pixels, font, &app.label, 72, y + 26, 14., FG);
+        row += 1;
+    }
+    text(pixels, font, "Tentang HP", 16, 580, 14., FG);
+    text(pixels, font, "Tambah APK", 200, 580, 14., FG);
+}
+
+fn recents(pixels: &mut [u32], font: Option<&Font>, home: &Home) {
+    fill(pixels, [0, 28, W, 572], BG);
+    text(pixels, font, "Aplikasi terkini", 16, 56, 18., FG);
+    if home.recents.is_empty() {
+        text(pixels, font, "Tidak ada aplikasi terbuka", 16, 100, 14., MUTED);
+    }
+    for (i, name) in home.recents.iter().enumerate() {
+        let y = 80 + i * 72;
+        fill(pixels, [16, y, 328, 60], RAISE);
+        stroke(pixels, [16, y, 328, 60], LINE);
+        text(pixels, font, name, 28, y + 36, 15., FG);
+        text(pixels, font, "Tutup", 280, y + 36, 13., MUTED);
+    }
+}
+
+fn shade(pixels: &mut [u32], font: Option<&Font>, notices: &[String]) {
+    fill(pixels, [0, 28, W, 280], RAISE);
+    stroke(pixels, [0, 28, W, 280], LINE);
+    text(pixels, font, "Notifikasi", 16, 56, 16., FG);
+    if notices.is_empty() {
+        text(pixels, font, "Tidak ada notifikasi", 16, 88, 13., MUTED);
+    }
+    for (i, note) in notices.iter().rev().take(5).enumerate() {
+        text(pixels, font, note, 16, 88 + i * 28, 13., FG);
+    }
+}
+
+fn about(pixels: &mut [u32], font: Option<&Font>, home: &Home) {
+    fill(pixels, [0, 28, W, 572], BG);
+    text(pixels, font, "Tentang HP", 16, 64, 22., FG);
+    text(
+        pixels,
+        font,
+        &format!("Agentfone {}", env!("CARGO_PKG_VERSION")),
+        16,
+        110,
+        15.,
+        FG,
+    );
+    text(pixels, font, &format!("Mesin {}", home.engine), 16, 140, 15., FG);
+    text(pixels, font, &format!("RAM {}", home.ram), 16, 170, 15., FG);
+    text(
+        pixels,
+        font,
+        if home.wallpaper {
+            "Wallpaper: nyala"
+        } else {
+            "Wallpaper: mati"
+        },
+        16,
+        210,
+        15.,
+        FG,
+    );
+    text(pixels, font, "Ganti mesin", 16, 250, 15., FG);
 }
 
 fn tile_add(pixels: &mut [u32], font: Option<&Font>, x: usize, y: usize) {
@@ -825,7 +1025,62 @@ pub fn hit_consent_cancel(x: usize, y: usize) -> bool {
 }
 
 pub fn hit_settings(x: usize, y: usize) -> bool {
-    inside([0, 608, 160, 32], x, y)
+    inside([0, 548, 180, 28], x, y)
+}
+
+pub fn hit_nav(x: usize, y: usize) -> Option<u8> {
+    if y < 600 {
+        return None;
+    }
+    Some(if x < 120 {
+        0
+    } else if x < 240 {
+        1
+    } else {
+        2
+    })
+}
+
+pub fn hit_status(y: usize) -> bool {
+    y < 28
+}
+
+pub fn hit_drawer_open(y: usize) -> bool {
+    (470..508).contains(&y)
+}
+
+pub fn hit_dock(apps: usize, x: usize, y: usize) -> Option<usize> {
+    if !(508..600).contains(&y) {
+        return None;
+    }
+    let i = x.saturating_sub(16) / 84;
+    (i < apps.min(4)).then_some(i)
+}
+
+pub fn hit_about_wallpaper(y: usize) -> bool {
+    (196..226).contains(&y)
+}
+
+pub fn hit_about_switch(y: usize) -> bool {
+    (236..266).contains(&y)
+}
+
+pub fn hit_menu(y: usize) -> Option<u8> {
+    if (268..296).contains(&y) {
+        Some(0)
+    } else if (300..328).contains(&y) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+pub fn paint_chrome(pixels: &mut [u32], clock: &str, engine: &str) {
+    let font = font();
+    fill(pixels, [0, 0, W, 28], RAISE);
+    text(pixels, font, clock, 10, 19, 13., FG);
+    text(pixels, font, engine, 78, 19, 12., MUTED);
+    nav(pixels, font);
 }
 
 pub fn hit_settings_switch(x: usize, y: usize) -> bool {
@@ -848,12 +1103,25 @@ pub fn hit_app(apps: usize, x: usize, y: usize, top: usize) -> Option<usize> {
     if apps == 0 {
         return inside([132, top + 124, 100, 100], x, y).then_some(0);
     }
-    let slots = apps + 1;
-    (0..slots.min(12)).find(|&i| {
-        let col = i % 3;
-        let row = i / 3;
-        inside([18 + col * 112, top + 36 + row * 118, 100, 100], x, y)
+    (0..apps.min(8)).find(|&i| {
+        let col = i % 4;
+        let row = i / 4;
+        inside([8 + col * 88, top + 8 + row * 100, 84, 96], x, y)
     })
+}
+
+pub fn hit_drawer_row(apps: &[App], query: &str, y: usize) -> Option<usize> {
+    if !(108..560).contains(&y) {
+        return None;
+    }
+    let row = (y - 108) / 52;
+    apps.iter()
+        .enumerate()
+        .filter(|(_, app)| {
+            query.is_empty() || app.label.to_lowercase().contains(&query.to_lowercase())
+        })
+        .nth(row)
+        .map(|(i, _)| i)
 }
 
 pub fn hit_browse(count: usize, x: usize, y: usize, top: usize) -> Option<usize> {

@@ -116,7 +116,7 @@ impl Dex {
         DECODES.with(|n| n.set(n.get() + 1));
         let mut p = self.u32(self.row(56, 4, i)?)?;
         let n = self.leb(&mut p)?;
-        if n > 512 || *self.0.get(p + n)? != 0 {
+        if n > 8192 || *self.0.get(p + n)? != 0 {
             return None;
         }
         let s = self.0.get(p..p + n)?;

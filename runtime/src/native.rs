@@ -23,4 +23,6 @@ pub enum Event {
     Close,
     /// No input arrived before the launcher timeout. Used while a download paints.
     Idle,
+    /// Left button released. Long-press and swipe use the press and this release.
+    Up(usize, usize),
 }

@@ -273,7 +273,39 @@ impl Style<'_> {
         }
     }
     fn measure(&self, root: bool) -> Option<View> {
-        let widget = self.widget();
+        let mut widget = self.widget();
+        widget.kind = match widget.kind.as_str() {
+            "RadioGroup" => "LinearLayout".into(),
+            "RadioButton" | "CheckBox" | "Switch" | "ToggleButton" | "ImageButton"
+            | "CheckedTextView" => "Button".into(),
+            "Toolbar" | "androidx.appcompat.widget.Toolbar" => "View".into(),
+            "merge" | "ViewSwitcher" | "ViewFlipper" | "ViewAnimator" => "FrameLayout".into(),
+            "Space" | "ProgressBar" | "SeekBar" | "WebView" | "MarkdownView" => "View".into(),
+            other
+                if !matches!(
+                    other,
+                    "View"
+                        | "RelativeLayout"
+                        | "LinearLayout"
+                        | "FrameLayout"
+                        | "TextView"
+                        | "Button"
+                        | "EditText"
+                        | "ImageView"
+                        | "ScrollView"
+                        | "NestedScrollView"
+                        | "HorizontalScrollView"
+                        | "ListView"
+                ) =>
+            {
+                if self.node.children.is_empty() {
+                    "View".into()
+                } else {
+                    "FrameLayout".into()
+                }
+            }
+            _ => widget.kind,
+        };
         if !matches!(
             widget.kind.as_str(),
             "View"
@@ -298,7 +330,8 @@ impl Style<'_> {
         };
         let axis = (widget.kind == "LinearLayout").then(|| {
             usize::from(
-                matches!(self.get("orientation"), Some(Value::Int(1)))
+                self.node.name.ends_with("RadioGroup")
+                    || matches!(self.get("orientation"), Some(Value::Int(1)))
                     || self.text("orientation").as_deref() == Some("vertical"),
             )
         });

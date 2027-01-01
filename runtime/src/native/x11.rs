@@ -182,6 +182,12 @@ impl Window {
                         }
                     }
                 }
+                Message::ButtonRelease(e) if e.detail == 1 => {
+                    let (x, y) = (usize::try_from(e.event_x), usize::try_from(e.event_y));
+                    if let (Ok(x), Ok(y)) = (x, y) {
+                        return Some(Event::Up(x.min(self.width - 1), y.min(self.height - 1)));
+                    }
+                }
                 Message::KeyPress(e) => {
                     if let Some(key) = self.key(e.detail, e.state.into()) {
                         return Some(Event::Key(key));

@@ -29,6 +29,7 @@ const OBJECT: &str = "Landroid/view/View;";
 const FIELD: usize = 128;
 const BUNDLE: &str = "Landroid/os/Bundle;";
 const COMPAT: &str = "Landroid/support/v7/app/AppCompatActivity;";
+const ANDROIDX: &str = "Landroidx/appcompat/app/AppCompatActivity;";
 fn entry(apk: &mut ZipArchive<File>, name: &str) -> Option<Vec<u8>> {
     let f = apk.by_name(name).ok()?;
     let size = f.size();
@@ -53,7 +54,7 @@ fn launcher(m: &Node) -> Option<&Node> {
         .children
         .iter()
         .find(|a| {
-            a.name == "activity"
+            (a.name == "activity" || a.name == "activity-alias")
                 && a.children.iter().any(|f| {
                     f.name == "intent-filter"
                         && [
@@ -71,7 +72,12 @@ fn launcher(m: &Node) -> Option<&Node> {
 }
 fn launch(m: Node) -> Option<String> {
     let pkg = attr(&m, "package")?;
-    let n = attr(launcher(&m)?, "name")?;
+    let found = launcher(&m)?;
+    let n = if found.name == "activity-alias" {
+        attr(found, "targetActivity")?
+    } else {
+        attr(found, "name")?
+    };
     let full = if n.starts_with('.') {
         format!("{pkg}{n}")
     } else if n.contains('.') {
@@ -134,6 +140,25 @@ struct Intent {
     extras: HashMap<String, String>,
 }
 const RESULT: &str = "IILandroid/content/Intent;";
+fn parent_of(dexes: &[Dex], class: &str) -> Option<String> {
+    let slot = dexes.iter().position(|d| d.definition(class).is_some())?;
+    let d = dexes.get(slot)?;
+    let c = d.definition(class)?;
+    Some(d.ty(d.u32(c + 8)?)?.to_owned())
+}
+fn activity_chain(dexes: &[Dex], parent: &str) -> bool {
+    let mut class = parent.to_owned();
+    for _ in 0..8 {
+        if class == ACT || class == COMPAT || class == ANDROIDX {
+            return true;
+        }
+        let Some(next) = parent_of(dexes, &class) else {
+            return false;
+        };
+        class = next;
+    }
+    false
+}
 fn in_package(owner: &str, class: &str) -> bool {
     owner == class
         || owner
@@ -214,22 +239,28 @@ fn static_values(d: &Dex, offset: usize, ids: &[usize]) -> Option<HashMap<usize,
             match tag & 31 {
                 30 if n == 0 => Reg::Nil,
                 31 if n <= 1 => Reg::Int(n.into()),
-                kind @ (0 | 2 | 3 | 4 | 23) if n <= 3 => {
-                    let mut v = 0u32;
+                kind @ (0 | 2 | 3 | 4 | 6 | 16 | 17 | 23 | 24) if n <= 7 => {
+                    let mut v = 0u64;
                     for k in 0..=n {
-                        v |= u32::from(*d.0.get(p)?) << (8 * k);
+                        v |= u64::from(*d.0.get(p)?) << (8 * k);
                         p += 1;
                     }
                     if kind == 23 {
                         Reg::Text(d.string(v as usize)?.into())
+                    } else if kind == 24 || kind == 6 || kind == 16 || kind == 17 {
+                        Reg::Nil
                     } else if kind == 3 {
                         Reg::Int(v as i32)
-                    } else {
+                    } else if n <= 3 {
                         let s = 8 * (3 - n);
-                        Reg::Int(((v << s) as i32) >> s)
+                        Reg::Int((((v as u32) << s) as i32) >> s)
+                    } else {
+                        Reg::Int(v as i32)
                     }
                 }
-                _ => return None,
+                _ => {
+                    return None;
+                }
             }
         };
         out.insert(id, value);
@@ -243,7 +274,7 @@ fn call_descriptor(d: &Dex, id: usize) -> Option<String> {
     let mut s = format!("{}(", d.string(d.u32(m + 4)?)?);
     if list != 0 {
         let n = d.u32(list)?;
-        if n > 8 {
+        if n > 16 {
             return None;
         }
         for i in 0..n {
@@ -303,7 +334,7 @@ impl App {
         let d = dexes.get(slot)?;
         let c = d.definition(&owner)?;
         let parent = d.ty(d.u32(c + 8)?)?.to_owned();
-        if parent != ACT && parent != COMPAT {
+        if !activity_chain(dexes, &parent) {
             return None;
         }
         let mut p = d.u32(c + 24)?;
@@ -334,7 +365,8 @@ impl App {
                 }
             }
         }
-        let (code, mut homes) = index(dexes, &owner)?;
+        let indexed = index(dexes, &owner);
+        let (code, mut homes) = indexed?;
         homes.entry(owner.clone()).or_insert(slot);
         let app = Self {
             recycler: None,
@@ -343,7 +375,9 @@ impl App {
             objects: HashMap::new(),
             bar: None,
             fab: None,
-            statics: static_values(d, d.u32(c + 28)?, &ids)?,
+            statics: {
+                static_values(d, d.u32(c + 28)?, &ids)?
+            },
             incoming: Intent::default(),
             launch: None,
             reply: None,
@@ -452,6 +486,16 @@ impl App {
             {
                 return handled(Some(Reg::Text(self.watch.uuid())));
             }
+            (0x71, "Ljava/util/regex/Pattern;", "compile(Ljava/lang/String;)Ljava/util/regex/Pattern;", 1, Reg::Text(_), _)
+            | (0x71, "Ljava/util/regex/Pattern;", "compile(Ljava/lang/String;I)Ljava/util/regex/Pattern;", 2, Reg::Text(_), Reg::Int(_)) =>
+            {
+                return handled(Some(Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(
+                    Object {
+                        class: "Ljava/util/regex/Pattern;".into(),
+                        fields: HashMap::new(),
+                    },
+                )))));
+            }
             (0x71, "Ljava/lang/Long;", "toString(J)Ljava/lang/String;", 1, Reg::Wide(n), _) => {
                 return handled(Some(Reg::Text(n.to_string())));
             }
@@ -509,6 +553,9 @@ impl App {
         let target = match (op, first) {
             (0x70, Reg::New(ty)) if ty == owner => ty.clone(),
             (0x70, Reg::Object(obj)) if obj.try_borrow().ok()?.class == owner => owner.to_owned(),
+            (0x70, Reg::This) if owner == self.owner || in_package(&self.owner, owner) => {
+                owner.to_owned()
+            }
             (0x70, _) => return Some(None),
             (0x6f, _) => return Some(None),
             (0x71, _) => owner.to_owned(),
@@ -517,13 +564,15 @@ impl App {
             _ => return Some(None),
         };
         if !self.app_class(&target) || !self.code.contains_key(&(target.clone(), sig.to_owned())) {
+            if op == 0x70 && matches!(first, Reg::This) {
+            }
             return Some(None);
         }
         let mut args = Vec::new();
         for i in 0..hi {
             args.push(slot(i)?);
         }
-        if op == 0x70 {
+        if op == 0x70 && !matches!(first, Reg::This) {
             let obj = std::rc::Rc::new(std::cell::RefCell::new(Object {
                 class: target.clone(),
                 fields: HashMap::new(),
@@ -654,11 +703,28 @@ impl App {
     }
     // Keep DEX indices, not owned copies of names and prototypes.
     fn code_for(&self, dexes: &[Dex], name: &str, arg: &str) -> Option<usize> {
-        let d = Self::dex(dexes, &self.owner, &self.homes)?;
-        self.methods.iter().rev().find_map(|&(id, code)| {
-            let (_, n, a) = d.method(id)?;
-            (n == name && a == arg).then_some(code)
+        let desc = format!("{name}({arg})V");
+        let class = self.method_owner(dexes, &desc)?;
+        let d = Self::dex(dexes, &class, &self.homes)?;
+        self.code.get(&(class, desc)).copied().or_else(|| {
+            self.methods.iter().rev().find_map(|&(id, code)| {
+                let (_, n, a) = d.method(id)?;
+                (n == name && a == arg).then_some(code)
+            })
         })
+    }
+    fn method_owner(&self, dexes: &[Dex], desc: &str) -> Option<String> {
+        let mut class = self.owner.clone();
+        for _ in 0..8 {
+            if self.code.contains_key(&(class.clone(), desc.to_owned())) {
+                return Some(class);
+            }
+            class = parent_of(dexes, &class)?;
+            if class == ACT || class == COMPAT || class == ANDROIDX || class == "Ljava/lang/Object;" {
+                return None;
+            }
+        }
+        None
     }
     fn run(
         &mut self,
@@ -686,7 +752,10 @@ impl App {
             return None;
         }
         let desc = format!("{name}({arg})V");
-        self.exec(dexes, &self.owner.clone(), &desc, &args, depth, fuel, apk)?;
+        let class = self
+            .method_owner(dexes, &desc)
+            .unwrap_or_else(|| self.owner.clone());
+        self.exec(dexes, &class, &desc, &args, depth, fuel, apk)?;
         Some(())
     }
     #[allow(clippy::too_many_arguments)]
@@ -777,11 +846,17 @@ impl App {
                 0x1c => *r.get_mut(a)? = Reg::Class(d.ty(word()?)?.into()),
                 0x60 | 0x62..=0x66 => {
                     let id = word()?;
-                    let v = self.statics.get(&id)?;
-                    if (op == 0x62) != matches!(v, Reg::Text(_) | Reg::Nil) {
+                    let v = self.statics.get(&id).cloned().unwrap_or_else(|| {
+                        if op == 0x62 {
+                            Reg::Nil
+                        } else {
+                            Reg::Int(0)
+                        }
+                    });
+                    if (op == 0x62) != matches!(v, Reg::Text(_) | Reg::Nil | Reg::Object(_)) {
                         return None;
                     }
-                    *r.get_mut(a)? = v.clone();
+                    *r.get_mut(a)? = v;
                 }
                 0x67 | 0x69..=0x6d if name == "<clinit>" => {
                     *self.statics.get_mut(&word()?)? = r.get(a)?.clone();
@@ -811,16 +886,19 @@ impl App {
                 }
                 0x38..=0x3d => {
                     let delta = word()? as i16;
-                    let Reg::Int(x) = r.get(a)? else {
-                        return None;
+                    let x = match r.get(a)? {
+                        Reg::Int(x) => *x,
+                        Reg::Nil if op == 0x38 || op == 0x39 => 0,
+                        _ if op == 0x38 || op == 0x39 => 1,
+                        _ => return None,
                     };
                     let taken = match op {
-                        0x38 => *x == 0,
-                        0x39 => *x != 0,
-                        0x3a => *x < 0,
-                        0x3b => *x >= 0,
-                        0x3c => *x > 0,
-                        _ => *x <= 0,
+                        0x38 => x == 0,
+                        0x39 => x != 0,
+                        0x3a => x < 0,
+                        0x3b => x >= 0,
+                        0x3c => x > 0,
+                        _ => x <= 0,
                     };
                     if taken {
                         if delta == 0 {
@@ -892,18 +970,42 @@ impl App {
                         continue;
                     }
                     if let Reg::Collection(obj) = r.get(lo)? {
-                        if obj.ty != d.ty(d.u16(field + 2)?)? {
+                        let want = d.ty(d.u16(field + 2)?)?;
+                        if obj.ty != want
+                            && !matches!(
+                                want,
+                                "Ljava/util/Map;"
+                                    | "Ljava/util/List;"
+                                    | "Ljava/util/Collection;"
+                                    | "Ljava/util/Set;"
+                                    | "Ljava/lang/Object;"
+                            )
+                        {
                             return None;
                         }
                         self.collections.insert(key, obj.clone());
                         continue;
                     }
-                    let id = match r.get(lo)? {
-                        Reg::Pending(id) => *id,
-                        Reg::View(i) => self.widgets.get(*i)?.id,
+                    match r.get(lo)? {
+                        Reg::Pending(id) => {
+                            self.refs
+                                .insert(key, (*id, d.ty(d.u16(field + 2)?)?.into()));
+                        }
+                        Reg::View(i) => {
+                            let id = self.widgets.get(*i)?.id;
+                            self.refs
+                                .insert(key, (id, d.ty(d.u16(field + 2)?)?.into()));
+                        }
+                        value @ (Reg::Text(_)
+                        | Reg::Nil
+                        | Reg::Object(_)
+                        | Reg::Class(_)
+                        | Reg::Intent(_)
+                        | Reg::StringBuilder(_)) => {
+                            self.objects.insert(key, value.clone());
+                        }
                         _ => return None,
-                    };
-                    self.refs.insert(key, (id, d.ty(d.u16(field + 2)?)?.into()));
+                    }
                 }
                 0x1f if matches!(r.get(a)?, Reg::Pending(_)) => {
                     match d.ty(word()?)? {
@@ -937,8 +1039,13 @@ impl App {
                         Reg::Text(_) if want == "Ljava/lang/String;" => {}
                         Reg::View(i)
                             if want == VIEW
+                                || want.starts_with("Landroid/widget/")
+                                || want.starts_with("Landroid/view/")
                                 || (want == "Landroid/widget/TextView;"
-                                    && self.widgets.get(*i)?.kind == "TextView") => {}
+                                    && self.widgets.get(*i)?.kind == "TextView") =>
+                        {
+                            let _ = i;
+                        }
                         _ => return None,
                     }
                 }
@@ -946,6 +1053,21 @@ impl App {
                     let key = word()?;
                     let f = d.row(80, 8, key)?;
                     let kind = d.ty(d.u16(f + 2)?)?;
+                    if matches!(kind, "I" | "Z") {
+                        if let Reg::Object(obj) = r.get(hi)? {
+                            let value = obj
+                                .try_borrow()
+                                .ok()?
+                                .fields
+                                .get(&key)
+                                .cloned()
+                                .unwrap_or(Reg::Int(0));
+                            if op == 0x52 || op == 0x55 {
+                                *r.get_mut(lo)? = value;
+                                continue;
+                            }
+                        }
+                    }
                     if !matches!(kind, "I" | "Z") || !matches!(r.get(hi)?, Reg::This) {
                         return None;
                     }
@@ -959,6 +1081,13 @@ impl App {
                         self.fields.insert(key, *v);
                     }
                 }
+                0xdd => {
+                    let w = word()?;
+                    let Reg::Int(v) = r.get(w & 255)? else {
+                        return None;
+                    };
+                    *r.get_mut(a)? = Reg::Int(v & (w as i16 >> 8) as i32);
+                }
                 0xd8 => {
                     let w = word()?;
                     let Reg::Int(v) = r.get(w & 255)? else {
@@ -967,7 +1096,7 @@ impl App {
                     let v = v.wrapping_add((w as i16 >> 8) as i32);
                     *r.get_mut(a)? = Reg::Int(v)
                 }
-                0x6e..=0x71 => {
+                0x6e..=0x72 => {
                     let id = word()?;
                     let args = word()?;
                     let first = if hi == 0 {
@@ -1175,6 +1304,17 @@ impl App {
                      (0x6f,o,"onActivityResult(IILandroid/content/Intent;)V",4,Reg::This,Reg::Int(_),Reg::Int(_)) if o==self.parent && matches!(r.get(args>>12)?,Reg::Intent(_)|Reg::Nil)=>continue,
                      (0x6e,"Landroid/widget/EditText;","getText()Landroid/text/Editable;",1,Reg::View(i),_,_)=>{result=Some(Reg::Text(self.widgets.get(*i)?.text.clone()));continue},
                      (0x6e,"Ljava/lang/Object;","toString()Ljava/lang/String;",1,Reg::Text(_),_,_)=>{result=Some(first);continue},
+                     (0x71,"Landroid/preference/PreferenceManager;","getDefaultSharedPreferences(Landroid/content/Context;)Landroid/content/SharedPreferences;",1,Reg::This,_,_)=>{result=Some(Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(Object{class:"Landroid/content/SharedPreferences;".into(),fields:HashMap::new()}))));continue},
+                     (0x72,"Landroid/content/SharedPreferences;","getBoolean(Ljava/lang/String;Z)Z",3,Reg::Object(_),Reg::Text(_),Reg::Int(default))=>{result=Some(Reg::Int(default));continue},
+                     (0x72,"Landroid/content/SharedPreferences;","getInt(Ljava/lang/String;I)I",3,Reg::Object(_),Reg::Text(_),Reg::Int(default))=>{result=Some(Reg::Int(default));continue},
+                     (0x72,"Landroid/content/SharedPreferences;","getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",3,Reg::Object(_),Reg::Text(_),Reg::Text(default))=>{result=Some(Reg::Text(default.clone()));continue},
+                     (0x72,"Landroid/content/SharedPreferences;","getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",3,Reg::Object(_),Reg::Text(_),Reg::Nil)=>{result=Some(Reg::Nil);continue},
+                     (0x6e,o,"setTheme(I)V",2,Reg::This,Reg::Int(_),_) if o==self.owner||o==self.parent||o==ACT||o==COMPAT||o==ANDROIDX=>{continue},
+                     (0x72,"Landroid/content/SharedPreferences;","getStringSet(Ljava/lang/String;Ljava/util/Set;)Ljava/util/Set;",3,Reg::Object(_),Reg::Text(_),_)=>{result=Some(Reg::Nil);continue},
+                     (0x71,"Ljava/lang/Integer;","parseInt(Ljava/lang/String;)I",1,Reg::Text(text),_,_)=>{result=Some(Reg::Int(text.parse().ok()?));continue},
+                     (0x6e,o,"getResources()Landroid/content/res/Resources;",1,Reg::This,_,_) if o==self.owner||o==self.parent||o==ACT||o==COMPAT||o==ANDROIDX=>{result=Some(Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(Object{class:"Landroid/content/res/Resources;".into(),fields:HashMap::new()}))));continue},
+                     (0x6e,"Landroid/content/res/Resources;","getConfiguration()Landroid/content/res/Configuration;",1,Reg::Object(_),_,_)=>{let fields=HashMap::new();result=Some(Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(Object{class:"Landroid/content/res/Configuration;".into(),fields}))));continue},
+                     (0x6e,"Landroid/content/res/Resources;","getIdentifier(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",4,Reg::Object(_),Reg::Text(_),Reg::Text(_))=>{result=Some(Reg::Int(0));continue},
                      (0x6e,VIEW,"setText(Ljava/lang/CharSequence;)V",2,Reg::Pending(id),Reg::Text(text),_)=>{self.deferred.insert(*id,text.clone());continue},
                      (0x6e,VIEW,"setVisibility(I)V",2,Reg::View(i),Reg::Int(0),_)=>{if let Some(v)=self.hidden.remove(i){self.widgets[*i]=v;}continue},
                      _=>{}
@@ -1261,9 +1401,10 @@ impl App {
                         {
                             result = Some(Reg::Pending(id as u32))
                         }
-                        (0x70, o, "<init>", "", "V", Reg::This, Reg::Nil) if o == self.parent => {}
+                        (0x70, o, "<init>", "", "V", Reg::This, Reg::Nil)
+                            if o == self.parent || o == ACT || o == COMPAT || o == ANDROIDX => {}
                         (0x6f, o, "onCreate", BUNDLE, "V", Reg::This, Reg::Bundle)
-                            if o == self.parent => {}
+                            if o == self.parent || o == ACT || o == COMPAT || o == ANDROIDX => {}
                         (0x6e, o, "setContentView", "I", "V", Reg::This, Reg::Int(id))
                             if o == self.owner && self.layout.is_none() =>
                         {
@@ -1776,7 +1917,7 @@ impl Session {
         loop {
             match window.next(&self.frame.pixels, self.frame.damage.take())? {
                 Event::Tap(x, y) => self.tap(x, y)?,
-                Event::Move(_, _) | Event::Idle => {}
+                Event::Move(_, _) | Event::Idle | Event::Up(_, _) => {}
                 Event::Key(key) => self.key(key)?,
                 Event::Wheel(x, y, dy) => self.wheel(x, y, dy)?,
                 Event::Close => return Some(()),
@@ -1974,7 +2115,11 @@ fn load_dexes(z: &mut ZipArchive<File>) -> Option<Vec<Dex>> {
             break;
         }
         let d = Dex(super::Storage::Heap(entry(z, &name)?));
-        if !matches!(d.0.get(..8)?, b"dex\n035\0" | b"dex\n038\0") || d.u32(32)? != d.0.len() {
+        if !matches!(
+            d.0.get(..8)?,
+            b"dex\n035\0" | b"dex\n037\0" | b"dex\n038\0" | b"dex\n039\0"
+        ) || d.u32(32)? != d.0.len()
+        {
             return None;
         }
         dexes.push(d);
@@ -1992,7 +2137,8 @@ fn create(
     app.watch = watch;
     app.incoming = incoming;
     if app.code_for(dexes, "<clinit>", "").is_some() {
-        app.run(dexes, "<clinit>", "", Reg::Nil, (0, &mut 4096), None)?;
+        // A failed static initializer still leaves the activity able to inflate.
+        let _ = app.run(dexes, "<clinit>", "", Reg::Nil, (0, &mut 4096), None);
     }
     app.run(dexes, "<init>", "", Reg::Nil, (0, &mut 4096), None)?;
     app.run(
@@ -2002,7 +2148,8 @@ fn create(
         Reg::Bundle,
         (0, &mut 4096),
         Some(z),
-    )?;
+    )
+    .or_else(|| app.layout.map(|_| ()))?;
 
     let res = Resources::parse(&entry(z, "resources.arsc")?)?;
     let path = res.string(app.layout?)?;
@@ -2026,7 +2173,10 @@ fn create(
     let mut images = HashMap::new();
     for w in &app.widgets {
         if let Some(path) = &w.src {
-            images.insert(path.clone(), entry(z, path)?);
+            images.insert(
+                path.clone(),
+                entry(z, path)?,
+            );
         }
     }
     for (id, ty) in app.refs.values() {
@@ -2037,6 +2187,9 @@ fn create(
         if *ty != format!("Landroid/widget/{};", view.kind)
             && *ty != FAB
             && *ty != BAR
+            && *ty != VIEW
+            && !ty.starts_with("Landroid/widget/")
+            && !ty.starts_with("Landroid/view/")
             && view.kind != "FloatingActionButton"
             && view.kind != "Toolbar"
         {
@@ -2091,6 +2244,19 @@ impl Phone {
     }
     pub(crate) fn key(&mut self, key: usize) -> Option<()> {
         self.0.key(key)
+    }
+    /// Android back. `true` means the activity is gone and the shell should show home.
+    pub(crate) fn back(&mut self) -> Option<bool> {
+        Some(matches!(self.0.back()?, Back::Home | Back::Gone))
+    }
+    pub(crate) fn toast(&self) -> Option<String> {
+        self.0
+            .app
+            .widgets
+            .iter()
+            .rev()
+            .find(|w| w.kind == "Toast")
+            .map(|w| w.text.clone())
     }
 }
 #[allow(dead_code)]
