@@ -63,13 +63,14 @@ extern int gw_write_usb(const char *source, const char *destination, const char 
 static NSURL *gpsAPK(void){
     return [NSBundle.mainBundle URLForResource:@"Gawai-GPS-Test" withExtension:@"apk"];
 }
-static BOOL validGPS(NSURL *url){return url && matches(url,@"8c367bf60f175c1426f402424228df3f9fcc87519e364a0210fe1fd445c0eed7");}
+#include "gps_pins.h"
+static BOOL validGPS(NSURL *url){return url && matches(url,gwGPSTestPin());}
 static NSURL *driveAPK(void){return [NSBundle.mainBundle URLForResource:@"Gawai-GPS-Drive" withExtension:@"apk"];}
-static BOOL validDrive(NSURL *url){return url && matches(url,@"afade7a42a27e8108361901aad643630982c804d36a7c8f8708e54870f55e28d");}
+static BOOL validDrive(NSURL *url){return url && matches(url,gwGPSDrivePin());}
 static NSURL *monitorAPK(void){
     return [NSBundle.mainBundle URLForResource:@"Gawai-GPS-Monitor" withExtension:@"apk"];
 }
-static BOOL validMonitor(NSURL *url){return url && matches(url,@"f1199d72fb877ffc96eb3db6d6c88ad9ad6281b63228eef5f7815499c8245b22");}
+static BOOL validMonitor(NSURL *url){return url && matches(url,gwGPSMonitorPin());}
 
 static NSURL *asset(NSString *name);
 static NSPipe *serialPipe;
@@ -298,17 +299,22 @@ static NSUserDefaults *prefs(void){return NSUserDefaults.standardUserDefaults;}
 
 // Use physical values rather than UI indices so older boolean settings stay valid.
 typedef struct { NSInteger width, memoryMiB, cores; } GWProfile;
-static const NSInteger widths[]={360,432,540}, memories[]={2048,2560,3072};
-static NSInteger indexOfValue(const NSInteger *choices, NSInteger value){
-    for(NSInteger i=0;i<3;i++)if(choices[i]==value)return i;
-    return 1;
+static const NSInteger widths[]={360,432,540}, memories[]={1024,1536,2048,2560,3072};
+static const NSInteger widthCount=sizeof(widths)/sizeof(widths[0]), memoryCount=sizeof(memories)/sizeof(memories[0]);
+static NSInteger widthIndex(NSInteger value){
+    for(NSInteger i=0;i<widthCount;i++)if(widths[i]==value)return i;
+    return 1; // 432
+}
+static NSInteger memoryIndex(NSInteger value){
+    for(NSInteger i=0;i<memoryCount;i++)if(memories[i]==value)return i;
+    return 3; // 2560 MiB
 }
 static GWProfile selectedProfile(void){
     NSUserDefaults *p=prefs();
     if([p boolForKey:@"EcoProfile"]) return (GWProfile){360,2048,2};
     NSInteger width=[p objectForKey:@"DisplayWidth"]?[p integerForKey:@"DisplayWidth"]:([p boolForKey:@"Detail"]?540:432);
     NSInteger memory=[p objectForKey:@"MemoryMiB"]?[p integerForKey:@"MemoryMiB"]:([p boolForKey:@"ExtraRAM"]?3072:2560);
-    return (GWProfile){widths[indexOfValue(widths,width)],memories[indexOfValue(memories,memory)],
+    return (GWProfile){widths[widthIndex(width)],memories[memoryIndex(memory)],
         ([p boolForKey:@"ExtraCore"] && VZVirtualMachineConfiguration.maximumAllowedCPUCount>=3)?3:2};
 }
 static NSString *describeProfile(GWProfile p){
@@ -713,11 +719,11 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     NSView *root=self.panel.contentView;
     NSSegmentedControl *cores=[root viewWithTag:703], *display=[root viewWithTag:704], *memory=[root viewWithTag:710];
     cores.selectedSegment=next.cores-2;
-    display.selectedSegment=indexOfValue(widths,next.width);
-    memory.selectedSegment=indexOfValue(memories,next.memoryMiB);
+    display.selectedSegment=widthIndex(next.width);
+    memory.selectedSegment=memoryIndex(next.memoryMiB);
     NSTextField *summary=[root viewWithTag:716];
     summary.stringValue=[@"Saat dibuka lagi:  " stringByAppendingString:describeProfile(next)];
-    summary.textColor=next.width==360 || next.memoryMiB==2048?NSColor.systemOrangeColor:NSColor.secondaryLabelColor;
+    summary.textColor=next.width==360 || next.memoryMiB<=2048?NSColor.systemOrangeColor:NSColor.secondaryLabelColor;
 }
 - (void)restoreProfile:(id)sender {
     (void)sender;
@@ -727,10 +733,10 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
 - (void)option:(NSControl *)control {
     if([control isKindOfClass:NSSegmentedControl.class]){
         NSInteger i=((NSSegmentedControl *)control).selectedSegment;
-        if(i<0 || i>2)return;
+        if(i<0 || i>=((NSSegmentedControl *)control).segmentCount)return;
         if(control.tag==703)[prefs() setBool:i==1 forKey:@"ExtraCore"];
-        else if(control.tag==704)[prefs() setInteger:widths[i] forKey:@"DisplayWidth"];
-        else if(control.tag==710)[prefs() setInteger:memories[i] forKey:@"MemoryMiB"];
+        else if(control.tag==704 && i<widthCount)[prefs() setInteger:widths[i] forKey:@"DisplayWidth"];
+        else if(control.tag==710 && i<memoryCount)[prefs() setInteger:memories[i] forKey:@"MemoryMiB"];
         [self refreshProfile];
     }else{
         BOOL on=((NSButton *)control).state==NSControlStateValueOn;
@@ -772,7 +778,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     text([@"Aktif:  " stringByAppendingString:describeProfile(self.activeProfile)],22,630,12);
     NSArray *keys=@[@"ExtraCore",@"DisplayWidth",@"MemoryMiB"];
     NSArray *titles=@[@"Prosesor",@"Layar",@"Memori"];
-    NSArray *choices=@[@[@"2 inti",@"3 inti"],@[@"360 × 640",@"432 × 768",@"540 × 960"],@[@"2 GiB",@"2,5 GiB",@"3 GiB"]];
+    NSArray *choices=@[@[@"2 inti",@"3 inti"],@[@"360 × 640",@"432 × 768",@"540 × 960"],@[@"1 GiB",@"1,5 GiB",@"2 GiB",@"2,5 GiB",@"3 GiB"]];
     for(NSInteger i=0;i<3;i++){
         CGFloat y=586-i*38;text(titles[i],22,y+6,13);
         NSSegmentedControl *s=[NSSegmentedControl segmentedControlWithLabels:choices[i] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(option:)];
@@ -783,7 +789,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     NSTextField *summary=[NSTextField labelWithString:@""];
     summary.tag=716;summary.frame=NSMakeRect(22,481,413,20);summary.font=[NSFont systemFontOfSize:13];
     [root addSubview:summary];[self refreshProfile];
-    text(@"Eksperimental: 360 × 640 dan 2 GiB. Aplikasi bisa lebih sering dimuat ulang.",22,458,11);
+    text(@"Eksperimental: 360 × 640 atau RAM ≤ 2 GiB. Aplikasi bisa dimuat ulang.",22,458,11);
     NSBox *division=[NSBox new];division.boxType=NSBoxSeparator;division.frame=NSMakeRect(22,442,414,1);[root addSubview:division];
     text(@"Lanjutan",22,411,16);
     NSArray *names=@[@"Jeda mesin saat jendela diminimalkan",@"Kirim tombol sistem ke Android",@"Gunakan roda mouse untuk volume"];
@@ -1254,8 +1260,8 @@ static BOOL validMedia(void){
 }
 static int bootPhone(BOOL check,GWProfile profile){
     if(!check && !intelGuestSupported())return 71;
-    if(profile.width!=widths[indexOfValue(widths,profile.width)] ||
-       profile.memoryMiB!=memories[indexOfValue(memories,profile.memoryMiB)] ||
+    if(profile.width!=widths[widthIndex(profile.width)] ||
+       profile.memoryMiB!=memories[memoryIndex(profile.memoryMiB)] ||
        profile.cores<2 || profile.cores>3 || (NSUInteger)profile.cores>VZVirtualMachineConfiguration.maximumAllowedCPUCount)return 64;
     umask(0077);
     NSURL *folder=asset(@"preview5");
@@ -1412,7 +1418,7 @@ int main(int argc,char **argv){@autoreleasepool {
     if(argc==2 && !strcmp(argv[1],"--check-profiles")){
         if(!validMedia())return 65;
         unsigned int count=0;
-        for(NSInteger i=0;i<3;i++)for(NSInteger j=0;j<3;j++)for(NSInteger k=2;k<=3;k++){@autoreleasepool{
+        for(NSInteger i=0;i<widthCount;i++)for(NSInteger j=0;j<memoryCount;j++)for(NSInteger k=2;k<=3;k++){@autoreleasepool{
             if((NSUInteger)k>VZVirtualMachineConfiguration.maximumAllowedCPUCount)continue;
             int status=bootPhone(YES,(GWProfile){widths[i],memories[j],k});
             if(status)return status;

@@ -211,20 +211,26 @@ int main(void){@autoreleasepool{
     NSCAssert([prefsPanel.contentView viewWithTag:703] && [prefsPanel.contentView viewWithTag:704],@"missing CPU or resolution");
     NSSegmentedControl *resolution=[prefsPanel.contentView viewWithTag:704];
     NSSegmentedControl *ram=[prefsPanel.contentView viewWithTag:710];
-    if(resolution.segmentCount!=3 || ram.segmentCount!=3){fprintf(stderr,"missing low resolution or memory segment\n");return 14;}
-    NSCAssert([[resolution labelForSegment:0] containsString:@"360"] && [[ram labelForSegment:0] isEqualToString:@"2 GiB"],@"wrong low profile");
-    NSCAssert(resolution.selectedSegment==1 && ram.selectedSegment==1,@"legacy defaults changed");
+    if(resolution.segmentCount!=3 || ram.segmentCount!=5){fprintf(stderr,"missing low resolution or memory segment\n");return 14;}
+    NSCAssert([[resolution labelForSegment:0] containsString:@"360"],@"wrong low profile");
+    NSCAssert(resolution.selectedSegment==1 && ram.selectedSegment==3,@"legacy defaults changed");
     NSTextField *summary=[prefsPanel.contentView viewWithTag:716];
     NSCAssert([summary.stringValue containsString:@"432"] && [summary.stringValue containsString:@"2560"],@"no session summary");
     resolution.selectedSegment=0;[resolution sendAction:resolution.action to:resolution.target];
     NSCAssert([summary.stringValue containsString:@"360"] && [summary.stringValue containsString:@"2560"],@"display changed RAM");
-    ram.selectedSegment=0;[ram sendAction:ram.action to:ram.target];
-    NSCAssert([summary.stringValue containsString:@"360"] && [summary.stringValue containsString:@"2048"],@"RAM change not shown");
+    NSArray *labels=@[@"1 GiB",@"1,5 GiB",@"2 GiB",@"2,5 GiB",@"3 GiB"];
+    for(NSInteger i=4;i>=0;i--){
+        NSInteger mib=1024+512*i;
+        NSCAssert([[ram labelForSegment:i] isEqualToString:labels[i]],@"wrong RAM label");
+        ram.selectedSegment=i;[ram sendAction:ram.action to:ram.target];
+        NSCAssert(selectedProfile().memoryMiB==mib && selectedProfile().width==360 && ram.selectedSegment==i,@"RAM selection mismatch");
+        NSCAssert([summary.stringValue containsString:@(mib).stringValue],@"RAM change not shown");
+    }
     [prefsPanel close];n.panel=nil;act(n,panel,nil);prefsPanel=n.panel;
     ram=[prefsPanel.contentView viewWithTag:710];resolution=[prefsPanel.contentView viewWithTag:704];
-    NSCAssert(resolution.selectedSegment==0 && ram.selectedSegment==0,@"light selection lost");
+    NSCAssert(resolution.selectedSegment==0 && ram.selectedSegment==0 && selectedProfile().memoryMiB==1024,@"light selection lost");
     NSButton *reset=[prefsPanel.contentView viewWithTag:715];[reset performClick:nil];
-    NSCAssert(reset && resolution.selectedSegment==1 && ram.selectedSegment==1,@"reset did not restore default");
+    NSCAssert(reset && resolution.selectedSegment==1 && ram.selectedSegment==3,@"reset did not restore default");
     [prefs() setBool:YES forKey:@"ExtraRAM"];[prefs() setBool:YES forKey:@"Detail"];
     NSCAssert(selectedProfile().memoryMiB==3072 && selectedProfile().width==540,@"legacy profile mismatch");
     [prefs() setInteger:-1 forKey:@"MemoryMiB"];[prefs() setInteger:555 forKey:@"DisplayWidth"];
