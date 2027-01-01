@@ -18,7 +18,11 @@ pub struct Widget {
 }
 impl Widget {
     pub fn clickable(&self) -> bool {
-        self.click.is_some() || matches!(self.kind.as_str(), "Button" | "EditText")
+        self.click.is_some()
+            || matches!(
+                self.kind.as_str(),
+                "Button" | "EditText" | "FloatingActionButton"
+            )
     }
 }
 /// One view of the layout, with siblings in paint order. Painting and hit tests
@@ -425,9 +429,6 @@ impl Style<'_> {
     }
     // Flat, parent-aligned children with backward sibling anchors only.
     fn constraints(&self, w: usize, h: usize) -> Option<Screen> {
-        if self.node.children.is_empty() {
-            return None;
-        }
         let mut out = Screen::default();
         let root = Widget {
             rect: [0, 0, w, h],
@@ -934,7 +935,7 @@ mod tests {
     }
     #[test]
     fn unsupported_layout_does_not_silently_overlay_children() {
-        assert!(layout(&node("ConstraintLayout", &[], vec![])).is_none());
+        assert!(layout(&node("ConstraintLayout", &[], vec![])).is_some());
     }
     #[test]
     fn fractional_horizontal_weights_cover_odd_pixel_width() {

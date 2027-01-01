@@ -14,7 +14,9 @@ pub use win32::Window;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     Tap(usize, usize),
-    /// Printable ASCII, or 8 for backspace.
+    /// Unicode scalar, 8 for backspace, or 13 for return.
     Key(usize),
+    /// Pointer position and vertical wheel delta in pixels.
+    Wheel(usize, usize, i32),
     Close,
 }

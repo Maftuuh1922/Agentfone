@@ -14,13 +14,21 @@ cat >settings.gradle <<'EOF'
 pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
 dependencyResolutionManagement { repositories { google(); mavenCentral() } }
 rootProject.name = 'compat'
-include 'RecyclerView','DroidCafe','TwoActivities','DialogForAlert'
+include 'RecyclerView','ArrayList','DroidCafe','TwoActivities','DialogForAlert'
 EOF
 printf 'android.nonFinalResIds=false\n' >gradle.properties
 for project in RecyclerView DroidCafe TwoActivities DialogForAlert; do
     mkdir -p "$project/src"
     cp -R "../$project/app/src/main" "$project/src/main"
+done
+mkdir -p ArrayList/src
+cp -R RecyclerView/src/main ArrayList/src/main
+# Same screens as RecyclerView, with the other platform list class.
+find ArrayList/src/main -name '*.java' -exec sed -i 's/java.util.LinkedList/java.util.ArrayList/g; s/LinkedList/ArrayList/g; s/addLast(/add(/g' {} +
+for project in RecyclerView ArrayList DroidCafe TwoActivities DialogForAlert; do
+    mkdir -p "$project/src"
     pkg=$(printf '%s' "$project" | tr '[:upper:]' '[:lower:]')
+    if [ "$project" = ArrayList ]; then pkg=recyclerview; fi
     cat >"$project/build.gradle" <<EOF
 plugins { id 'com.android.application' version '8.11.1' }
 android {
@@ -33,7 +41,7 @@ dependencies {
  implementation 'com.android.support.constraint:constraint-layout:1.1.2'
 EOF
     case "$project" in
-        RecyclerView|DroidCafe) printf "%s\n" " implementation 'com.android.support:design:27.1.1'" >>"$project/build.gradle";;
+        RecyclerView|ArrayList|DroidCafe) printf "%s\n" " implementation 'com.android.support:design:27.1.1'" >>"$project/build.gradle";;
     esac
     printf '}\n' >>"$project/build.gradle"
 done

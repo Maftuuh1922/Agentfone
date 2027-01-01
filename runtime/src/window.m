@@ -17,10 +17,19 @@ static void releasePixels(void *info, const void *data, size_t size) {
 
 @property BOOL pending;
 @property NSPoint press;
+@property NSInteger wheel;
 @end
 @implementation PhoneCanvas
 - (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
+- (void)scrollWheel:(NSEvent *)event {
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    if (NSPointInRect(point, self.bounds)) {
+        self.press = point;
+        self.pending = YES;
+        self.wheel = event.scrollingDeltaY > 0 ? -48 : 48;
+    }
+}
 - (void)mouseDown:(NSEvent *)event {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     if (NSPointInRect(point, self.bounds)) {
@@ -90,8 +99,9 @@ int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
                     untilDate:NSDate.distantFuture inMode:NSDefaultRunLoopMode dequeue:YES];
                 if (event && event.type == NSEventTypeKeyDown && event.window == window &&
                     !(event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) &&
-                    event.characters.length == 1) {
-                    *x = [event.characters characterAtIndex:0];
+                    event.characters.length >= 1) {
+                    unichar unit = [event.characters characterAtIndex:0];
+                    *x = unit == '\r' ? 13 : unit;
                     return 2;
                 }
                 if (event) [NSApp sendEvent:event];
@@ -100,6 +110,12 @@ int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
                     view.pending = NO;
                     *x = (size_t)view.press.x;
                     *y = (size_t)view.press.y;
+                    if (view.wheel != 0) {
+                        NSInteger delta = view.wheel;
+                        view.wheel = 0;
+                        *x = (size_t)delta;
+                        return 3;
+                    }
                     return 1;
                 }
             }

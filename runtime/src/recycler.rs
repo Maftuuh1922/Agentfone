@@ -1,11 +1,11 @@
 //! Host lowering for one straight-line support-v7 adapter pattern. Reject other bodies.
 use super::*;
 use std::rc::Rc;
-const LIST: &str = "Ljava/util/LinkedList;";
+const LINKED: &str = "Ljava/util/LinkedList;";
+const ARRAY: &str = "Ljava/util/ArrayList;";
 const INFLATER: &str = "Landroid/view/LayoutInflater;";
 const BASE: &str = "Landroid/support/v7/widget/RecyclerView$Adapter;";
 const HOLDER: &str = "Landroid/support/v7/widget/RecyclerView$ViewHolder;";
-const INIT: &str = "<init>(Landroid/content/Context;Ljava/util/LinkedList;)V";
 
 struct Bodies<'a> {
     dex: &'a Dex,
@@ -78,15 +78,20 @@ pub(super) struct Adapter {
     items: Rc<crate::boot::Instance>,
     row: u32,
     text: u32,
+    pub holder: String,
 }
 impl Adapter {
+    pub fn items(&self) -> &Rc<crate::boot::Instance> {
+        &self.items
+    }
     pub fn bind(d: &Dex, owner: &str, items: Rc<crate::boot::Instance>) -> Option<Self> {
-        if items.ty != LIST {
+        let list = items.ty.as_str();
+        if list != LINKED && list != ARRAY {
             return None;
         }
         let a = Bodies::load(d, owner, BASE)?;
         let init = a.body(
-            INIT,
+            &format!("<init>(Landroid/content/Context;{list})V"),
             3,
             &[
                 0x1070, ANY, 0, 0x1071, ANY, 1, 0x10c, 0x15b, ANY, 0x25b, ANY, 0xe,
@@ -100,13 +105,13 @@ impl Adapter {
             "from(Landroid/content/Context;)Landroid/view/LayoutInflater;",
         )?;
         a.field(init[8], INFLATER)?;
-        a.field(init[10], LIST)?;
+        a.field(init[10], list)?;
         let count = a.body(
             "getItemCount()I",
             2,
             &[0x1054, init[10], 0x106e, ANY, 0, 0xa, 0xf],
         )?;
-        call(d, count[3], LIST, "size()I")?;
+        call(d, count[3], list, "size()I")?;
         let bridge = a.body(
             &format!("onBindViewHolder({HOLDER}I)V"),
             3,
@@ -123,7 +128,7 @@ impl Adapter {
                 0x32, 0xe,
             ],
         )?;
-        call(d, bind[3], LIST, "get(I)Ljava/lang/Object;")?;
+        call(d, bind[3], list, "get(I)Ljava/lang/Object;")?;
         if d.ty(bind[7])? != "Ljava/lang/String;" {
             return None;
         }
@@ -179,6 +184,7 @@ impl Adapter {
             items,
             row: (create[3] | create[4] << 16) as u32,
             text: (view[6] | view[7] << 16) as u32,
+            holder: holder.into(),
         })
     }
     pub fn rows(&self, res: &Resources, z: &mut ZipArchive<File>) -> Option<Vec<Widget>> {
@@ -190,12 +196,10 @@ impl Adapter {
         if label.name != "TextView" || label.attrs.get("id") != Some(&Value::Ref(self.text)) {
             return None;
         }
-        // Fixed host style; only bind the initial viewport. No click or scrolling yet.
         let items = self.items.strings.try_borrow().ok()?;
         Some(
             items
                 .iter()
-                .take((H - 56) / 48)
                 .enumerate()
                 .map(|(i, text)| Widget {
                     kind: "TextView".into(),
@@ -205,7 +209,7 @@ impl Adapter {
                     color: 0xff192b40,
                     background: Some(if i % 2 == 0 { 0xfff0f4fa } else { 0xffffffff }),
                     text: text.clone(),
-                    click: None,
+                    click: Some("row".into()),
                     src: None,
                 })
                 .collect(),

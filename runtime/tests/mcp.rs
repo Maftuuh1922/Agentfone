@@ -750,6 +750,103 @@ fn replacing_an_installed_apk_drops_the_running_session() {
     let _ = std::fs::remove_file(&bad);
 }
 
+#[test]
+#[ignore = "requires real API 37 framework and DIALOG_APK from compat.sh"]
+fn dialog_buttons_run_their_listeners() {
+    let apk = std::env::var_os("DIALOG_APK").unwrap();
+    let mut phone = Client::start(Path::new(&apk));
+    let button = phone.view("id", "button");
+    phone.tap(&button);
+    let ok = phone.view("text", "OK");
+    phone.tap(&ok);
+    assert_eq!(phone.view("text", "Pressed OK")["text"], "Pressed OK");
+    assert!(phone
+        .roots()
+        .iter()
+        .all(|root| find(root, "text", "OK").is_none()));
+    phone.tap(&button);
+    let cancel = phone.view("text", "Cancel");
+    phone.tap(&cancel);
+    assert_eq!(
+        phone.view("text", "Pressed Cancel")["text"],
+        "Pressed Cancel"
+    );
+    phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and DROID_APK from compat.sh"]
+fn droidcafe_fab_opens_the_order_screen() {
+    let apk = std::env::var_os("DROID_APK").unwrap();
+    let mut phone = Client::start(Path::new(&apk));
+    let fab = phone.view("id", "fab");
+    assert_eq!(fab["class"], "FloatingActionButton");
+    assert_eq!(fab["clickable"], true);
+    phone.tap(&fab);
+    assert_eq!(phone.roots()[0]["class"], "ConstraintLayout");
+    phone.press("back");
+    assert_eq!(phone.view("id", "fab")["class"], "FloatingActionButton");
+    phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework, PHONE_BOOT and RECYCLER_APK from compat.sh"]
+fn recycler_scrolls_and_rows_run_their_clicks() {
+    let apk = std::env::var_os("RECYCLER_APK").unwrap();
+    let mut phone = Client::start(Path::new(&apk));
+    assert_eq!(phone.view("text", "Word 0")["clickable"], true);
+    phone.call(
+        "scroll",
+        json!({"direction": "down", "amount": 240, "x": 180, "y": 300}),
+    );
+    let row = phone.view("text", "Word 6");
+    phone.tap(&row);
+    assert_eq!(
+        phone.view("text", "Clicked! Word 6")["text"],
+        "Clicked! Word 6"
+    );
+    let fab = phone.view("id", "fab");
+    phone.tap(&fab);
+    assert_eq!(phone.view("text", "+ Word 20")["text"], "+ Word 20");
+    phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework, PHONE_BOOT and ARRAY_APK from compat.sh"]
+fn arraylist_adapter_fills_the_same_list() {
+    let apk = std::env::var_os("ARRAY_APK").unwrap();
+    let mut phone = Client::start(Path::new(&apk));
+    assert_eq!(phone.view("text", "Word 0")["text"], "Word 0");
+    let row = phone.view("text", "Word 1");
+    phone.tap(&row);
+    assert_eq!(
+        phone.view("text", "Clicked! Word 1")["text"],
+        "Clicked! Word 1"
+    );
+    phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and TWO_APK from compat.sh"]
+fn type_text_keeps_utf8_and_a_newline() {
+    let apk = std::env::var_os("TWO_APK").unwrap();
+    let mut phone = Client::start(Path::new(&apk));
+    let field = phone.view("id", "editText_main");
+    phone.tap(&field);
+    let typed = phone.call("type_text", json!({"text": "café\nnext"}));
+    assert_eq!(typed["focused"]["text"], "café\nnext");
+    phone.close();
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and the multi-dex fixture from multidex.sh"]
+fn second_dex_supplies_the_screen_text() {
+    let apk = swap_apk("MULTI_APK", "multidex.apk");
+    let mut phone = Client::start(&apk);
+    assert_eq!(phone.view("id", "status")["text"], "from classes2");
+    phone.close();
+}
+
 fn swap_apk(variable: &str, name: &str) -> std::path::PathBuf {
     std::env::var_os(variable)
         .map(Into::into)
