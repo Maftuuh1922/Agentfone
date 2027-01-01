@@ -140,12 +140,42 @@ fn vm_install_resumes_and_rejects_a_bad_digest() {
     let digest = sha256_hex(&payload);
     let manifest_path = dir.join("vm-manifest.json");
     let sig_path = dir.join("vm-manifest.json.sig");
-    let names = [
-        "x86_64/vda.img",
-        "x86_64/vdb.img",
-        "x86_64/efi_vars.fd",
-        "x86_64/READY",
-    ];
+    let (host, names): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        (
+            if cfg!(target_arch = "aarch64") {
+                "mac-arm64"
+            } else {
+                "mac-x86_64"
+            },
+            &[
+                "kernel",
+                "preview5/seed.img",
+                "preview5/driver.img",
+                "preview5/phone-init-v1.img",
+                "preview5/phone-vz-v3.iso",
+            ],
+        )
+    } else if cfg!(target_os = "windows") {
+        (
+            "windows-x86_64",
+            &[
+                "x86_64/vda.img",
+                "x86_64/vdb.img",
+                "x86_64/efi_vars.fd",
+                "x86_64/READY",
+            ],
+        )
+    } else {
+        (
+            "linux-x86_64",
+            &[
+                "x86_64/vda.img",
+                "x86_64/vdb.img",
+                "x86_64/efi_vars.fd",
+                "x86_64/READY",
+            ],
+        )
+    };
     let file_json = |base: &str| {
         names
             .iter()
@@ -166,32 +196,32 @@ fn vm_install_resumes_and_rejects_a_bad_digest() {
     let base = format!("http://127.0.0.1:{port}");
     let files_json = file_json(&base);
     let manifest = format!(
-        "{{\"format\":2,\"version\":\"test-1\",\"hosts\":{{\"linux-x86_64\":{{\"files\":[{files_json}]}}}}}}"
+        "{{\"format\":2,\"version\":\"test-1\",\"hosts\":{{\"{host}\":{{\"files\":[{files_json}]}}}}}}"
     );
     fs::write(&manifest_path, manifest.as_bytes()).unwrap();
     sign(&manifest_path, &key, &sig_path);
-    let server = serve(vec![
-        ("vm-manifest.json".into(), manifest.into_bytes()),
+    let mut served = vec![
+        ("vm-manifest.json".into(), manifest.clone().into_bytes()),
         ("vm-manifest.json.sig".into(), fs::read(&sig_path).unwrap()),
-        ("part-0".into(), payload.clone()),
-        ("part-1".into(), payload.clone()),
-        ("part-2".into(), payload.clone()),
-        ("part-3".into(), payload.clone()),
-    ]);
+    ];
+    for index in 0..names.len() {
+        served.push((format!("part-{index}"), payload.clone()));
+    }
+    let server = serve(served);
     let files_json = file_json(&server.base);
     let manifest = format!(
-        "{{\"format\":2,\"version\":\"test-1\",\"hosts\":{{\"linux-x86_64\":{{\"files\":[{files_json}]}}}}}}"
+        "{{\"format\":2,\"version\":\"test-1\",\"hosts\":{{\"{host}\":{{\"files\":[{files_json}]}}}}}}"
     );
     fs::write(&manifest_path, manifest.as_bytes()).unwrap();
     sign(&manifest_path, &key, &sig_path);
-    let server = serve(vec![
-        ("vm-manifest.json".into(), manifest.into_bytes()),
+    let mut served = vec![
+        ("vm-manifest.json".into(), manifest.clone().into_bytes()),
         ("vm-manifest.json.sig".into(), fs::read(&sig_path).unwrap()),
-        ("part-0".into(), payload.clone()),
-        ("part-1".into(), payload.clone()),
-        ("part-2".into(), payload.clone()),
-        ("part-3".into(), payload.clone()),
-    ]);
+    ];
+    for index in 0..names.len() {
+        served.push((format!("part-{index}"), payload.clone()));
+    }
+    let server = serve(served);
 
     let home = dir.join("home");
     fs::create_dir_all(home.join(".agentfone/vm/test-1")).unwrap();
@@ -216,10 +246,15 @@ fn vm_install_resumes_and_rejects_a_bad_digest() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let image = home.join(".agentfone/vm/test-1/x86_64/vda.img");
+    let image = home.join(".agentfone/vm/test-1").join(names[0]);
     assert_eq!(fs::read(&image).unwrap(), payload);
     assert!(home.join(".agentfone/vm/test-1/SHA256SUMS").is_file());
-    assert!(home.join(".agentfone/vm/test-1/x86_64/READY").is_file());
+    for name in names {
+        assert!(
+            home.join(".agentfone/vm/test-1").join(name).is_file(),
+            "{name}"
+        );
+    }
 
     let status = Command::new(env!("CARGO_BIN_EXE_agentfone"))
         .env("HOME", &home)
@@ -237,11 +272,14 @@ fn vm_install_resumes_and_rejects_a_bad_digest() {
         .replace(&digest, &"0".repeat(64));
     fs::write(&manifest_path, bad.as_bytes()).unwrap();
     sign(&manifest_path, &key, &sig_path);
-    let bad_server = serve(vec![
+    let mut bad_files = vec![
         ("vm-manifest.json".into(), bad.into_bytes()),
         ("vm-manifest.json.sig".into(), fs::read(&sig_path).unwrap()),
-        ("image.part".into(), payload.clone()),
-    ]);
+    ];
+    for index in 0..names.len() {
+        bad_files.push((format!("part-{index}"), payload.clone()));
+    }
+    let bad_server = serve(bad_files);
     let home2 = dir.join("home2");
     fs::create_dir_all(&home2).unwrap();
     let bad_out = Command::new(env!("CARGO_BIN_EXE_agentfone"))

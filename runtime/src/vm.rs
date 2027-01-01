@@ -67,6 +67,7 @@ pub fn required_files() -> &'static [&'static str] {
             "preview5/phone-init-v1.img",
             "preview5/phone-vz-v3.iso",
         ],
+        "linux-arm64" => &["arm64/vda.img"],
         _ => &[
             "x86_64/vda.img",
             "x86_64/vdb.img",
