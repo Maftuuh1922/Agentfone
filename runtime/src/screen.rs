@@ -61,8 +61,13 @@ impl Frame {
             #[cfg(feature = "heap-profile")]
             crate::heap_phase("parsed-font");
         }
-        self.glyphs
-            .insert(key, self.font.as_ref()?.rasterize(a, size));
+        let font = self.font.as_ref()?;
+        let drawn = if a != '\u{fffd}' && font.lookup_glyph_index(a) == 0 {
+            '\u{fffd}'
+        } else {
+            a
+        };
+        self.glyphs.insert(key, font.rasterize(drawn, size));
         Some(())
     }
     fn rect(&mut self, port: &Port, rect: [usize; 4], color: u32) {
@@ -234,10 +239,28 @@ impl Frame {
             if v.kind == "EditText" {
                 self.rect(port, [x, y + h - 1, w, 1], 0x395474)
             }
+            let size = v.size.clamp(1., 128.);
+            if v.kind == "EditText" && v.text.contains('\n') {
+                for (row, line) in v.text.split('\n').enumerate() {
+                    if row * 18 >= h {
+                        break;
+                    }
+                    for a in line.chars() {
+                        self.ensure_glyph(a, size)?;
+                    }
+                    self.text(
+                        port,
+                        line,
+                        size,
+                        [x, y + row * 18, w, 18.min(h.saturating_sub(row * 18))],
+                        v.color & 0xffffff,
+                    );
+                }
+                continue;
+            }
             if let Some(path) = &v.src {
                 self.image(port, images.get(path)?, v.rect)?;
             }
-            let size = v.size.clamp(1., 128.);
             // Keep printable glyphs at the default input/alert size. Avoid
             // parsing a whole font for each previously unseen key.
             if size == 14. && matches!(v.kind.as_str(), "EditText" | "Button") {

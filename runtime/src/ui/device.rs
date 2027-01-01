@@ -257,7 +257,7 @@ impl Device {
                 let app = &running.session.app;
                 self.crash_code = app.watch.code(true);
                 self.crash_logs = app.watch.logs().to_vec();
-                self.crash_state = app.watch.state(&running.session.dex, &app.fields);
+                self.crash_state = app.watch.state(&running.session.dexes[0], &app.fields);
             }
             self.running = None;
             self.home = true;
@@ -290,7 +290,7 @@ impl Device {
             let app = &running.session.app;
             (
                 app.watch.code(false),
-                app.watch.state(&running.session.dex, &app.fields),
+                app.watch.state(&running.session.dexes[0], &app.fields),
                 app.watch.logs().to_vec(),
                 app.watch.truncated(),
             )
@@ -785,7 +785,7 @@ impl mcp::Phone for Device {
         let Some(field) = session.focus else {
             return refuse(NO_FOCUS);
         };
-        if session.app.widgets[field].text.len() + text.len() > FIELD {
+        if session.app.widgets[field].text.chars().count() + text.chars().count() > FIELD {
             return refuse(format!("A text field holds at most {FIELD} characters"));
         }
         self.act(|s| {

@@ -106,7 +106,7 @@ A tap is a touch down and up on the same pixel. There is no multi-touch.
 
 Takes `text` and adds it at the end of the focused field. Returns that view as `focused`. Tap a field first to give it focus.
 
-Only printable ASCII is accepted, and a field holds at most 128 characters. Text that breaks either rule is rejected as a whole, so text is never partly typed. There is no cursor movement or selection; use `backspace` to correct text.
+UTF-8 is accepted, including a newline. Other control characters are rejected, and a field holds at most 128 characters. Text that breaks either rule is rejected as a whole, so text is never partly typed. There is no cursor movement or selection; use `backspace` to correct text.
 
 ### press_key
 
@@ -216,13 +216,16 @@ Unit tests in `mcp.rs` and `layout.rs` cover both protocol generations, malforme
 
 - CourtCounter: listed, launched, and its Team A score found inside the column of that team. Tapping "+3 Points" changes the score from 0 to 3 and changes the screenshot. The score survives `back` and `home`. Reset restores the first screenshot exactly.
 - TwoActivities: text is typed, corrected and sent to the second screen. `back` cancels that screen, and a second attempt returns a reply. Switching apps starts the other one fresh.
-- DialogForAlert: `back` closes the dialog first and leaves the app only when pressed again.
+- DialogForAlert: `back` closes the dialog first and leaves the app only when pressed again. OK and Cancel run the app listeners and show the matching toast.
+- DroidCafe: the FAB opens OrderActivity, and `back` returns to the menu.
+- RecyclerView and the ArrayList copy: the list scrolls, a row click marks that word, and the FAB adds a word.
+- TwoActivities: `type_text` keeps `café` and a newline.
+- Multi-dex fixture (`runtime/multidex`, built by `multidex.sh`): the launcher text comes from `classes2.dex`.
 - Gestures fixture (`runtime/gestures`, built by `xml.sh`): a long press that returns true does not click, a long press that returns false still clicks, a swipe is delivered as touch events, and `scroll` moves a `ScrollView`, a `ListView` and a `HorizontalScrollView`. The first `back` runs the app override and stays; the second calls `super` and leaves.
 - Deterministic runs of CourtCounter, TwoActivities and DialogForAlert match byte for byte. Rewind restores an earlier CourtCounter screen. The crash fixture (`runtime/crash`) stops on a tap, and `rewind_to_crash` restores the screen from before that tap.
 - `tap_element`, `wait_for`, snapshots, `stop_app`, `reload`, `phone_stop` and `build_and_run` are covered with CourtCounter.
 
 ## Next steps
 
-1. Multi-line fields and text beyond ASCII.
-2. One app shared by a window and MCP.
-3. Lists filled by an adapter, and a fling after a swipe.
+1. One app shared by a window and MCP.
+2. A fling after a swipe.

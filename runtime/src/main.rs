@@ -48,6 +48,10 @@ impl std::ops::Deref for Storage {
         }
     }
 }
+/// DEX string bytes that are valid UTF-8, including non-ASCII text.
+fn mutf8(bytes: &[u8]) -> Option<&str> {
+    std::str::from_utf8(bytes).ok()
+}
 struct Dex(Storage);
 #[cfg(test)]
 thread_local! { static DECODES:std::cell::Cell<usize>=const {std::cell::Cell::new(0)}; }
@@ -116,10 +120,7 @@ impl Dex {
             return None;
         }
         let s = self.0.get(p..p + n)?;
-        if !s.iter().all(|b| (32..127).contains(b)) {
-            return None;
-        }
-        std::str::from_utf8(s).ok()
+        mutf8(s)
     }
     // Compare only the prefix required for an ASCII query. In DEX MUTF-8,
     // encoded NUL sorts before ASCII; non-ASCII code units sort after it.

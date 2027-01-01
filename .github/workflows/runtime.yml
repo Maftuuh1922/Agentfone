@@ -102,9 +102,15 @@ jobs:
           unzip -q x86_64-37.0_r06.zip x86_64/system.img
           rm x86_64-37.0_r06.zip
           debugfs -R 'dump /system/framework/framework.jar framework.jar' 'x86_64/system.img?offset=3145728'
+          debugfs -R 'dump /system/apex/com.android.art.apex art.apex' 'x86_64/system.img?offset=3145728'
           rm x86_64/system.img
           echo '794ee9ee8f81db1ab1c14e3fe54d478f04a072a19c8336feee653a3297359653  framework.jar' | sha256sum -c -
           echo "FRAMEWORK=$PWD/framework.jar" >>"$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/boot"
+          unzip -p art.apex apex_payload.img > art.img
+          debugfs -R "dump /javalib/core-oj.jar $RUNNER_TEMP/boot/core-oj.jar" art.img
+          debugfs -R "dump /javalib/core-libart.jar $RUNNER_TEMP/boot/core-libart.jar" art.img
+          echo "PHONE_BOOT=$RUNNER_TEMP/boot" >>"$GITHUB_ENV"
       - name: Build the test apps from their pinned sources
         run: |
           curl -fLsS --proto '=https' -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.14-bin.zip
@@ -118,8 +124,12 @@ jobs:
             echo "COURT_APK=$(ls "$RUNNER_TEMP"/court.*/$release/*.apk)"
             echo "TWO_APK=$(ls "$RUNNER_TEMP"/compat.*/harness/TwoActivities/$release/*.apk)"
             echo "DIALOG_APK=$(ls "$RUNNER_TEMP"/compat.*/harness/DialogForAlert/$release/*.apk)"
+            echo "DROID_APK=$(ls "$RUNNER_TEMP"/compat.*/harness/DroidCafe/$release/*.apk)"
+            echo "RECYCLER_APK=$(ls "$RUNNER_TEMP"/compat.*/harness/RecyclerView/$release/*.apk)"
+            echo "ARRAY_APK=$(ls "$RUNNER_TEMP"/compat.*/harness/ArrayList/$release/*.apk)"
+            echo "MULTI_APK=$PWD/target/multidex.apk"
           } >>"$GITHUB_ENV"
-      - name: Drive CourtCounter, TwoActivities and DialogForAlert through MCP
+      - name: Drive the compatibility apps through MCP
         run: cargo test --locked --test mcp -- --ignored
       - name: Score CourtCounter through its X11 window
         run: xvfb-run -a -s '-screen 0 1280x1024x24' cargo test --locked --test window -- --ignored

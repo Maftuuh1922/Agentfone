@@ -64,6 +64,7 @@ impl Window {
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
                     | EventMask::KEY_PRESS
+                    | EventMask::POINTER_MOTION
                     | EventMask::STRUCTURE_NOTIFY,
             ),
         )
@@ -129,6 +130,15 @@ impl Window {
                     }
                 }
                 // The server also reports an unclaimed touch as button 1.
+                Message::ButtonPress(e) if e.detail == 4 || e.detail == 5 => {
+                    let (x, y) = (usize::try_from(e.event_x), usize::try_from(e.event_y));
+                    if let (Ok(x), Ok(y)) = (x, y) {
+                        if x < self.width && y < self.height {
+                            let dy = if e.detail == 4 { -48 } else { 48 };
+                            return Some(Event::Wheel(x, y, dy));
+                        }
+                    }
+                }
                 Message::ButtonPress(e) if e.detail == 1 => {
                     let (x, y) = (usize::try_from(e.event_x), usize::try_from(e.event_y));
                     if let (Ok(x), Ok(y)) = (x, y) {
@@ -214,7 +224,10 @@ fn translate(syms: &[u32], state: u16) -> Option<usize> {
     }
     match sym {
         0x20..=0x7e => Some(sym as usize),
+        0xa0..=0xff => Some(sym as usize),
         0xff08 => Some(8),
+        0xff0d => Some(13),
+        0x01000000..=0x0110ffff => Some((sym - 0x01000000) as usize),
         // Keypad symbols are ASCII plus a fixed offset.
         0xffaa..=0xffb9 => Some(sym as usize - 0xff80),
         _ => None,

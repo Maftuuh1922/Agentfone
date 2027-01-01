@@ -84,7 +84,7 @@ pub trait Phone {
     fn views(&self) -> Result<Vec<View>, Failure>;
     /// Returns the clickable view that was hit, as it was before the tap.
     fn tap(&mut self, x: usize, y: usize) -> Result<Option<View>, Failure>;
-    /// Gets printable ASCII only.
+    /// UTF-8 text, including a newline. Control characters other than newline are rejected.
     fn type_text(&mut self, text: &str) -> Result<(), Failure>;
     fn press(&mut self, key: Key) -> Result<(), Failure>;
     fn swipe(&mut self, from: [usize; 2], to: [usize; 2], ms: u32) -> Result<(), Failure>;
@@ -588,9 +588,14 @@ impl<P: Phone> Server<P> {
                 structured(json!({"target": target.as_ref().map(View::json)}))
             }
             "type_text" => {
-                let typed = text("text").filter(|t| t.bytes().all(|b| matches!(b, 32..=126)));
+                let typed = text("text").filter(|t| {
+                    t.chars()
+                        .all(|c| c == '\n' || (!c.is_control() && c != '\u{7f}'))
+                });
                 let Some(typed) = typed else {
-                    return refuse("text must be a string of printable ASCII characters".into());
+                    return refuse(
+                        "text must be UTF-8 without control characters other than newline".into(),
+                    );
                 };
                 phone.type_text(typed)?;
                 structured(json!({"focused": phone.focused().as_ref().map(View::json)}))
@@ -813,8 +818,8 @@ fn tools() -> Value {
         },
         {
             "name": "type_text",
-            "description": "Add text at the end of the focused text field. Printable ASCII only.",
-            "inputSchema": input(json!({"text": {"type": "string", "pattern": "^[ -~]*$"}})),
+            "description": "Add text at the end of the focused text field. UTF-8, including a newline.",
+            "inputSchema": input(json!({"text": {"type": "string"}})),
             "outputSchema": object(json!({"focused": optional})),
             "annotations": write,
         },
@@ -1287,8 +1292,7 @@ mod tests {
             ("tap", json!({"x": 1.5, "y": 0})),
             ("tap", json!({"x": 1})),
             ("tap", json!({"x": 1, "y": 1, "z": 1})),
-            ("type_text", json!({"text": "ab\n"})),
-            ("type_text", json!({"text": "caf\u{e9}"})),
+            ("type_text", json!({"text": "a\u{1}"})),
             ("type_text", json!({"text": 1})),
             ("press_key", json!({"key": "power"})),
             ("launch_app", json!({"path": "/tmp/a.apk"})),

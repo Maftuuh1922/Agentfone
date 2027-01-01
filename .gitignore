@@ -5,6 +5,11 @@
 !/.gitignore
 !/runtime/build.rs
 !/runtime/compat.sh
+!/runtime/multidex.sh
+!/runtime/multidex/AndroidManifest.xml
+!/runtime/multidex/Main.java
+!/runtime/multidex/Helper.java
+!/runtime/multidex/res/layout/main.xml
 !/runtime/src/boot.rs
 !/runtime/src/window.m
 !/docs/mcp-design.md

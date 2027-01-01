@@ -14,5 +14,6 @@ bash xml.sh gestures gestures.apk
 bash xml.sh crash crash.apk
 bash xml.sh swap-a swap-a.apk
 bash xml.sh swap-b swap-b.apk
+bash multidex.sh
 bash fixture.sh
 cargo test --locked
