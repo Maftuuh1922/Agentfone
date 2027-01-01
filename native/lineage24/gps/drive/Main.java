@@ -25,8 +25,8 @@ public final class Main extends Activity {
         LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
         int pad=Math.round(getResources().getDisplayMetrics().density*16);box.setPadding(pad,pad,pad,pad);
         root.addView(box);setContentView(root);
-        TextView title=new TextView(this);title.setText("Gawai GPS Drive");title.setTextSize(24);title.setTextColor(0xff80e6c8);box.addView(title);
-        TextView help=new TextView(this);help.setText("Perangkat uji saja. Pilih Gawai GPS Drive sebagai aplikasi lokasi tiruan di Opsi developer. Notifikasi diperlukan untuk menghentikan simulasi saat berganti aplikasi.");box.addView(help);
+        TextView title=new TextView(this);title.setText("Agentfone GPS Drive");title.setTextSize(24);title.setTextColor(0xff80e6c8);box.addView(title);
+        TextView help=new TextView(this);help.setText("Perangkat uji saja. Pilih Agentfone GPS Drive sebagai aplikasi lokasi tiruan di Opsi developer. Notifikasi diperlukan untuk menghentikan simulasi saat berganti aplikasi.");box.addView(help);
         status=new TextView(this);status.setPadding(0,pad,0,pad);status.setTextColor(0xff80e6c8);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);box.addView(status);
         LinearLayout buttons=new LinearLayout(this);box.addView(buttons);
         start=new Button(this);start.setText("Mulai");start.setOnClickListener(v->play());buttons.addView(start,new LinearLayout.LayoutParams(0,-2,1));

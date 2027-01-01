@@ -4,7 +4,7 @@ mod qemu;
 use detect::{detect, media_root, qemu_version, recommended_guest, vz_can_boot};
 use qemu::{plan, Launch};
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 fn usage() -> ! {
@@ -15,6 +15,9 @@ gawai qemu-args [--guest ARCH] [--display] [--adb]
 gawai print-args [--guest ARCH] [--display] [--adb]
 gawai run [--guest ARCH] [--display] [--adb]
 gawai write-usb SRC.apk DEST.img [MONITOR.apk]
+gawai install APK
+gawai logcat
+gawai mcp
 gawai smoke"
     );
     process::exit(64);
@@ -34,13 +37,58 @@ fn launch_from(args: &[String]) -> Launch {
         memory_mib: env::var("GW_MEMORY_MIB")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(1536),
+            .unwrap_or(2560),
         cpus: env::var("GW_CPUS")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(2),
         iso_boot: env::var("GW_ISO_BOOT").ok().as_deref() == Some("1"),
     }
+}
+
+fn adb_serial() -> String {
+    format!("127.0.0.1:{}", qemu::adb_port())
+}
+
+fn adb_command() -> Command {
+    let mut cmd = Command::new("adb");
+    cmd.args(["-s", &adb_serial()]);
+    cmd
+}
+
+fn adb_install(apk: &Path) -> Result<(), String> {
+    if apk.extension().and_then(|ext| ext.to_str()) != Some("apk") || !apk.is_file() {
+        return Err("install needs an existing .apk file".into());
+    }
+    let connect = Command::new("adb")
+        .args(["connect", &adb_serial()])
+        .status()
+        .map_err(|err| err.to_string())?;
+    if !connect.success() {
+        return Err("adb connect to localhost failed".into());
+    }
+    let status = adb_command()
+        .args(["install", "-r"])
+        .arg(apk)
+        .status()
+        .map_err(|err| err.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("adb install failed".into())
+    }
+}
+
+fn mcp_script() -> PathBuf {
+    if let Ok(path) = env::var("AGENTFONE_MCP") {
+        return PathBuf::from(path);
+    }
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let local = cwd.join("scripts/vm_mcp.py");
+    if local.is_file() {
+        return local;
+    }
+    PathBuf::from("scripts/vm_mcp.py")
 }
 
 fn main() {
@@ -73,7 +121,7 @@ fn main() {
         "doctor" => {
             let host = detect(&guest);
             let mut fail = false;
-            println!("Gawai host doctor");
+            println!("Agentfone host doctor");
             println!("host {} {}", host.os, host.arch);
             if host.os == "macos" && !vz_can_boot(&host.arch, "x86_64") && guest == "x86_64" {
                 println!("note  Apple Silicon Virtualization.framework cannot boot the x86_64 Phone image");
@@ -144,7 +192,7 @@ fn main() {
                 && vz_can_boot(&host.arch, &guest)
                 && env::var("GW_FORCE_QEMU").ok().as_deref() != Some("1")
             {
-                eprintln!("On this Mac the supported interactive path is Gawai Phone.app (Virtualization.framework).");
+                eprintln!("On this Mac the supported interactive path is Agentfone Phone.app (Virtualization.framework).");
                 eprintln!("Set GW_FORCE_QEMU=1 to launch the shared QEMU backend instead.");
                 process::exit(3);
             }
@@ -176,6 +224,37 @@ fn main() {
             {
                 eprintln!("{err}");
                 process::exit(1);
+            }
+        }
+        "install" => {
+            let Some(apk) = args.get(1) else { usage() };
+            match adb_install(Path::new(apk)) {
+                Ok(()) => {}
+                Err(err) => {
+                    eprintln!("{err}");
+                    process::exit(1);
+                }
+            }
+        }
+        "logcat" => {
+            let status = adb_command().args(["logcat", "-v", "threadtime"]).status();
+            match status {
+                Ok(code) => process::exit(code.code().unwrap_or(1)),
+                Err(err) => {
+                    eprintln!("logcat failed: {err}");
+                    process::exit(1);
+                }
+            }
+        }
+        "mcp" => {
+            let script = mcp_script();
+            let status = Command::new("python3").arg(&script).status();
+            match status {
+                Ok(code) => process::exit(code.code().unwrap_or(1)),
+                Err(err) => {
+                    eprintln!("mcp failed: {err}");
+                    process::exit(1);
+                }
             }
         }
         "smoke" => {

@@ -17,11 +17,26 @@ impl Default for Launch {
         Self {
             display: false,
             adb: false,
-            memory_mib: 1536,
+            memory_mib: 2560,
             cpus: 2,
             iso_boot: false,
         }
     }
+}
+
+pub fn adb_port() -> u16 {
+    std::env::var("GW_ADB_PORT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|port| *port > 0)
+        .unwrap_or(5555)
+}
+
+fn adb_netdev() -> String {
+    format!(
+        "user,id=gwadb,restrict=on,hostfwd=tcp:127.0.0.1:{}-:5555",
+        adb_port()
+    )
 }
 
 pub fn guest_dir(root: &Path, guest_arch: &str) -> PathBuf {
@@ -138,7 +153,7 @@ fn build_arm64_args(accel: &str, media: &Path, launch: &Launch) -> Result<Vec<St
     if launch.adb {
         args.extend([
             "-netdev".into(),
-            "user,id=gwadb,hostfwd=tcp:127.0.0.1:5555-:5555".into(),
+            adb_netdev(),
             "-device".into(),
             "virtio-net-pci,netdev=gwadb".into(),
         ]);
@@ -225,7 +240,7 @@ fn build_virtio_x86_args(
     if launch.adb {
         args.extend([
             "-netdev".into(),
-            "user,id=gwadb,hostfwd=tcp:127.0.0.1:5555-:5555".into(),
+            adb_netdev(),
             "-device".into(),
             "virtio-net-pci,netdev=gwadb".into(),
         ]);
@@ -252,7 +267,7 @@ pub fn kernel_cmdline(guest_arch: &str, adb: bool) -> String {
              firmware_class.path=/vendor/firmware/",
         );
         if adb {
-            line.push_str(" androidboot.adb.tcp.port=5555 androidboot.insecure_adb=true");
+            line.push_str(&format!(" androidboot.adb.tcp.port={}", adb_port()));
         }
         return line;
     }
@@ -283,7 +298,7 @@ pub fn kernel_cmdline(guest_arch: &str, adb: bool) -> String {
          androidboot.vendor.apex.org.lineageos.device.graphics.vulkan=org.lineageos.device.graphics.vulkan.swiftshader.apex"
     );
     if adb {
-        line.push_str(" androidboot.adb.tcp.port=5555 androidboot.insecure_adb=true");
+            line.push_str(&format!(" androidboot.adb.tcp.port={}", adb_port()));
     }
     line
 }
@@ -368,7 +383,7 @@ pub fn build_args(
     if launch.adb {
         args.extend([
             "-netdev".into(),
-            "user,id=gwadb,hostfwd=tcp:127.0.0.1:5555-:5555".into(),
+            adb_netdev(),
             "-device".into(),
             "virtio-net-pci,netdev=gwadb".into(),
         ]);
@@ -490,10 +505,14 @@ mod tests {
             ..Launch::default()
         };
         let args = build_args("x86_64", "tcg", &root, &launch).unwrap();
-        assert!(args
-            .iter()
-            .any(|a| a.contains("hostfwd=tcp:127.0.0.1:5555-:5555")));
+        assert!(args.iter().any(|a| {
+            a.contains("restrict=on") && a.contains("hostfwd=tcp:127.0.0.1:5555-:5555")
+        }));
         assert!(!args.iter().any(|a| a.contains("0.0.0.0")));
+        assert!(!args.iter().any(|a| a.contains("insecure_adb")));
+        let line = kernel_cmdline("x86_64", true);
+        assert!(line.contains("androidboot.adb.tcp.port=5555"));
+        assert!(!line.contains("insecure_adb"));
         let _ = fs::remove_dir_all(root);
     }
 

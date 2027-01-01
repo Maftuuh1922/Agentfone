@@ -36,7 +36,7 @@ public final class Main extends Activity {
         box.setPadding(gap, gap, gap, gap);
         scroll.addView(box);
         setContentView(scroll);
-        label(box, "Gawai GPS Monitor", 19).setTextColor(0xff77e4cc);
+        label(box, "Agentfone GPS Monitor", 19).setTextColor(0xff77e4cc);
         status = label(box, "Belum memantau", 15);
         result = label(box, "", 16);
         toggle = new Button(this);

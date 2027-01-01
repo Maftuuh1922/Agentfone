@@ -8,7 +8,7 @@ root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 cd "$root"
 
 timeout_s=${GW_SMOKE_TIMEOUT:-1800}
-memory_mib=${GW_MEMORY_MIB:-3072}
+memory_mib=${GW_MEMORY_MIB:-2560}
 cpus=${GW_CPUS:-2}
 adb_port=${GW_ADB_PORT:-5555}
 guest=${GW_GUEST_ARCH:-x86_64}
@@ -102,6 +102,7 @@ apk="$logdir/gawai-smoke.apk"
 sh "$root/scripts/make_smoke_apk.sh" "$apk"
 
 echo "== boot =="
+boot_started=$(date +%s)
 : > "$serial"
 GW_ISO_BOOT=0 "$host" print-args --guest "$guest" --adb > "$logdir/qemu.cmd"
 if grep -q permissive "$logdir/qemu.cmd"; then
@@ -138,6 +139,7 @@ while [ "$(date +%s)" -lt "$deadline" ]; do
 done
 [ "$home_ok" = 1 ] || { tail -50 "$serial" >&2 || true; fail "timed out waiting for Home/boot_completed"; }
 echo "guest reports boot completed"
+echo "boot_seconds=$(( $(date +%s) - boot_started ))"
 if grep -q 'enforcing=1' "$serial"; then
   echo "SELinux enforcing confirmed on serial"
 fi

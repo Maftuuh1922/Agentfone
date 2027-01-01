@@ -129,6 +129,8 @@
 !/scripts/test_mac_host.py
 !/scripts/notarize-macos.sh
 !/scripts/test_preview_nounset.sh
+!/scripts/vm_mcp.py
+!/scripts/test_vm_mcp.py
 
 # Do not walk generated content.
 run-*/

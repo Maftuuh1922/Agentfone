@@ -145,7 +145,7 @@ fn write_disk(files: &mut [Apk], out: &mut File) -> io::Result<()> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
     le32(&mut b, 39, stamp.as_micros() as usize | 1);
-    b[43..62].copy_from_slice(b"GAWAI      FAT16   ");
+    b[43..62].copy_from_slice(b"AGENTFONE  FAT16   ");
     le16(&mut b, 510, 0xaa55);
     out.write_all(&b)?;
     let mut fat = vec![0; FAT * SECTOR];

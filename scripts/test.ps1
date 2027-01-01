@@ -6,7 +6,7 @@ Set-Location $Root
 
 Push-Location (Join-Path $Root "scripts")
 try {
-    Invoke-GawaiPython -B -m unittest test_measure test_gps_session test_lineage_metrics
+    Invoke-GawaiPython -B -m unittest test_measure test_gps_session test_lineage_metrics test_vm_mcp
 }
 finally {
     Pop-Location

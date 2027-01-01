@@ -141,7 +141,7 @@ static void startSerialCapture(void){
 static void setKeepAwake(BOOL on){
     if(on && !awakeAssertion){
         IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep,
-            kIOPMAssertionLevelOn, CFSTR("Gawai Phone testing"), &awakeAssertion);
+            kIOPMAssertionLevelOn, CFSTR("Agentfone Phone testing"), &awakeAssertion);
     }else if(!on && awakeAssertion){
         IOPMAssertionRelease(awakeAssertion);awakeAssertion=0;
     }
@@ -221,7 +221,7 @@ static BOOL writeTransferImage(NSURL *source, NSURL *image){
     }
     sector[28]=(unsigned char)(lba&0xff); sector[29]=(unsigned char)((lba>>8)&0xff);
     sector[30]=(unsigned char)((lba>>16)&0xff); sector[31]=(unsigned char)((lba>>24)&0xff);
-    memcpy(sector+43,"GAWAI      ",11); memcpy(sector+54,"FAT16   ",8); sector[510]=0x55;sector[511]=0xaa;
+    memcpy(sector+43,"AGENTFONE  ",11); memcpy(sector+54,"FAT16   ",8); sector[510]=0x55;sector[511]=0xaa;
     if(write(out,sector,512)!=512){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
     unsigned char *fat=calloc(fatSectors,512); if(!fat){close(in);close(out);unlink(image.fileSystemRepresentation);return NO;}
     fat[0]=0xf8;fat[1]=0xff;fat[2]=0xff;fat[3]=0xff;
@@ -363,8 +363,8 @@ static NSString *describeProfile(GWProfile p){
     self.usbStatus=failure?[@"USB gagal: " stringByAppendingString:failure]:(self.device?@"USB terpasang · instalasi tetap manual":@"USB dilepas");
     [self refreshUSB];
     if(failure)[self tell:@"USB APK belum siap" detail:failure];
-    else if(self.device && self.gpsPair)[self tell:@"Dua APK siap di USB GAWAI" detail:@"Buka Files › ☰ › GAWAI di Android. Pilih GPSTEST.APK lalu MONITOR.APK jika kamu ingin memasangnya. Lepas USB (⏏) setelah selesai. Tidak ada izin yang diberikan otomatis."];
-    else if(self.device)[self tell:@"USB terhubung ke mesin virtual" detail:@"Cek Files › GAWAI di Android. Pengiriman bukan pemasangan. Instalasi tetap perlu persetujuanmu. Setelah selesai, lepaskan USB dengan tombol ⏏."];
+    else if(self.device && self.gpsPair)[self tell:@"Dua APK siap di USB AGENTFONE" detail:@"Buka Files › ☰ › AGENTFONE di Android. Pilih GPSTEST.APK lalu MONITOR.APK jika kamu ingin memasangnya. Lepas USB (⏏) setelah selesai. Tidak ada izin yang diberikan otomatis."];
+    else if(self.device)[self tell:@"USB terhubung ke mesin virtual" detail:@"Cek Files › AGENTFONE di Android. Pengiriman bukan pemasangan. Instalasi tetap perlu persetujuanmu. Setelah selesai, lepaskan USB dengan tombol ⏏."];
 }
 - (void)attachPackage:(NSURL *)source withMonitor:(BOOL)pair {
     if(self.busy || self.device || !source)return;
@@ -389,6 +389,52 @@ static NSString *describeProfile(GWProfile p){
         });
     }});
 }
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    NSArray *urls=[sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+    for(NSURL *url in urls)if([url.pathExtension.lowercaseString isEqualToString:@"apk"])return NSDragOperationCopy;
+    return NSDragOperationNone;
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSArray *urls=[sender.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+    for(NSURL *url in urls){
+        if(![url.pathExtension.lowercaseString isEqualToString:@"apk"])continue;
+        NSString *adb=@"/usr/bin/adb";
+        if(![[NSFileManager defaultManager] isExecutableFileAtPath:adb])adb=@"/opt/homebrew/bin/adb";
+        if([[NSFileManager defaultManager] isExecutableFileAtPath:adb]){
+            NSTask *task=[NSTask new];
+            task.executableURL=[NSURL fileURLWithPath:adb];
+            task.arguments=@[@"-s",@"127.0.0.1:5555",@"install",@"-r",url.path];
+            NSPipe *pipe=[NSPipe pipe];task.standardOutput=pipe;task.standardError=pipe;
+            NSError *error=nil;
+            if([task launchAndReturnError:&error]){
+                [task waitUntilExit];
+                if(task.terminationStatus==0){[self tell:@"APK terpasang" detail:url.lastPathComponent];return YES;}
+            }
+        }
+        [self attachPackage:url withMonitor:NO];
+        return YES;
+    }
+    return NO;
+}
+- (void)showLogcat:(id)sender {
+    (void)sender;
+    NSString *adb=@"/usr/bin/adb";
+    if(![[NSFileManager defaultManager] isExecutableFileAtPath:adb])adb=@"/opt/homebrew/bin/adb";
+    if([[NSFileManager defaultManager] isExecutableFileAtPath:adb]){
+        NSTask *task=[NSTask new];
+        task.executableURL=[NSURL fileURLWithPath:adb];
+        task.arguments=@[@"-s",@"127.0.0.1:5555",@"logcat",@"-d",@"-t",@"200"];
+        NSPipe *pipe=[NSPipe pipe];task.standardOutput=pipe;task.standardError=pipe;
+        NSError *error=nil;
+        if([task launchAndReturnError:&error]){
+            [task waitUntilExit];
+            NSData *data=[pipe.fileHandleForReading readDataToEndOfFile];
+            NSString *text=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]?:@"";
+            if(task.terminationStatus==0 && text.length){[self tell:@"Logcat" detail:text];return;}
+        }
+    }
+    [self tell:@"Logcat" detail:serialTail.length?serialTail:@"Belum ada log. ADB localhost belum tersambung, jadi yang tampil adalah log serial."];
+}
 - (void)chooseAPK:(id)sender {
     if(self.busy || self.changing || self.manualPause)return;
     if(@available(macOS 15.0,*)){
@@ -402,19 +448,19 @@ static NSString *describeProfile(GWProfile p){
             }];return;
         }
         if([sender isKindOfClass:NSMenuItem.class] && ((NSMenuItem *)sender).tag==718){
-            if(!validGPS(gpsAPK()) || !validMonitor(monitorAPK())){[self tell:@"Paket GPS tidak cocok" detail:@"Periksa kembali build Gawai."];return;}
+            if(!validGPS(gpsAPK()) || !validMonitor(monitorAPK())){[self tell:@"Paket GPS tidak cocok" detail:@"Periksa kembali build Agentfone."];return;}
             [self attachPackage:gpsAPK() withMonitor:YES];return;
         }
         if([sender isKindOfClass:NSMenuItem.class] && ((NSMenuItem *)sender).tag==712){
-            if(!validGPS(gpsAPK())){[self tell:@"APK GPS tidak cocok" detail:@"Periksa kembali build Gawai."];return;}
+            if(!validGPS(gpsAPK())){[self tell:@"APK GPS tidak cocok" detail:@"Periksa kembali build Agentfone."];return;}
             [self attachPackage:gpsAPK() withMonitor:NO];return;
         }
         if([sender isKindOfClass:NSMenuItem.class] && ((NSMenuItem *)sender).tag==714){
-            if(!validMonitor(monitorAPK())){[self tell:@"APK Monitor tidak cocok" detail:@"Periksa kembali build Gawai."];return;}
+            if(!validMonitor(monitorAPK())){[self tell:@"APK Monitor tidak cocok" detail:@"Periksa kembali build Agentfone."];return;}
             [self attachPackage:monitorAPK() withMonitor:NO];return;
         }
         if([sender isKindOfClass:NSMenuItem.class] && ((NSMenuItem *)sender).tag==726){
-            if(!validDrive(driveAPK())){[self tell:@"APK GPS Drive tidak cocok" detail:@"Periksa kembali build Gawai."];return;}
+            if(!validDrive(driveAPK())){[self tell:@"APK GPS Drive tidak cocok" detail:@"Periksa kembali build Agentfone."];return;}
             [self attachPackage:driveAPK() withMonitor:NO];return;
         }
         NSOpenPanel *browser=[NSOpenPanel openPanel];browser.allowsMultipleSelection=NO;
@@ -449,7 +495,7 @@ static NSString *describeProfile(GWProfile p){
 }
 - (void)locationHelp:(id)sender {
     (void)sender;
-    [self tell:@"Simulasi GPS di Android" detail:@"Kirim APK, lalu buka Files › ☰ › GAWAI. Instal hanya jika kamu setuju. Lepas USB sebelum mengirim paket lain.\n\nTanpa layar terbagi: kirim GPS Drive (INSTALL.APK). Pilih Gawai GPS Drive di Opsi developer › Aplikasi lokasi tiruan. Aktifkan Lokasi. Tekan Mulai dan izinkan notifikasi jika setuju. Tekan Mulai lagi, buka Monitor, lalu Pantau GPS. Hentikan lewat notifikasi. Batas 120 detik.\n\nAlternatif: Test + Monitor (GPSTEST.APK dan MONITOR.APK) perlu layar terbagi. Pilih GPS Test sebagai pengirim, bukan Monitor.\n\nHanya di perangkat uji. Periksa status lokasi tiruan setelah pengujian."];
+    [self tell:@"Simulasi GPS di Android" detail:@"Kirim APK, lalu buka Files › ☰ › AGENTFONE. Instal hanya jika kamu setuju. Lepas USB sebelum mengirim paket lain.\n\nTanpa layar terbagi: kirim GPS Drive (INSTALL.APK). Pilih Agentfone GPS Drive di Opsi developer › Aplikasi lokasi tiruan. Aktifkan Lokasi. Tekan Mulai dan izinkan notifikasi jika setuju. Tekan Mulai lagi, buka Monitor, lalu Pantau GPS. Hentikan lewat notifikasi. Batas 120 detik.\n\nAlternatif: Test + Monitor (GPSTEST.APK dan MONITOR.APK) perlu layar terbagi. Pilih GPS Test sebagai pengirim, bukan Monitor.\n\nHanya di perangkat uji. Periksa status lokasi tiruan setelah pengujian."];
 }
 - (void)location:(id)sender {
     (void)sender;
@@ -615,7 +661,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     }
     NSString *state=paused?@"Dijeda":(androidReady?@"Siap":@"Menyalakan");
     if(self.usbStatus.length)state=[state stringByAppendingFormat:@"  ·  %@",self.usbStatus];
-    if(!shuttingDown)self.display.window.title=[@"Gawai  ·  Phone  ·  " stringByAppendingString:state];
+    if(!shuttingDown)self.display.window.title=[@"Agentfone  ·  Phone  ·  " stringByAppendingString:state];
 }
 - (void)togglePause:(id)sender {
     (void)sender;
@@ -710,7 +756,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     (void)sender;
     if(self.panel){[self.panel makeKeyAndOrderFront:nil];return;}
     NSPanel *p=[[NSPanel alloc]initWithContentRect:NSMakeRect(0,0,460,700) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
-    self.panel=p;p.releasedWhenClosed=NO;p.title=@"Pengaturan Gawai";p.hidesOnDeactivate=NO;
+    self.panel=p;p.releasedWhenClosed=NO;p.title=@"Pengaturan Agentfone";p.hidesOnDeactivate=NO;
     p.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     NSView *root=p.contentView;
     void (^text)(NSString *,CGFloat,CGFloat,CGFloat)=^(NSString *s,CGFloat x,CGFloat y,CGFloat size){
@@ -848,7 +894,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
                     if(controller && disk){
                         [controller attachDevice:disk completionHandler:^(NSError *e){
                             if(e){removeMedia(image);[self finishUSB:e.localizedDescription];return;}
-                            self.imageURL=image;self.device=disk;self.usbStatus=@"Berkas di USB · buka Files › GAWAI";[self finishUSB:nil];
+                            self.imageURL=image;self.device=disk;self.usbStatus=@"Berkas di USB · buka Files › AGENTFONE";[self finishUSB:nil];
                         }];
                     }else{removeMedia(image);[self finishUSB:@"USB tidak tersedia."];}
                 });
@@ -966,7 +1012,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     NSURL *backup=[sessionDir() URLByAppendingPathComponent:@"data-backup.img"];
     NSURL *aside=[sessionDir() URLByAppendingPathComponent:@"data-before-restore.img"];
     if(![self prepareReplacement:backup safety:aside])return;
-    if([self copyDisk:backup to:sessionDisk() replace:YES])[self tell:@"Pemulihan selesai" detail:@"Buka ulang Gawai Phone untuk memakai disk yang dipulihkan."];
+    if([self copyDisk:backup to:sessionDisk() replace:YES])[self tell:@"Pemulihan selesai" detail:@"Buka ulang Agentfone Phone untuk memakai disk yang dipulihkan."];
     else [self tell:@"Pemulihan gagal" detail:@"Gagal memasang cadangan. Periksa data-before-restore.img sebelum mencoba lagi."];
 }
 - (void)resetData:(id)sender {
@@ -979,7 +1025,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     NSURL *seed=[asset(@"preview5") URLByAppendingPathComponent:@"seed.img"];
     NSURL *aside=[sessionDir() URLByAppendingPathComponent:@"data-before-reset.img"];
     if(![self prepareReplacement:seed safety:aside])return;
-    if([self copyDisk:seed to:sessionDisk() replace:YES])[self tell:@"Reset selesai" detail:@"Buka ulang Gawai Phone."];
+    if([self copyDisk:seed to:sessionDisk() replace:YES])[self tell:@"Reset selesai" detail:@"Buka ulang Agentfone Phone."];
     else [self tell:@"Reset gagal" detail:@"Gagal memasang seed. Periksa data-before-reset.img sebelum mencoba lagi."];
 }
 - (void)expandData:(id)sender {
@@ -1033,7 +1079,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
 - (void)requestGuestStop:(BOOL)thenQuit {
     if(shuttingDown)return;
     shuttingDown=YES;
-    self.display.window.title=@"Gawai  ·  Mematikan Android…";
+    self.display.window.title=@"Agentfone  ·  Mematikan Android…";
     void (^finish)(void)=^{
         shuttingDown=NO;self.closeApproved=YES;setKeepAwake(NO);
         if(thenQuit)[NSApp terminate:nil];
@@ -1054,7 +1100,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
             NSModalResponse r=[alert runModal];
             if(r==NSAlertSecondButtonReturn && vm.canStop){
                 [vm stopWithCompletionHandler:^(NSError *e){(void)e;finish();}];
-            }else if(r==NSAlertThirdButtonReturn){shuttingDown=NO;self.display.window.title=@"Gawai  ·  Phone";}
+            }else if(r==NSAlertThirdButtonReturn){shuttingDown=NO;self.display.window.title=@"Agentfone  ·  Phone";}
             else {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
                     if(vm.state==VZVirtualMachineStateStopped)finish();
@@ -1076,6 +1122,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     self.display=display;[self installInputMonitor];
     NSWindow *window=display.window;
     window.delegate=self;
+    [window registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
     self.resume=[NSButton buttonWithTitle:@"▶   Lanjutkan Android   ⌘P" target:self action:@selector(togglePause:)];
     self.resume.bezelStyle=NSBezelStyleRounded;self.resume.tag=725;self.resume.hidden=YES;
     self.resume.bezelColor=NSColor.systemTealColor;[display.superview addSubview:self.resume];
@@ -1242,7 +1289,7 @@ static int bootPhone(BOOL check,GWProfile profile){
     CGFloat h=MIN(640,floor((NSScreen.mainScreen.visibleFrame.size.height-56)/16)*16);
     NSRect r=land?NSMakeRect(0,0,h+ (compact?0:56), h*9/16):NSMakeRect(0,0,h*9/16+(compact?0:56),h);
     window=[[NSWindow alloc]initWithContentRect:r styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-    window.title=@"Gawai  ·  Phone";
+    window.title=@"Agentfone  ·  Phone";
     window.backgroundColor=[NSColor colorWithSRGBRed:.075 green:.09 blue:.12 alpha:1];
     window.appearance=[NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     VZVirtualMachineView *view=[[PhoneDisplay alloc]initWithFrame:NSMakeRect(0,0,land?h:h*9/16,land?h*9/16:h)];
@@ -1255,12 +1302,12 @@ static int bootPhone(BOOL check,GWProfile profile){
     window.releasedWhenClosed=NO;
     [window center];[window makeKeyAndOrderFront:nil];[window makeFirstResponder:view];
     NSMenu *bar=[NSMenu new];NSMenuItem *item=[NSMenuItem new];[bar addItem:item];
-    NSMenu *menu=[NSMenu new];[menu addItemWithTitle:@"Keluar dari Gawai" action:@selector(terminate:) keyEquivalent:@"q"];
+    NSMenu *menu=[NSMenu new];[menu addItemWithTitle:@"Keluar dari Agentfone" action:@selector(terminate:) keyEquivalent:@"q"];
     [menu insertItemWithTitle:@"Tampilkan / sembunyikan navigasi" action:@selector(toggleRail:) keyEquivalent:@"b" atIndex:0].target=nav;
     [menu insertItemWithTitle:@"Pengaturan…" action:@selector(settings:) keyEquivalent:@"," atIndex:0].target=nav;
     [menu insertItemWithTitle:@"Kirim APK…" action:@selector(chooseAPK:) keyEquivalent:@"o" atIndex:2].target=nav;
-    NSMenuItem *gps=[menu insertItemWithTitle:@"Kirim Gawai GPS Test" action:@selector(chooseAPK:) keyEquivalent:@"" atIndex:3];gps.target=nav;gps.tag=712;
-    NSMenuItem *monitor=[menu insertItemWithTitle:@"Kirim Gawai GPS Monitor" action:@selector(chooseAPK:) keyEquivalent:@"" atIndex:4];monitor.target=nav;monitor.tag=714;
+    NSMenuItem *gps=[menu insertItemWithTitle:@"Kirim Agentfone GPS Test" action:@selector(chooseAPK:) keyEquivalent:@"" atIndex:3];gps.target=nav;gps.tag=712;
+    NSMenuItem *monitor=[menu insertItemWithTitle:@"Kirim Agentfone GPS Monitor" action:@selector(chooseAPK:) keyEquivalent:@"" atIndex:4];monitor.target=nav;monitor.tag=714;
     [menu insertItemWithTitle:@"Uji GPS…" action:@selector(location:) keyEquivalent:@"l" atIndex:2].target=nav;
     [menu insertItemWithTitle:@"Kembali di Android" action:@selector(back:) keyEquivalent:@"[" atIndex:2].target=nav;
     NSMenuItem *both=[menu insertItemWithTitle:@"Kirim kedua APK GPS" action:@selector(chooseAPK:) keyEquivalent:@"" atIndex:5];both.target=nav;both.tag=718;
@@ -1270,6 +1317,7 @@ static int bootPhone(BOOL check,GWProfile profile){
     [menu insertItemWithTitle:@"Pulihkan cadangan…" action:@selector(restoreData:) keyEquivalent:@"" atIndex:9].target=nav;
     [menu insertItemWithTitle:@"Reset data…" action:@selector(resetData:) keyEquivalent:@"" atIndex:10].target=nav;
     [menu insertItemWithTitle:@"Tangkapan layar" action:@selector(captureShot:) keyEquivalent:@"s" atIndex:11].target=nav;
+    [menu insertItemWithTitle:@"Logcat…" action:@selector(showLogcat:) keyEquivalent:@"" atIndex:12].target=nav;
     [menu insertItemWithTitle:@"Diagnostik…" action:@selector(showDiagnostics:) keyEquivalent:@"d" atIndex:12].target=nav;
     [menu insertItemWithTitle:@"Fitur perangkat…" action:@selector(showFeatures:) keyEquivalent:@"" atIndex:13].target=nav;
     [menu insertItemWithTitle:@"Flutter / debugger…" action:@selector(flutterHelp:) keyEquivalent:@"" atIndex:14].target=nav;
@@ -1326,13 +1374,13 @@ int main(int argc,char **argv){@autoreleasepool {
     if(argc>1)return 64;
     if(!intelGuestSupported()){
         [NSApplication sharedApplication];
-        NSAlert *a=[NSAlert new];a.messageText=@"Gawai Phone di Apple Silicon";
+        NSAlert *a=[NSAlert new];a.messageText=@"Agentfone Phone di Apple Silicon";
         a.informativeText=@"Image Android x86_64 ini tidak bisa dijalankan dengan Virtualization.framework di Mac Apple Silicon. Aplikasi terbuka untuk pemeriksaan host. Boot tamu ARM menjadi jalur terpisah.";
         [a runModal];return 71;
     }
     [NSApplication sharedApplication];[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     NSWindow *splash=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,324,96) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
-    splash.releasedWhenClosed=NO;splash.title=@"Gawai Phone";
+    splash.releasedWhenClosed=NO;splash.title=@"Agentfone Phone";
     NSProgressIndicator *busy=[[NSProgressIndicator alloc]initWithFrame:NSMakeRect(22,35,26,26)];
     busy.style=NSProgressIndicatorStyleSpinning;busy.indeterminate=YES;[busy startAnimation:nil];
     NSTextField *message=[NSTextField labelWithString:@"Memeriksa berkas Android…"];
@@ -1344,7 +1392,7 @@ int main(int argc,char **argv){@autoreleasepool {
         dispatch_async(dispatch_get_main_queue(),^{
             [busy stopAnimation:nil];[splash orderOut:nil];
             int rc=valid?bootPhone(NO,selectedProfile()):65;
-            if(rc){NSAlert *a=[NSAlert new];a.messageText=@"Gawai tidak dapat dimulai";
+            if(rc){NSAlert *a=[NSAlert new];a.messageText=@"Agentfone tidak dapat dimulai";
                 a.informativeText=rc==6?@"Periksa apakah sesi lain masih aktif.":rc==65?@"Pemeriksaan integritas Android gagal.":rc==9?@"Ruang Mac kurang dari 512 MiB.":rc==71?@"Apple Silicon tidak bisa mem-boot tamu x86_64 dengan Virtualization.framework.":[NSString stringWithFormat:@"Periksa disk dan konfigurasi mesin (kode %d).",rc];[a runModal];[NSApp terminate:nil];}
         });
     }});

@@ -51,7 +51,7 @@ public final class Playback extends Service {
             ownsProvider=true;
             location.setTestProviderEnabled(GPS_PROVIDER,true);
             start=SystemClock.elapsedRealtime();active=true;tick();
-        } catch(SecurityException e){finishRun("Pilih Gawai GPS Drive di Opsi developer › Aplikasi lokasi tiruan.");}
+        } catch(SecurityException e){finishRun("Pilih Agentfone GPS Drive di Opsi developer › Aplikasi lokasi tiruan.");}
           catch(RuntimeException e){finishRun("Tidak bisa mulai: "+e.getClass().getSimpleName());}
         return START_NOT_STICKY;
     }

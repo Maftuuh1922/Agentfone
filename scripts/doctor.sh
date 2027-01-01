@@ -15,7 +15,7 @@ need() {
   fi
 }
 
-say "Gawai Phone doctor"
+say "Agentfone Phone doctor"
 say "repo $root"
 say "media root $media"
 

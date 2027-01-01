@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Gawai Phone.app from a clean checkout. Does not download guest media.
+# Build Agentfone Phone.app from a clean checkout. Does not download guest media.
 set -eu
 umask 077
 here=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -9,7 +9,7 @@ mkdir -p "$scratch"
 export TMPDIR="$scratch"
 
 media=${GW_MEDIA_ROOT:-"$HOME/Library/Application Support/Gawai/native/lineage24"}
-app="${GW_PREVIEW_DEST:-$HOME/Applications/Gawai Phone.app}"
+app="${GW_PREVIEW_DEST:-$HOME/Applications/Agentfone Phone.app}"
 cache="$media/preview5"
 identity="${GW_CODESIGN_IDENTITY:--}"
 
@@ -78,7 +78,7 @@ print('wrote gps_pins.h')
 PY
 
 w=$(mktemp -d "$scratch/preview.XXXXXXXX")
-b="$w/Gawai Phone.app"
+b="$w/Agentfone Phone.app"
 mkdir -p "$b/Contents/MacOS" "$b/Contents/Resources"
 bin="$b/Contents/MacOS/GawaiPreview"
 cp ../../gps/out/Gawai-GPS-Test.apk ../../gps/monitor/out/Gawai-GPS-Monitor.apk ../../gps/drive/out/Gawai-GPS-Drive.apk "$b/Contents/Resources/"
@@ -115,7 +115,7 @@ clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -f
 "$w/test-ui"
 p="$b/Contents/Info.plist"
 plutil -create xml1 "$p"
-plutil -insert CFBundleName -string 'Gawai Phone' "$p"
+plutil -insert CFBundleName -string 'Agentfone Phone' "$p"
 plutil -insert CFBundleExecutable -string GawaiPreview "$p"
 plutil -insert CFBundleIdentifier -string local.gawai.enforcing.phone "$p"
 plutil -insert CFBundleVersion -string 8 "$p"
@@ -123,7 +123,7 @@ plutil -insert CFBundlePackageType -string APPL "$p"
 plutil -insert CFBundleShortVersionString -string 8.1 "$p"
 plutil -insert LSMinimumSystemVersion -string 13.0 "$p"
 plutil -insert NSHighResolutionCapable -bool true "$p"
-plutil -insert NSMicrophoneUsageDescription -string 'Gawai memakai mikrofon hanya jika kamu menyalakan rekaman di Android.' "$p"
+plutil -insert NSMicrophoneUsageDescription -string 'Agentfone memakai mikrofon hanya jika kamu menyalakan rekaman di Android.' "$p"
 sign=( -f -s "$identity" --entitlements ../../vz.plist )
 if [ "$identity" != "-" ]; then
   sign+=( --options runtime --timestamp )

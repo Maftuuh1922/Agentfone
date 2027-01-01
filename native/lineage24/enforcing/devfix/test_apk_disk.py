@@ -35,7 +35,7 @@ class TestDisk(unittest.TestCase):
         self.check_volume(self.src)
     def test_monitor(self):
         self.assertIn('Gawai-GPS-Monitor.apk',Path('preview.sh').read_text(), 'missing receiver in bundle')
-        self.assertIn('Kirim Gawai GPS Monitor',Path('preview.m').read_text(), 'missing receiver action')
+        self.assertIn('Kirim Agentfone GPS Monitor',Path('preview.m').read_text(), 'missing receiver action')
         self.check_volume(self.monitor)
     def check_volume(self,src):
         image=self.root/'image.raw'
@@ -45,7 +45,7 @@ class TestDisk(unittest.TestCase):
             start,size=struct.unpack_from('<II',m,454);self.assertEqual(start,2048)
             self.assertEqual(image.stat().st_size,(start+size)*512)
             f.seek(start*512);data=f.read()
-        self.assertEqual(data[54:62],b'FAT16   ');self.assertEqual(data[43:54],b'GAWAI      ')
+        self.assertEqual(data[54:62],b'FAT16   ');self.assertEqual(data[43:54],b'AGENTFONE  ')
         n=int.from_bytes(data[22:24],'little')*512;root=512+2*n
         self.assertEqual(data[512:512+n],data[512+n:root]);self.assertEqual(data[root+32:root+43],b'INSTALL APK')
         self.assertEqual(data[root+64],0);self.assertEqual(struct.unpack_from('<I',data,root+60)[0],src.stat().st_size)

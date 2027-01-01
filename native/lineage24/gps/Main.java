@@ -23,8 +23,8 @@ public final class Main extends Activity {
   LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
   int pad=(int)(20*getResources().getDisplayMetrics().density);box.setPadding(pad,pad,pad,pad);
   scroll.addView(box);setContentView(scroll);
-  TextView title=new TextView(this);title.setText("Gawai GPS Test");title.setTextSize(26);box.addView(title);
-  TextView help=new TextView(this);help.setText("Khusus perangkat uji. Pilih Gawai GPS Test sebagai aplikasi lokasi tiruan di Opsi developer. Gunakan layar terbagi. Simulasi berhenti saat aplikasi tidak terlihat.");box.addView(help);
+  TextView title=new TextView(this);title.setText("Agentfone GPS Test");title.setTextSize(26);box.addView(title);
+  TextView help=new TextView(this);help.setText("Khusus perangkat uji. Pilih Agentfone GPS Test sebagai aplikasi lokasi tiruan di Opsi developer. Gunakan layar terbagi. Simulasi berhenti saat aplikasi tidak terlihat.");box.addView(help);
   status=new TextView(this);status.setTextIsSelectable(true);status.setText("Belum aktif");status.setPadding(0,pad,0,pad);box.addView(status);
   String[] names={"Lintang awal","Bujur awal","Lintang akhir","Bujur akhir","Durasi (detik, 1–3600)","Akurasi (meter)"};
   String[] values={"-6.2000","106.8100","-6.2010","106.8120","60","5"};
@@ -44,7 +44,7 @@ public final class Main extends Activity {
    if(!manager.isLocationEnabled()){status.setText("Aktifkan Lokasi pada perangkat uji.");return;}
    manager.addTestProvider(GPS,new ProviderProperties.Builder().setAccuracy(ProviderProperties.ACCURACY_FINE).setHasSatelliteRequirement(true).build());
    attached=true;manager.setTestProviderEnabled(GPS,true);start=SystemClock.elapsedRealtime();tick();
-  }catch(SecurityException e){stopTest("Pilih Gawai GPS Test di Opsi developer terlebih dahulu.");}
+  }catch(SecurityException e){stopTest("Pilih Agentfone GPS Test di Opsi developer terlebih dahulu.");}
    catch(RuntimeException e){stopTest("GPS tidak tersedia: "+e.getClass().getSimpleName());}
  }
  private void tick(){

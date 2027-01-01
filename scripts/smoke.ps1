@@ -8,7 +8,7 @@ $Root = Get-GawaiRoot
 Set-Location $Root
 
 $timeoutS = if ($env:GW_SMOKE_TIMEOUT) { [int]$env:GW_SMOKE_TIMEOUT } else { 1800 }
-$memoryMib = if ($env:GW_MEMORY_MIB) { $env:GW_MEMORY_MIB } else { "1536" }
+$memoryMib = if ($env:GW_MEMORY_MIB) { $env:GW_MEMORY_MIB } else { "2560" }
 $cpus = if ($env:GW_CPUS) { $env:GW_CPUS } else { "2" }
 $adbPort = if ($env:GW_ADB_PORT) { $env:GW_ADB_PORT } else { "5555" }
 $guest = if ($env:GW_GUEST_ARCH) { $env:GW_GUEST_ARCH } else { "x86_64" }

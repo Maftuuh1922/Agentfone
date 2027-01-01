@@ -2,7 +2,7 @@
 # Prepare a Developer ID signature and optional notarization.
 # Does not invent credentials. Ad-hoc signing is not distribution.
 set -eu
-app=${1:-"${GW_PREVIEW_DEST:-$HOME/Applications/Gawai Phone.app}"}
+app=${1:-"${GW_PREVIEW_DEST:-$HOME/Applications/Agentfone Phone.app}"}
 identity=${GW_CODESIGN_IDENTITY:-}
 if [ -z "$identity" ] || [ "$identity" = "-" ]; then
   echo "Set GW_CODESIGN_IDENTITY to a Developer ID Application identity." >&2
