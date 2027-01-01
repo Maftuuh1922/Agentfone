@@ -46,7 +46,8 @@ int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
                 backing:NSBackingStoreBuffered defer:NO];
             window.releasedWhenClosed = NO;
-            window.title = @"Phone | API 37";
+            window.title = @"Agentfone";
+            window.acceptsMouseMovedEvents = YES;
             view = [[PhoneCanvas alloc] initWithFrame:rect];
             view.layer = [CALayer layer];
             view.wantsLayer = YES;
@@ -96,6 +97,14 @@ int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
                 }
                 if (event) [NSApp sendEvent:event];
                 [NSApp updateWindows];
+                if (event && event.type == NSEventTypeMouseMoved && event.window == window) {
+                    NSPoint point = [view convertPoint:event.locationInWindow fromView:nil];
+                    if (NSPointInRect(point, view.bounds)) {
+                        *x = (size_t)point.x;
+                        *y = (size_t)point.y;
+                        return 3;
+                    }
+                }
                 if (view.pending) {
                     view.pending = NO;
                     *x = (size_t)view.press.x;

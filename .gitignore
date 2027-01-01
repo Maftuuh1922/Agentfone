@@ -1,4 +1,4 @@
-# Gawai Phone only. Review new paths before adding them.
+# Agentfone only. Review new paths before adding them.
 *
 !*/
 !/.gitattributes
@@ -6,6 +6,11 @@
 !/runtime/build.rs
 !/runtime/compat.sh
 !/runtime/src/boot.rs
+!/runtime/src/launcher.rs
+!/runtime/src/library.rs
+!/runtime/src/logo.rs
+!/runtime/src/shell.rs
+!/runtime/tests/cli.rs
 !/runtime/src/window.m
 !/docs/mcp-design.md
 !/runtime/measure_window.py

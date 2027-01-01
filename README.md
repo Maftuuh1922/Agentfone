@@ -1,8 +1,8 @@
-# Gawai Phone · Native
+# Agentfone · Native
 
-Gawai Phone menjalankan LineageOS 24 (Android 17, x86_64) di Mac Intel lewat Apple Virtualization.framework. Antarmuka macOS memakai AppKit. Modul Rust menyiapkan media USB virtual untuk mengirim APK ke Android.
+Agentfone menjalankan LineageOS 24 (Android 17, x86_64) di Mac Intel lewat Apple Virtualization.framework. Antarmuka macOS memakai AppKit. Modul Rust menyiapkan media USB virtual untuk mengirim APK ke Android. Mesin ringan ada di [runtime](runtime/README.md).
 
-**Mulai dari [kode utama Gawai Phone](native/lineage24/enforcing/devfix/preview.m)** untuk melihat cara aplikasi membuat mesin virtual, menampilkan layar ponsel, dan menangani input.
+**Mulai dari [kode utama Agentfone](native/lineage24/enforcing/devfix/preview.m)** untuk melihat cara aplikasi membuat mesin virtual, menampilkan layar ponsel, dan menangani input.
 
 | Yang mau dilihat | Kode |
 | --- | --- |

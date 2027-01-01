@@ -1537,6 +1537,7 @@ impl Session {
             match unsafe { phone_next(token, recycle, data, W, H, &mut x, &mut y) } {
                 1 if x < W && y < H => self.tap(x, y)?,
                 2 => self.key(x)?,
+                3 => {}
                 0 => return Some(()),
                 _ => return None,
             }
@@ -1545,10 +1546,11 @@ impl Session {
     #[cfg(not(target_os = "macos"))]
     fn window(&mut self) -> Option<()> {
         use crate::native::{Event, Window};
-        let mut window = Window::open("Phone | API 37", W, H)?;
+        let mut window = Window::open("Agentfone", W, H)?;
         loop {
             match window.next(&self.frame.pixels, self.frame.damage.take())? {
                 Event::Tap(x, y) => self.tap(x, y)?,
+                Event::Move(_, _) => {}
                 Event::Key(key) => self.key(key)?,
                 Event::Close => return Some(()),
             }
@@ -1770,6 +1772,52 @@ fn create(
     Some((app, images))
 }
 // Everything the runtime needs from the platform image, which is then freed.
+pub(crate) fn getter(jar: &Path) -> Option<std::rc::Rc<TextGetter>> {
+    Some(std::rc::Rc::new(platform(jar)?))
+}
+
+pub(crate) struct Phone(Session);
+impl Phone {
+    pub(crate) fn pixels(&self) -> &[u32] {
+        &self.0.frame.pixels
+    }
+    pub(crate) fn tap(&mut self, x: usize, y: usize) -> Option<()> {
+        self.0.tap(x, y)
+    }
+    pub(crate) fn key(&mut self, key: usize) -> Option<()> {
+        self.0.key(key)
+    }
+}
+pub(crate) fn open_phone(getter: std::rc::Rc<TextGetter>, apk: &Path) -> Option<Phone> {
+    Some(Phone(open(getter, apk, false)?))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn pump(frame: &Frame) -> Option<(i32, usize, usize)> {
+    extern "C" {
+        fn phone_next(
+            token: *mut std::ffi::c_void,
+            release: extern "C" fn(*mut std::ffi::c_void),
+            pixels: *const u32,
+            w: usize,
+            h: usize,
+            x: *mut usize,
+            y: *mut usize,
+        ) -> i32;
+    }
+    if frame.pixels.len() != W * H {
+        return None;
+    }
+    let mut owned = Box::new(Frame::new()?);
+    owned.pixels.copy_from_slice(&frame.pixels);
+    let data = owned.pixels.as_ptr();
+    let token = Box::into_raw(owned).cast();
+    let (mut x, mut y) = (0, 0);
+    // SAFETY: the provider owns the copied frame until its one release callback.
+    let code = unsafe { phone_next(token, recycle, data, W, H, &mut x, &mut y) };
+    Some((code, x, y))
+}
+
 fn platform(jar: &Path) -> Option<TextGetter> {
     let f = Framework::open_ui(jar)?;
     #[cfg(feature = "heap-profile")]

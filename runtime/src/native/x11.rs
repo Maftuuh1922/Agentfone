@@ -63,6 +63,7 @@ impl Window {
             &CreateWindowAux::new().background_pixel(black).event_mask(
                 EventMask::EXPOSURE
                     | EventMask::BUTTON_PRESS
+                    | EventMask::POINTER_MOTION
                     | EventMask::KEY_PRESS
                     | EventMask::STRUCTURE_NOTIFY,
             ),
@@ -129,6 +130,14 @@ impl Window {
                     }
                 }
                 // The server also reports an unclaimed touch as button 1.
+                Message::MotionNotify(e) => {
+                    let (x, y) = (usize::try_from(e.event_x), usize::try_from(e.event_y));
+                    if let (Ok(x), Ok(y)) = (x, y) {
+                        if x < self.width && y < self.height {
+                            return Some(Event::Move(x, y));
+                        }
+                    }
+                }
                 Message::ButtonPress(e) if e.detail == 1 => {
                     let (x, y) = (usize::try_from(e.event_x), usize::try_from(e.event_y));
                     if let (Ok(x), Ok(y)) = (x, y) {

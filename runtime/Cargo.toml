@@ -3,6 +3,15 @@ name = "phone-runtime"
 version = "0.1.0"
 edition = "2021"
 publish = false
+default-run = "phone-runtime"
+
+[[bin]]
+name = "phone-runtime"
+path = "src/main.rs"
+
+[[bin]]
+name = "agentfone"
+path = "src/main.rs"
 
 [features]
 heap-profile = []

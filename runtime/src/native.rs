@@ -14,6 +14,8 @@ pub use win32::Window;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     Tap(usize, usize),
+    /// Pointer moved inside the window. Used by the launcher hover state.
+    Move(usize, usize),
     /// Printable ASCII, or 8 for backspace.
     Key(usize),
     Close,

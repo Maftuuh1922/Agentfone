@@ -86,6 +86,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             0
         }
+        WM_MOUSEMOVE => {
+            let (x, y) = (lp as u16 as i16, (lp >> 16) as u16 as i16);
+            if let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) {
+                push(Event::Move(x, y));
+            }
+            0
+        }
         WM_CHAR => {
             // Ctrl+H also arrives as 8.
             let control = GetKeyState(i32::from(VK_CONTROL)) < 0;
@@ -232,7 +239,13 @@ mod tests {
         post(WM_LBUTTONDOWN, 0, 700 << 16);
         post(WM_LBUTTONDOWN, 0, 148 << 16 | 90);
         let all = Some([0, h]);
-        assert_eq!(window.next(&pixels, all), Some(Event::Tap(90, 148)));
+        let take = |window: &mut Window, pixels: &[u32], damage| loop {
+            match window.next(pixels, damage) {
+                Some(Event::Move(_, _)) => {}
+                other => break other,
+            }
+        };
+        assert_eq!(take(&mut window, &pixels, all), Some(Event::Tap(90, 148)));
         assert_eq!((pixel(0, 0), pixel(359, 639)), (0x332211, 0x332211));
 
         pixels.fill(0x445566);
@@ -241,10 +254,10 @@ mod tests {
         post(WM_CHAR, 8, 0);
         post(WM_CLOSE, 0, 0);
         let rows = Some([100, 200]);
-        assert_eq!(window.next(&pixels, rows), Some(Event::Key(0x68)));
+        assert_eq!(take(&mut window, &pixels, rows), Some(Event::Key(0x68)));
         assert_eq!((pixel(9, 99), pixel(9, 100)), (0x332211, 0x665544));
         assert_eq!((pixel(9, 199), pixel(9, 200)), (0x665544, 0x332211));
-        assert_eq!(window.next(&pixels, None), Some(Event::Key(8)));
-        assert_eq!(window.next(&pixels, None), Some(Event::Close));
+        assert_eq!(take(&mut window, &pixels, None), Some(Event::Key(8)));
+        assert_eq!(take(&mut window, &pixels, None), Some(Event::Close));
     }
 }

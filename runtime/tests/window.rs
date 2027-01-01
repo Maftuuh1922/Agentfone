@@ -159,7 +159,7 @@ fn find(conn: &RustConnection, parent: u32) -> Option<u32> {
             .get_window_attributes(id)
             .ok()
             .and_then(|c| c.reply().ok());
-        if name.is_some_and(|n| n.value == b"Phone | API 37")
+        if name.is_some_and(|n| n.value == b"Agentfone")
             && state.is_some_and(|s| s.map_state == MapState::VIEWABLE)
         {
             return Some(id);

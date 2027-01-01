@@ -1,4 +1,8 @@
-# Single-process Activity probe (Mac Intel)
+# Agentfone Lite
+
+Agentfone Lite is the single-process phone. `cargo build --release --locked` writes `target/release/agentfone` and `target/release/phone-runtime`. Open `agentfone` with no arguments to choose LITE, VM, or AUTO. `--engine lite|vm|auto` skips that screen. `agentfone install app.apk` copies a package into `~/.agentfone/apps`, and `agentfone apps` lists that folder. The lite home screen reads the same folder. If the VM launcher is missing, the VM card stays dim and the command prints `VM belum terpasang`. The window title is `Agentfone`.
+
+The lite window was measured on 1 January 2027 on this x86_64 machine. CourtCounter idle Rss, from `measure_window.py` under xvfb, had launch medians 7.484, 7.332 and 7.406 MiB; the median of those is 7.406 MiB, which the LITE card shows. The launcher window alone, three launches, 10 `VmRSS` samples 200 ms apart after a 2 s settle, had launch medians 6632, 6676 and 6668 KiB (6.512 MiB). These figures are resident size on this machine, not a private-memory budget.
 
 Only run locally built fixtures. Not a sandbox, installer, DEX verifier, or general Android implementation. Only the reviewed CourtCounter source build below is in scope beyond our fixtures. From `runtime/`, set `ANDROID_HOME` to an SDK with `platforms;android-37.0` and `build-tools;37.0.0`, put JDK 21 and stable Cargo on PATH, and use a private writable TMPDIR. Requires zip and Python 3.
 
@@ -111,7 +115,7 @@ Measured on 1 January 2027 on the same x86_64 virtual machine, with rustc 1.101.
 {
   "mcpServers": {
     "agentfone": {
-      "command": "/absolute/path/to/runtime/target/release/phone-runtime",
+      "command": "/absolute/path/to/runtime/target/release/agentfone",
       "args": ["--mcp", "/absolute/path/to/framework.jar", "/absolute/path/to/apps"]
     }
   }
