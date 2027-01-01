@@ -391,6 +391,12 @@ fn rewind_to_crash_restores_the_step_before() {
     let (x, y) = center(&boom);
     let crashed = phone.request("tap", json!({"x": x, "y": y}));
     assert_eq!(crashed["isError"], true, "{crashed}");
+    assert!(crashed["structuredContent"]["effects"]["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|line| line == "crash: before stop"));
+    assert!(crashed["structuredContent"]["effects"]["code"].is_array());
     let timeline = phone.call("timeline", json!({}));
     let steps = timeline["steps"].as_array().unwrap();
     assert_eq!(steps.len(), 1);
@@ -547,6 +553,12 @@ fn lifecycle_install_and_element_tools() {
     assert_eq!(phone.call("phone_status", json!({}))["ready"], false);
     let stopped = phone.refused("launch_app", json!({"package": COURT}));
     assert!(stopped.contains("phone_start"));
+    assert!(phone
+        .refused("press_key", json!({"key": "home"}))
+        .contains("phone_start"));
+    assert!(phone
+        .refused("rewind", json!({"step": 0}))
+        .contains("phone_start"));
     phone.call(
         "phone_start",
         json!({"engine": "lite", "deterministic": false, "seed": 0}),
@@ -568,10 +580,12 @@ fn build_and_run_opens_the_built_apk() {
     let apps = Apps::new("build", &[]);
     let project = std::env::temp_dir().join(format!("phone-project-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&project);
-    std::fs::create_dir_all(project.join("build/outputs/apk/debug")).unwrap();
+    std::fs::create_dir_all(project.join("app/build/outputs/apk/debug")).unwrap();
+    std::fs::create_dir_all(project.join("build/outputs/apk")).unwrap();
+    std::fs::write(project.join("build/outputs/apk/stale.apk"), b"stale").unwrap();
     let apk = std::env::var_os("COURT_APK").unwrap();
     let script = format!(
-        "#!/bin/sh\ncp '{}' '{}/build/outputs/apk/debug/app-debug.apk'\n",
+        "#!/bin/sh\ncp '{}' '{}/app/build/outputs/apk/debug/app-debug.apk'\n",
         apk.to_string_lossy(),
         project.display()
     );
@@ -588,6 +602,12 @@ fn build_and_run_opens_the_built_apk() {
     let built = phone.call("build_and_run", json!({"project": project}));
     assert_eq!(built["foreground"], COURT);
     assert_eq!(phone.view("id", "team_a_score")["text"], "0");
+    let plus = phone.view("text", "+3 Points");
+    phone.tap(&plus);
+    assert_eq!(phone.view("id", "team_a_score")["text"], "3");
+    let again = phone.call("build_and_run", json!({"project": project}));
+    assert_eq!(again["foreground"], COURT);
+    assert_eq!(phone.view("id", "team_a_score")["text"], "0");
     phone.call("uninstall_app", json!({"package": COURT}));
     assert!(phone.call("list_apps", json!({}))["apps"]
         .as_array()
@@ -595,4 +615,30 @@ fn build_and_run_opens_the_built_apk() {
         .is_empty());
     phone.close();
     let _ = std::fs::remove_dir_all(&project);
+}
+
+#[test]
+#[ignore = "requires real API 37 framework and COURT_APK from court.sh"]
+fn install_and_rewind_do_not_repeat_catalog_changes() {
+    let apps = Apps::new("catalog", &[]);
+    let source = std::env::temp_dir().join(format!("phone-source-{}.apk", std::process::id()));
+    std::fs::copy(std::env::var_os("COURT_APK").unwrap(), &source).unwrap();
+    let before = std::fs::read(&source).unwrap();
+    let mut phone = Client::start_with(&apps.0, &["--deterministic", "--seed", "4"]);
+    phone.call("install_apk", json!({"path": source}));
+    assert_eq!(std::fs::read(&source).unwrap(), before);
+    phone.launch(COURT);
+    let refused = phone.refused("rewind", json!({"step": 0}));
+    assert!(refused.contains("install"));
+    assert_eq!(
+        phone.call("list_apps", json!({}))["apps"][0]["package"],
+        COURT
+    );
+    let replayed = phone.refused(
+        "replay",
+        json!({"actions": [{"tool": "install_apk", "arguments": {"path": source}}]}),
+    );
+    assert!(replayed.contains("recorded phone actions"));
+    phone.close();
+    let _ = std::fs::remove_file(&source);
 }

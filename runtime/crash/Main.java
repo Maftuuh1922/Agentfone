@@ -14,6 +14,7 @@ public final class Main extends Activity {
 
     public void boom(View view) {
         ((TextView) findViewById(R.id.status)).setText("before");
+        android.util.Log.e("crash", "before stop");
         try {
             Thread.sleep(1);
         } catch (InterruptedException ignored) {

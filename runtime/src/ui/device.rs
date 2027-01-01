@@ -46,6 +46,8 @@ struct Device {
     screen_before: Vec<View>,
     replaying: bool,
     crash_code: Vec<String>,
+    crash_logs: Vec<String>,
+    crash_state: Vec<serde_json::Value>,
     stopped: bool,
     saved: HashMap<String, Shot>,
     last_logs: Vec<String>,
@@ -65,6 +67,8 @@ pub fn serve(getter: Rc<TextGetter>, source: &Path, watch: watch::Watch) -> Opti
         screen_before: Vec::new(),
         replaying: false,
         crash_code: Vec::new(),
+        crash_logs: Vec::new(),
+        crash_state: Vec::new(),
         stopped: false,
         saved: HashMap::new(),
         last_logs: Vec::new(),
@@ -250,7 +254,10 @@ impl Device {
         let done = self.running.as_mut().and_then(|r| action(&mut r.session));
         done.ok_or_else(|| {
             if let Some(running) = self.running.as_ref() {
-                self.crash_code = running.session.app.watch.code(true);
+                let app = &running.session.app;
+                self.crash_code = app.watch.code(true);
+                self.crash_logs = app.watch.logs().to_vec();
+                self.crash_state = app.watch.state(&running.session.dex, &app.fields);
             }
             self.running = None;
             self.home = true;
@@ -289,7 +296,12 @@ impl Device {
             )
         } else {
             let code = self.crash_code.iter().take(16).cloned().collect();
-            (code, Vec::new(), Vec::new(), self.crash_code.len() > 16)
+            (
+                code,
+                self.crash_state.clone(),
+                self.crash_logs.clone(),
+                self.crash_code.len() > 16,
+            )
         };
         let effects = serde_json::json!({
             "ui_diff": watch::diff(before, &after),
@@ -350,6 +362,12 @@ impl Device {
             self.running = None;
             return Ok(());
         };
+        let Some(entry) = read(path) else {
+            return refuse("The saved APK is no longer readable.");
+        };
+        if shot.package.as_deref() != Some(entry.listing.package.as_str()) {
+            return refuse("The saved APK no longer matches its package.");
+        }
         let mut session = open_with(
             self.getter.clone(),
             path,
@@ -497,7 +515,11 @@ impl Device {
         let Some(shot) = self.saved.get(name).cloned() else {
             return refuse(format!("There is no snapshot {name}."));
         };
-        self.restore(&shot)?;
+        let checkpoint = self.shot();
+        if let Err(error) = self.restore(&shot) {
+            let _ = self.restore(&checkpoint);
+            return Err(error);
+        }
         Ok(serde_json::json!({
             "name": name,
             "foreground": self.foreground(),
@@ -509,18 +531,64 @@ impl Device {
             return refuse("install_apk needs an apps directory.");
         }
         let src = Path::new(path);
+        let Ok(meta) = std::fs::symlink_metadata(src) else {
+            return refuse("That file is not a readable app.");
+        };
+        if !meta.file_type().is_file() {
+            return refuse("install_apk needs a regular APK file.");
+        }
         let Some(app) = read(src) else {
             return refuse("That file is not a readable app.");
         };
-        let Some(name) = src.file_name() else {
-            return refuse("path must name an APK file.");
+        let package = app.listing.package.clone();
+        let existing = self
+            .catalog()?
+            .into_iter()
+            .find(|entry| entry.listing.package == package);
+        let dest = existing
+            .as_ref()
+            .map(|entry| entry.path.clone())
+            .unwrap_or_else(|| self.source.join(format!("{package}.apk")));
+        if let Ok(dest_meta) = std::fs::symlink_metadata(&dest) {
+            if dest_meta.file_type().is_symlink() || !dest_meta.file_type().is_file() {
+                return refuse("The catalog entry is not a regular file.");
+            }
+            if let Some(owner) = read(&dest) {
+                if owner.listing.package != package {
+                    return refuse("That catalog file belongs to another package.");
+                }
+            }
+        }
+        let same = match (src.canonicalize(), dest.canonicalize()) {
+            (Ok(from), Ok(to)) => from == to,
+            _ => false,
         };
-        let dest = self.source.join(name);
-        if std::fs::copy(src, &dest).is_err() {
-            return refuse("Could not copy the APK.");
+        if !same {
+            let stage = self.source.join(format!(".{package}.apk.part"));
+            if std::fs::symlink_metadata(&stage)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                return refuse("The catalog staging file is a symlink.");
+            }
+            if std::fs::copy(src, &stage).is_err() {
+                return refuse("Could not copy the APK.");
+            }
+            let Some(staged) = read(&stage) else {
+                let _ = std::fs::remove_file(&stage);
+                return refuse("The copied APK is not readable.");
+            };
+            if staged.listing.package != package {
+                let _ = std::fs::remove_file(&stage);
+                return refuse("The copied APK does not match its package.");
+            }
+            if std::fs::rename(&stage, &dest).is_err() {
+                let _ = std::fs::remove_file(&stage);
+                return refuse("Could not replace the catalog APK.");
+            }
         }
         Ok(serde_json::json!({
-            "package": app.listing.package,
+            "package": package,
             "label": app.listing.label,
         }))
     }
@@ -639,23 +707,24 @@ impl Device {
         if !gradlew.is_file() {
             return refuse("project must contain gradlew.");
         }
-        let output = std::process::Command::new(&gradlew)
-            .arg("assembleDebug")
-            .current_dir(dir)
-            .output();
-        let Ok(output) = output else {
-            return refuse("Could not start gradlew.");
-        };
-        if !output.status.success() {
-            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
-            return refuse(text);
+        let started = std::time::SystemTime::now();
+        let output = run_build(&gradlew, dir)?;
+        if !output.0 {
+            return refuse(output.1);
         }
-        let Some(apk) = newest_apk(&dir.join("build/outputs/apk")) else {
-            return refuse("The build produced no APK.");
+        let Some(apk) = debug_apk(dir, started) else {
+            return refuse("The build produced no debug APK.");
         };
         let installed = self.install_apk(apk.to_str().unwrap_or(""))?;
         let package = installed["package"].as_str().unwrap_or("").to_owned();
+        if self
+            .running
+            .as_ref()
+            .is_some_and(|running| running.package == package)
+        {
+            self.running = None;
+            self.home = true;
+        }
         Phone::launch(self, &package)?;
         Ok(serde_json::json!({
             "package": package,
@@ -718,6 +787,7 @@ impl mcp::Phone for Device {
         })
     }
     fn press(&mut self, key: Key) -> Result<(), Failure> {
+        self.awake()?;
         let focus = self.front().ok().and_then(|r| r.session.focus);
         match key {
             Key::Home => self.home = true,
@@ -876,24 +946,31 @@ impl mcp::Phone for Device {
         Ok(serde_json::json!({"steps": steps, "branches": branches}))
     }
     fn rewind(&mut self, step: usize) -> Result<serde_json::Value, Failure> {
+        self.awake()?;
         if !self.watch.deterministic {
             return refuse("rewind needs deterministic mode.");
         }
         if step > self.steps.len() {
             return refuse("step is past the end of the timeline.");
         }
-        if step < self.steps.len() {
-            self.branches.push(self.steps.split_off(step));
+        if self.steps[step..]
+            .iter()
+            .any(|item| catalog_step(&item.tool))
+        {
+            return refuse("rewind cannot cross an install, uninstall, or build.");
         }
+        let checkpoint = self.shot();
         let found = self
             .shots
             .iter()
             .rev()
             .find(|(at, _)| *at <= step)
             .map(|(at, shot)| (*at, shot.clone()));
-        self.shots.retain(|(at, _)| *at <= step);
         let from = if let Some((at, shot)) = found {
-            self.restore(&shot)?;
+            if self.restore(&shot).is_err() {
+                let _ = self.restore(&checkpoint);
+                return refuse("Could not restore the timeline snapshot.");
+            }
             at
         } else {
             self.running = None;
@@ -904,6 +981,7 @@ impl mcp::Phone for Device {
         // matches the first visit, including the clock and the random stream.
         let replay: Vec<_> = self.steps[from..step]
             .iter()
+            .filter(|item| !catalog_step(&item.tool))
             .map(|s| (s.tool.clone(), s.arguments.clone()))
             .collect();
         self.replaying = true;
@@ -911,10 +989,15 @@ impl mcp::Phone for Device {
             let args = arguments.as_object().cloned().unwrap_or_default();
             if self.replay_one(&tool, &args).is_err() {
                 self.replaying = false;
+                let _ = self.restore(&checkpoint);
                 return refuse("Could not replay the timeline.");
             }
         }
         self.replaying = false;
+        if step < self.steps.len() {
+            self.branches.push(self.steps.split_off(step));
+        }
+        self.shots.retain(|(at, _)| *at <= step);
         Ok(serde_json::json!({
             "step": step,
             "foreground": self.foreground(),
@@ -958,6 +1041,8 @@ impl mcp::Phone for Device {
         self.last = None;
         self.last_logs.clear();
         self.crash_code.clear();
+        self.crash_logs.clear();
+        self.crash_state.clear();
         if self.source.is_file() {
             if let Some(app) = read(&self.source) {
                 let _ = self.load(app);
@@ -1072,27 +1157,97 @@ fn rss_kib() -> Option<u64> {
             .and_then(|rest| rest.split_whitespace().next()?.parse().ok())
     })
 }
-fn newest_apk(dir: &Path) -> Option<PathBuf> {
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+fn catalog_step(tool: &str) -> bool {
+    matches!(tool, "install_apk" | "uninstall_app" | "build_and_run")
+}
+fn debug_apk(project: &Path, started: std::time::SystemTime) -> Option<PathBuf> {
+    let mut dirs = vec![
+        project.join("app/build/outputs/apk/debug"),
+        project.join("build/outputs/apk/debug"),
+    ];
+    if let Ok(entries) = std::fs::read_dir(project) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path.join("build/outputs/apk/debug"));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("apk"))
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if !meta.file_type().is_file()
+                || !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("apk"))
             {
-                let modified = entry.metadata().and_then(|m| m.modified()).ok()?;
-                if best.as_ref().is_none_or(|(at, _)| modified >= *at) {
-                    best = Some((modified, path));
-                }
+                continue;
+            }
+            let modified = meta.modified().ok()?;
+            if modified + std::time::Duration::from_secs(2) < started {
+                continue;
+            }
+            if !found.iter().any(|seen| seen == &path) {
+                found.push(path);
             }
         }
     }
-    best.map(|(_, path)| path)
+    match found.as_slice() {
+        [apk] => Some(apk.clone()),
+        _ => None,
+    }
+}
+fn run_build(gradlew: &Path, dir: &Path) -> Result<(bool, String), Failure> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(gradlew)
+        .arg("assembleDebug")
+        .current_dir(dir)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| Failure::Refused("Could not start gradlew.".into()))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out = std::thread::spawn(move || read_cap(stdout, 64 * 1024));
+    let err = std::thread::spawn(move || read_cap(stderr, 64 * 1024));
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() > std::time::Duration::from_secs(120) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return refuse("The build ran longer than 120 seconds.");
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(_) => return refuse("Could not wait for the build."),
+        }
+    };
+    let mut text = String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned();
+    text.push_str(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
+    Ok((status.success(), text))
+}
+fn read_cap<R: std::io::Read>(file: Option<R>, cap: usize) -> Vec<u8> {
+    let Some(mut file) = file else {
+        return Vec::new();
+    };
+    let mut buf = Vec::new();
+    let mut tmp = [0; 4096];
+    while let Ok(n) = file.read(&mut tmp) {
+        if n == 0 {
+            break;
+        }
+        let room = cap.saturating_sub(buf.len());
+        if room > 0 {
+            buf.extend_from_slice(&tmp[..n.min(room)]);
+        }
+    }
+    buf
 }

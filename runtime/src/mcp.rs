@@ -403,7 +403,7 @@ impl<P: Phone> Server<P> {
                 let mut value = failed(STOPPED);
                 if action {
                     if let Some(effects) = self.phone.finish(Some(STOPPED.into())) {
-                        value["structuredContent"] = effects;
+                        value["structuredContent"] = json!({"effects": effects});
                     }
                     self.phone.record_step(name, args);
                     if self.recording {
@@ -433,11 +433,17 @@ impl<P: Phone> Server<P> {
         let Some(actions) = args.get("actions").and_then(Value::as_array) else {
             return failed("actions must be an array of recorded tool calls");
         };
-        let mut last = json!({});
+        if actions.is_empty() {
+            return structured(json!({"replayed": 0}));
+        }
+        let mut last = structured(json!({"replayed": 0}));
         for action in actions {
             let Some(tool) = action.get("tool").and_then(Value::as_str) else {
                 return failed("each action needs a tool name");
             };
+            if !replayable(tool) {
+                return failed("replay only runs recorded phone actions");
+            }
             let empty = Map::new();
             let arguments = action
                 .get("arguments")
@@ -758,6 +764,7 @@ fn tools() -> Value {
     dump["$defs"] = json!({"view": node});
     let read = json!({"readOnlyHint": true, "openWorldHint": false});
     let write = json!({"readOnlyHint": false, "idempotentHint": false, "openWorldHint": false});
+    let host = json!({"readOnlyHint": false, "idempotentHint": false, "openWorldHint": true});
     json!([
         {
             "name": "list_apps",
@@ -948,13 +955,13 @@ fn tools() -> Value {
             "name": "install_apk",
             "description": "Copy an APK into the apps directory. The path is a host file the runtime can read.",
             "inputSchema": input(json!({"path": {"type": "string"}})),
-            "annotations": write,
+            "annotations": host,
         },
         {
             "name": "uninstall_app",
             "description": "Remove an installed APK from the apps directory.",
             "inputSchema": input(json!({"package": {"type": "string"}})),
-            "annotations": write,
+            "annotations": host,
         },
         {
             "name": "stop_app",
@@ -1005,9 +1012,24 @@ fn tools() -> Value {
             "name": "build_and_run",
             "description": "Run ./gradlew assembleDebug in the project, install the APK, and open it.",
             "inputSchema": input(json!({"project": {"type": "string"}})),
-            "annotations": write,
+            "annotations": host,
         },
     ])
+}
+pub fn replayable(tool: &str) -> bool {
+    matches!(
+        tool,
+        "launch_app"
+            | "tap"
+            | "type_text"
+            | "press_key"
+            | "swipe"
+            | "scroll"
+            | "long_press"
+            | "tap_element"
+            | "stop_app"
+            | "reload"
+    )
 }
 pub fn collect_id(view: &View, id: &str, out: &mut Vec<View>) {
     if view.id.as_deref() == Some(id) {
@@ -1171,6 +1193,24 @@ mod tests {
         assert_eq!(root["children"][0]["children"], json!([]));
         assert_eq!(out[4]["result"]["content"][0]["data"], "aW1hZ2U=");
         assert!(out.iter().all(|r| r["result"]["resultType"] == "complete"));
+    }
+    #[test]
+    fn replay_rejects_host_tools_and_accepts_an_empty_list() {
+        let out = exchange(&[
+            tool("replay", json!({"actions": []})),
+            tool(
+                "replay",
+                json!({"actions": [{"tool": "build_and_run", "arguments": {"project": "/tmp"}}]}),
+            ),
+            tool(
+                "replay",
+                json!({"actions": [{"tool": "replay", "arguments": {"actions": []}}]}),
+            ),
+        ]);
+        assert_eq!(out[0]["result"]["isError"], false);
+        assert_eq!(out[0]["result"]["structuredContent"]["replayed"], 0);
+        assert_eq!(out[1]["result"]["isError"], true);
+        assert_eq!(out[2]["result"]["isError"], true);
     }
     #[test]
     fn handshake_clients_get_their_revision() {

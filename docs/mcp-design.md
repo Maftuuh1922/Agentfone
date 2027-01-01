@@ -162,11 +162,11 @@ A CourtCounter tap on "+3 Points" records `MainActivity.addThreeForTeamA` and `d
 
 Start with `--deterministic --seed N`, or call `phone_start` with `deterministic` and `seed`. The clock starts at 2024-01-01 00:00:00 UTC plus the seed, in milliseconds, and moves only when a gesture advances time. `Random`, `SecureRandom.nextInt` and `UUID.randomUUID` use that seed. Network classes are refused. `Handler` timers are not implemented. Two runs with the same seed and the same actions produced identical `dump_ui`, screenshot bytes and `effects` for CourtCounter, TwoActivities and DialogForAlert.
 
-`record` with `action` `start` or `stop` keeps the action calls. `replay` runs a recorded list again.
+`record` with `action` `start` or `stop` keeps the action calls. `replay` runs recorded phone actions again. It refuses host builds, installs, and nested replay. An empty list returns `replayed: 0`.
 
 ### Timeline
 
-`timeline` lists the actions since the phone started, numbered from 1, with the effects of each one. `rewind` takes `step` and restores the phone to the state after that step. Step 0 is the state before the first action. Rewind needs deterministic mode. It restores the nearest snapshot at or before that step, then replays the kept actions. Snapshots are taken at step 0 and every 8 steps. The abandoned suffix stays visible under `branches` and is not run. After `rewind` to step 5 on CourtCounter, `dump_ui`, the screenshot and the score matched the first visit to that step.
+`timeline` lists the actions since the phone started, numbered from 1, with the effects of each one. `rewind` takes `step` and restores the phone to the state after that step. Step 0 is the state before the first action. Rewind needs deterministic mode. It restores the nearest snapshot at or before that step, then replays the kept actions. Snapshots are taken at step 0 and every 8 steps. The abandoned suffix stays visible under `branches` and is not run. Rewind refuses to cross `install_apk`, `uninstall_app` or `build_and_run`, and it never repeats those host changes. After `rewind` to step 5 on CourtCounter, `dump_ui`, the screenshot and the score matched the first visit to that step.
 
 `rewind_to_crash` restores the state before the last stopped action and returns that crash, its effects, and the recorded methods.
 
@@ -182,11 +182,11 @@ Start with `--deterministic --seed N`, or call `phone_start` with `deterministic
 | `phone_status` | none | Engine, readiness, seed, foreground, and `rss_kib` on Linux |
 | `phone_reset` | none | `phone_start` with the current seed |
 | `snapshot_save` / `snapshot_restore` | `name` | Named in-memory state |
-| `install_apk` | `path` | Copies a host APK into the apps directory |
+| `install_apk` | `path` | Stages a host APK and replaces that package in the apps directory |
 | `uninstall_app` | `package` | Deletes that APK from the apps directory |
 | `stop_app` | none | Unloads the open app |
 | `reload` | optional `keep_state` | Opens the current APK again |
-| `build_and_run` | `project` | Runs `./gradlew assembleDebug`, installs the APK, opens it |
+| `build_and_run` | `project` | Runs `./gradlew assembleDebug` for at most 120 seconds, installs the fresh debug APK, and opens that build |
 
 `install_apk` and `build_and_run` need an apps directory. They read host paths chosen by the caller. The runtime is not a sandbox.
 
