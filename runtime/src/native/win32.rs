@@ -252,6 +252,7 @@ mod tests {
         assert_eq!(window.next(&pixels, rows), Some(Event::Key(0x68)));
         assert_eq!((pixel(9, 99), pixel(9, 100)), (0x332211, 0x665544));
         assert_eq!((pixel(9, 199), pixel(9, 200)), (0x665544, 0x332211));
+        assert_eq!(window.next(&pixels, None), Some(Event::Key(13)));
         assert_eq!(window.next(&pixels, None), Some(Event::Key(8)));
         assert_eq!(window.next(&pixels, None), Some(Event::Close));
     }
