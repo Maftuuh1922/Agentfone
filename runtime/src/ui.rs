@@ -16,6 +16,7 @@ use std::{
 use zip::ZipArchive;
 mod device;
 const FAB: &str = "Landroid/support/design/widget/FloatingActionButton;";
+const RECYCLER: &str = "Landroid/support/v7/widget/RecyclerView;";
 const BAR: &str = "Landroid/support/v7/widget/Toolbar;";
 const BUILDER: &str = "Landroid/support/v7/app/AlertDialog$Builder;";
 const ALERT: &str = "Landroid/support/v7/app/AlertDialog;";
@@ -330,7 +331,7 @@ impl App {
             .methods
             .contains_key(&("<clinit>".into(), String::new()))
         {
-            app.run(d, "<clinit>", "", Reg::Nil, 0, &mut 4096)?;
+            app.run(d, "<clinit>", "", Reg::Nil, (0, &mut 4096), None)?;
         }
         Some(app)
     }
@@ -369,6 +370,7 @@ impl App {
         r: &mut [Reg],
         depth: usize,
         fuel: &mut usize,
+        apk: Option<&mut ZipArchive<File>>,
     ) -> Option<Option<Option<Reg>>> {
         let slot = |i: usize| r.get((regs >> (4 * i)) & 15).cloned();
         let handled = |value: Option<Reg>| Some(Some(value));
@@ -456,7 +458,7 @@ impl App {
             args[0] = Reg::Object(obj.clone());
             r[regs & 15] = Reg::Object(obj);
         }
-        let value = self.exec(d, &target, sig, &args, depth + 1, fuel)?;
+        let value = self.exec(d, &target, sig, &args, depth + 1, fuel, apk)?;
         handled((!matches!(value, Reg::Nil)).then_some(value))
     }
     fn app_class(&self, class: &str) -> bool {
@@ -507,8 +509,8 @@ impl App {
         name: &str,
         arg: &str,
         input: Reg,
-        depth: usize,
-        fuel: &mut usize,
+        (depth, fuel): (usize, &mut usize),
+        apk: Option<&mut ZipArchive<File>>,
     ) -> Option<()> {
         let mut args = Vec::new();
         if name != "<clinit>" {
@@ -527,9 +529,10 @@ impl App {
             return None;
         }
         let desc = format!("{name}({arg})V");
-        self.exec(d, &self.owner.clone(), &desc, &args, depth, fuel)?;
+        self.exec(d, &self.owner.clone(), &desc, &args, depth, fuel, apk)?;
         Some(())
     }
+    #[allow(clippy::too_many_arguments)]
     fn exec(
         &mut self,
         d: &Dex,
@@ -538,6 +541,7 @@ impl App {
         args: &[Reg],
         depth: usize,
         fuel: &mut usize,
+        mut apk: Option<&mut ZipArchive<File>>,
     ) -> Option<Reg> {
         if depth > 12 {
             return None;
@@ -718,11 +722,28 @@ impl App {
                     self.refs.insert(key, (id, d.ty(d.u16(field + 2)?)?.into()));
                 }
                 0x1f if matches!(r.get(a)?, Reg::Pending(_)) => {
-                    if !matches!(
-                        d.ty(word()?)?,
-                        VIEW | "Landroid/widget/EditText;" | BAR | FAB
-                    ) {
-                        return None;
+                    match d.ty(word()?)? {
+                        RECYCLER => {
+                            let Reg::Pending(id) = r.get(a)? else {
+                                return None;
+                            };
+                            // onCreate runs before inflation. Require an exact XML match.
+                            let z = apk.as_deref_mut()?;
+                            let res = Resources::parse(&entry(z, "resources.arsc")?)?;
+                            let root = resources::xml(&entry(z, res.string(self.layout?)?)?)?;
+                            let inner = included_content(&root, &res, z)?;
+                            let mut matches = inner
+                                .children
+                                .iter()
+                                .filter(|n| n.attrs.get("id") == Some(&Value::Ref(*id)));
+                            if matches.next()?.name != "android.support.v7.widget.RecyclerView"
+                                || matches.next().is_some()
+                            {
+                                return None;
+                            }
+                        }
+                        VIEW | "Landroid/widget/EditText;" | BAR | FAB => (),
+                        _ => return None,
                     }
                 }
                 0x1f => {
@@ -845,7 +866,19 @@ impl App {
                         _ => {}
                     }
                     match self.guest(
-                        d, op, owner, &sig, hi, &first, &second, &third, args, &mut r, depth, fuel,
+                        d,
+                        op,
+                        owner,
+                        &sig,
+                        hi,
+                        &first,
+                        &second,
+                        &third,
+                        args,
+                        &mut r,
+                        depth,
+                        fuel,
+                        apk.as_deref_mut(),
                     ) {
                         None => return None,
                         Some(None) => {}
@@ -864,7 +897,7 @@ impl App {
                      (0x6e,"Landroid/widget/Toast;","show()V",1,Reg::Toast(text),_,_)=>{
                         if self.widgets.last()?.kind=="Toast" {self.widgets.pop();}
                         self.widgets.push(Widget{kind:"Toast".into(),rect:[16,H-74,W-32,48],text:text.clone(),size:14.,color:0xffffffff,background:Some(0xff303030),id:0,src:None,click:None});continue},
-                     (0x6e,o,_,2,Reg::This,Reg::Text(s),_) if o==self.owner && matches!(d.method(id)?,(_,_,"Ljava/lang/String;"))=>{self.run(d,d.method(id)?.1,"Ljava/lang/String;",Reg::Text(s.clone()),depth+1,fuel)?;continue},
+                     (0x6e,o,_,2,Reg::This,Reg::Text(s),_) if o==self.owner && matches!(d.method(id)?,(_,_,"Ljava/lang/String;"))=>{self.run(d,d.method(id)?.1,"Ljava/lang/String;",Reg::Text(s.clone()),(depth+1,fuel),apk.as_deref_mut())?;continue},
                      (0x71,"Landroid/util/Log;","d(Ljava/lang/String;Ljava/lang/String;)I",2,Reg::Text(_),Reg::Text(_),_)=>continue,
                      (0x70,INTENT,"<init>(Landroid/content/Context;Ljava/lang/Class;)V",3,Reg::New(t),Reg::This,Reg::Class(target)) if t==INTENT=>{r[args&15]=Reg::Intent(Intent{target:Some(target),..Default::default()});continue},
                      (0x70,INTENT,"<init>()V",1,Reg::New(t),_,_) if t==INTENT=>{r[args&15]=Reg::Intent(Intent::default());continue},
@@ -1012,7 +1045,7 @@ impl App {
                         (0x6e, o, method, "I", "V", Reg::This, v @ Reg::Int(_))
                             if o == self.owner =>
                         {
-                            self.run(d, method, "I", v, depth + 1, fuel)?
+                            self.run(d, method, "I", v, (depth + 1, fuel), apk.as_deref_mut())?
                         }
                         _ => return None,
                     }
@@ -1242,8 +1275,14 @@ impl Session {
         if let Some(listener) = self.app.holds.get(&id).and_then(|h| h.click.clone()) {
             self.invoke_listener(&listener, "onClick(Landroid/view/View;)V", &[Reg::View(i)])?;
         } else if let Some(method) = self.app.widgets.get(i)?.click.clone() {
-            self.app
-                .run(&self.dex, &method, OBJECT, Reg::View(i), 0, &mut 4096)?;
+            self.app.run(
+                &self.dex,
+                &method,
+                OBJECT,
+                Reg::View(i),
+                (0, &mut 4096),
+                None,
+            )?;
         }
         Some(())
     }
@@ -1255,7 +1294,8 @@ impl Session {
         };
         let mut all = vec![listener.clone()];
         all.extend(args.iter().cloned());
-        self.app.exec(&self.dex, &class, desc, &all, 0, &mut 4096)
+        self.app
+            .exec(&self.dex, &class, desc, &all, 0, &mut 4096, None)
     }
     fn scroll_under(&self, x: usize, y: usize, axis: usize) -> Option<usize> {
         self.app
@@ -1318,8 +1358,8 @@ impl Session {
             "onActivityResult",
             RESULT,
             Reg::Returned(req, status, reply),
-            0,
-            &mut 4096,
+            (0, &mut 4096),
+            None,
         )?;
         self.app = caller;
         self.images = images;
@@ -1341,8 +1381,14 @@ impl Session {
             .contains_key(&("onBackPressed".into(), String::new()));
         if own {
             self.app.back_super = false;
-            self.app
-                .run(&self.dex, "onBackPressed", "", Reg::Nil, 0, &mut 4096)?;
+            self.app.run(
+                &self.dex,
+                "onBackPressed",
+                "",
+                Reg::Nil,
+                (0, &mut 4096),
+                None,
+            )?;
             if self.app.finished {
                 if self.caller.is_some() {
                     self.finish()?;
@@ -1438,6 +1484,13 @@ pub enum Mode {
     Mcp,
 }
 type Images = HashMap<String, Vec<u8>>;
+fn included_content(root: &Node, res: &Resources, z: &mut ZipArchive<File>) -> Option<Node> {
+    let include = root.children.iter().find(|n| n.name == "include")?;
+    let Value::Ref(id) = include.attrs.get("layout")? else {
+        return None;
+    };
+    resources::xml(&entry(z, res.string(*id)?)?)
+}
 fn coordinator(
     root: &Node,
     res: &Resources,
@@ -1458,10 +1511,7 @@ fn coordinator(
     {
         return None;
     }
-    let Value::Ref(id) = find("include")?.attrs.get("layout")? else {
-        return None;
-    };
-    let inner = resources::xml(&entry(z, res.string(*id)?)?)?;
+    let inner = included_content(root, res, z)?;
     let mut screen = layout::inflate(&inner, res, W, H - 56, 1., 1.)?;
     for v in &mut screen.widgets {
         v.rect[1] += 56;
@@ -1524,8 +1574,8 @@ fn create(
 ) -> Option<(App, Images)> {
     let mut app = App::load(d, owner)?;
     app.incoming = incoming;
-    app.run(d, "<init>", "", Reg::Nil, 0, &mut 4096)?;
-    app.run(d, "onCreate", BUNDLE, Reg::Bundle, 0, &mut 4096)?;
+    app.run(d, "<init>", "", Reg::Nil, (0, &mut 4096), None)?;
+    app.run(d, "onCreate", BUNDLE, Reg::Bundle, (0, &mut 4096), Some(z))?;
 
     let res = Resources::parse(&entry(z, "resources.arsc")?)?;
     let path = res.string(app.layout?)?;
