@@ -3,6 +3,7 @@ use super::{Dex, File, Read, ZipArchive};
 use std::collections::HashMap;
 pub struct Instance {
     pub ty: String,
+    pub strings: std::cell::RefCell<Vec<String>>,
     fields: HashMap<String, usize>,
 }
 fn image(name: &str) -> Option<Dex> {
@@ -46,6 +47,7 @@ pub fn construct(ty: &str) -> Option<Instance> {
     let jars = [image("core-oj.jar")?, image("core-libart.jar")?];
     let mut obj = Instance {
         ty: ty.into(),
+        strings: Default::default(),
         fields: HashMap::new(),
     };
     let mut chain = vec![];

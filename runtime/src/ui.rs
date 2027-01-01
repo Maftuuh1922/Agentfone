@@ -82,6 +82,7 @@ enum Reg {
     Int(i32),
     View(usize),
     New(String),
+    StringBuilder(std::rc::Rc<std::cell::RefCell<String>>),
     Collection(std::rc::Rc<crate::boot::Instance>),
     Context,
     Toast(String),
@@ -345,6 +346,17 @@ impl App {
                 0x0e => return Some(()),
                 0x0c => *r.get_mut(a)? = result.take()?,
                 0x12 => *r.get_mut(lo)? = Reg::Int((ins as i16 >> 12) as i32),
+                0x13 => *r.get_mut(a)? = Reg::Int(word()? as i16 as i32),
+                0x28 => {
+                    let delta = a as i8;
+                    if delta == 0 {
+                        return None;
+                    }
+                    p = (p - 2).checked_add_signed(isize::from(delta) * 2)?;
+                    if p < code + 16 || p >= end {
+                        return None;
+                    }
+                }
                 0x14 => *r.get_mut(a)? = Reg::Int((word()? | (word()? << 16)) as i32),
                 0x15 => *r.get_mut(a)? = Reg::Int((word()? << 16) as i32),
                 0x1a => *r.get_mut(a)? = Reg::Text(d.string(word()?)?.into()),
@@ -360,12 +372,13 @@ impl App {
                 0x67 | 0x69..=0x6d if name == "<clinit>" => {
                     *self.statics.get_mut(&word()?)? = r.get(a)?.clone();
                 }
-                0x33 => {
+                0x33 | 0x35 => {
                     let delta = word()? as i16;
                     let (Reg::Int(x), Reg::Int(y)) = (r.get(lo)?, r.get(hi)?) else {
                         return None;
                     };
-                    if x != y {
+                    let taken = if op == 0x35 { x >= y } else { x != y };
+                    if taken {
                         if delta < 2 {
                             return None;
                         }
@@ -374,6 +387,10 @@ impl App {
                 }
                 0x54 if matches!(r.get(hi)?, Reg::This) => {
                     let key = word()?;
+                    if let Some(list) = self.collections.get(&key) {
+                        *r.get_mut(lo)? = Reg::Collection(list.clone());
+                        continue;
+                    }
                     let (id, _) = self.refs.get(&key)?;
                     let idx = self.widgets.iter().position(|w| w.id == *id)?;
                     *r.get_mut(lo)? = Reg::View(idx);
@@ -453,6 +470,61 @@ impl App {
                     } else {
                         Reg::Nil
                     };
+                    const SB: &str = "Ljava/lang/StringBuilder;";
+                    match (op, owner, sig.as_str(), hi, &first, &second) {
+                        (
+                            0x70,
+                            SB,
+                            "<init>(Ljava/lang/String;)V",
+                            2,
+                            Reg::New(ty),
+                            Reg::Text(text),
+                        ) if ty == SB => {
+                            r[args & 15] = Reg::StringBuilder(std::rc::Rc::new(
+                                std::cell::RefCell::new(text.clone()),
+                            ));
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            SB,
+                            "append(I)Ljava/lang/StringBuilder;",
+                            2,
+                            Reg::StringBuilder(s),
+                            Reg::Int(n),
+                        ) => {
+                            let mut text = s.try_borrow_mut().ok()?;
+                            if text.len() > 4096 {
+                                return None;
+                            }
+                            text.push_str(&n.to_string());
+                            result = Some(first.clone());
+                            continue;
+                        }
+                        (0x6e, SB, "toString()Ljava/lang/String;", 1, Reg::StringBuilder(s), _) => {
+                            result = Some(Reg::Text(s.try_borrow().ok()?.clone()));
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            "Ljava/util/LinkedList;",
+                            "addLast(Ljava/lang/Object;)V",
+                            2,
+                            Reg::Collection(list),
+                            Reg::Text(value),
+                        ) if list.ty == owner => {
+                            let mut items = list.strings.try_borrow_mut().ok()?;
+                            if items.len() >= 1024 || value.len() > 4096 {
+                                return None;
+                            }
+                            items.push(value.clone());
+                            if std::env::var_os("PHONE_TRACE").is_some() {
+                                eprintln!("LinkedList size={}", items.len());
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
                     const INTENT: &str = "Landroid/content/Intent;";
                     match (op,owner,sig.as_str(),hi,&first,&second,third){
                      (0x6e,o,"setSupportActionBar(Landroid/support/v7/widget/Toolbar;)V",2,Reg::This,Reg::Pending(id),_) if o==self.owner=>{self.bar=Some(*id);continue},

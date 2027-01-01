@@ -55,3 +55,20 @@ fn round_trip() {
     assert!(text.contains("Message Received | alpha"));
     assert!(text.ends_with("Reply Received | beta | alpha\n"));
 }
+#[test]
+#[ignore = "requires API 37 framework, PHONE_BOOT and RECYCLER_APK from compat.sh"]
+fn recycler_population_loop() {
+    let out = Command::new(env!("CARGO_BIN_EXE_phone-runtime"))
+        .arg("--ui")
+        .arg(std::env::var_os("FRAMEWORK").unwrap())
+        .arg(std::env::var_os("RECYCLER_APK").unwrap())
+        .env("PHONE_TRACE", "1")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let trace = String::from_utf8(out.stderr).unwrap();
+    assert!(trace.contains("onCreate pc=0027 op=13"));
+    assert_eq!(trace.matches("onCreate pc=003e op=d8").count(), 20);
+    assert!(trace.contains("LinkedList size=20\n"));
+    assert!(trace.contains("onCreate pc=0041 op=14"));
+}
