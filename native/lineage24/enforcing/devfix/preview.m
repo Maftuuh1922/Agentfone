@@ -62,13 +62,14 @@ extern int gw_write_usb(const char *source, const char *destination, const char 
 static NSURL *gpsAPK(void){
     return [NSBundle.mainBundle URLForResource:@"Gawai-GPS-Test" withExtension:@"apk"];
 }
-static BOOL validGPS(NSURL *url){return url && matches(url,@"8c367bf60f175c1426f402424228df3f9fcc87519e364a0210fe1fd445c0eed7");}
+#include "gps_pins.h"
+static BOOL validGPS(NSURL *url){return url && matches(url,gwGPSTestPin());}
 static NSURL *driveAPK(void){return [NSBundle.mainBundle URLForResource:@"Gawai-GPS-Drive" withExtension:@"apk"];}
-static BOOL validDrive(NSURL *url){return url && matches(url,@"afade7a42a27e8108361901aad643630982c804d36a7c8f8708e54870f55e28d");}
+static BOOL validDrive(NSURL *url){return url && matches(url,gwGPSDrivePin());}
 static NSURL *monitorAPK(void){
     return [NSBundle.mainBundle URLForResource:@"Gawai-GPS-Monitor" withExtension:@"apk"];
 }
-static BOOL validMonitor(NSURL *url){return url && matches(url,@"f1199d72fb877ffc96eb3db6d6c88ad9ad6281b63228eef5f7815499c8245b22");}
+static BOOL validMonitor(NSURL *url){return url && matches(url,gwGPSMonitorPin());}
 
 static NSURL *asset(NSString *name);
 static NSPipe *serialPipe;
