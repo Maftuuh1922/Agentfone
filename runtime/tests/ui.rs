@@ -71,4 +71,6 @@ fn recycler_population_loop() {
     assert_eq!(trace.matches("onCreate pc=003e op=d8").count(), 20);
     assert!(trace.contains("LinkedList size=20\n"));
     assert!(trace.contains("onCreate pc=0041 op=14"));
+    assert!(trace.contains("onCreate pc=0048 op=1f"));
+    assert!(trace.contains("onCreate pc=0050 op=70"));
 }
