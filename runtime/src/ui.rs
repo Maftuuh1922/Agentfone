@@ -835,6 +835,18 @@ impl Session<'_> {
             }
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    fn window(&mut self) -> Option<()> {
+        use crate::native::{Event, Window};
+        let mut window = Window::open("Phone | API 37", W, H)?;
+        loop {
+            match window.next(&self.frame.pixels, self.frame.damage.take())? {
+                Event::Tap(x, y) => self.tap(x, y)?,
+                Event::Key(key) => self.key(key)?,
+                Event::Close => return Some(()),
+            }
+        }
+    }
 }
 type Images = HashMap<String, Vec<u8>>;
 fn coordinator(
@@ -980,10 +992,7 @@ pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
     };
     s.redraw()?;
     if window {
-        #[cfg(target_os = "macos")]
         return s.window();
-        #[cfg(not(target_os = "macos"))]
-        return None;
     }
     for line in io::stdin().lock().lines() {
         let line = line.ok()?;

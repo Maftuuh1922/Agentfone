@@ -1,0 +1,20 @@
+//! Host windows for Linux and Windows. macOS uses window.m.
+//!
+//! A backend borrows the session framebuffer while it waits for input. It
+//! uploads damaged or exposed rows from that slice and keeps no second copy.
+#[cfg(unix)]
+mod x11;
+#[cfg(unix)]
+pub use x11::Window;
+#[cfg(windows)]
+mod win32;
+#[cfg(windows)]
+pub use win32::Window;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Event {
+    Tap(usize, usize),
+    /// Printable ASCII, or 8 for backspace.
+    Key(usize),
+    Close,
+}

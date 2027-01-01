@@ -4,6 +4,8 @@ pub const H: usize = 640;
 #[derive(Default)]
 pub struct Frame {
     pub pixels: Vec<u32>,
+    /// Rows [top, bottom) painted since a host window last took them.
+    pub damage: Option<[usize; 2]>,
     // Geometry and image resources are immutable for a session.
     painted: Option<Vec<String>>,
     glyphs: std::collections::HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>,
@@ -13,6 +15,7 @@ impl Frame {
     pub fn new() -> Option<Self> {
         Some(Self {
             pixels: vec![0; W * H],
+            damage: None,
             painted: None,
             glyphs: Default::default(),
             font: None,
@@ -31,6 +34,8 @@ impl Frame {
         if self.font.is_none() {
             let path = if cfg!(target_os = "macos") {
                 "/System/Library/Fonts/Supplemental/Arial.ttf"
+            } else if cfg!(windows) {
+                "C:\\Windows\\Fonts\\arial.ttf"
             } else {
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
             };
@@ -171,6 +176,8 @@ impl Frame {
                 dirty = [0, 0, W, H]
             }
         }
+        let [top, bottom] = self.damage.unwrap_or([H, 0]);
+        self.damage = Some([top.min(dirty[1]), bottom.max(dirty[3])]);
         self.rect(
             [dirty[0], dirty[1], dirty[2] - dirty[0], dirty[3] - dirty[1]],
             0xfafafa,
@@ -262,7 +269,10 @@ impl Frame {
             .create_new(true)
             .open(path)
             .ok()?;
-        let mut encoder = png::Encoder::new(file, W as u32, H as u32);
+        self.encode(file)
+    }
+    pub fn encode(&self, out: impl std::io::Write) -> Option<()> {
+        let mut encoder = png::Encoder::new(out, W as u32, H as u32);
         encoder.set_color(png::ColorType::Rgb);
         let mut out = encoder.write_header().ok()?;
         let bytes: Vec<_> = self
@@ -313,8 +323,12 @@ mod tests {
         f.draw(std::slice::from_ref(&v), &images).unwrap();
         assert!(f.font.is_none());
         assert!(f.glyphs.contains_key(&('9', 32f32.to_bits())));
+        assert_eq!(f.damage.take(), Some([0, H]));
+        f.draw(std::slice::from_ref(&v), &images).unwrap();
+        assert_eq!(f.damage, None);
         v.text = "99".into();
         f.draw(std::slice::from_ref(&v), &images).unwrap();
+        assert_eq!(f.damage, Some([5, 65]));
         let mut reference = Frame::new().unwrap();
         reference.draw(&[v], &images).unwrap();
         assert!(f.pixels == reference.pixels);

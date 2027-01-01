@@ -9,6 +9,8 @@ use zip::{CompressionMethod, ZipArchive};
 mod boot;
 mod framework;
 mod layout;
+#[cfg(not(target_os = "macos"))]
+mod native;
 mod resources;
 mod screen;
 mod ui;
