@@ -285,3 +285,22 @@ Each mode sequentially: 3 fresh PIDs × 10 idle + 10 post-action samples, 2 s se
 | X11 (Xvfb) | 21.445 | 19.745 | 15.969 | 2.781 | 2.691 | 22.512 |
 
 Runtime PID only, excludes X server. RSS/PSS from smaps_rollup; smaps RSS by mapping: [heap], absolute file paths (includes private COW, not exclusively DEX), remainder. Per-row totals matched; separate medians need not sum. Heap accounts for 74.4–74.5% of median RSS. This does not identify live allocations or establish a causal saving versus the previous host. Profile allocator retention vs live objects before changing DEX loading again.
+
+## 2027-01-01 09:20 UTC — #10 CourtCounter glibc heap profile
+
+[Before](https://github.com/Maftuuh1922/Agentfone/actions/runs/53116873005/job/164483635063) `d162f414ab38ccbfa65a793c1a007e7f25f398c2` vs [after](https://github.com/Maftuuh1922/Agentfone/actions/runs/53117713683/job/164486185903) `42a88b451df805c9690cd5645cbd050ea1d916c4`. Separate Ubuntu Actions runners, same APK and JAR SHA-256 as above. Independent reviews passed, both runs 4/4 green; local 42/42 with rebuilt gestures fixture.
+
+`cargo build --release --locked --features heap-profile` then `target/release/phone-runtime --ui "$FRAMEWORK" "$COURT_APK" </dev/null`. ZIP_STORED classes.dex (9851600 bytes, offset 27844) and classes4.dex (9180204 bytes, offset 28664340). Both parser slices were fully inside r--s /proc/self/maps VMAs matching JAR inode and exact file offsets. No full framework DEX buffer; APK DEX still separately allocated. Mappings released after platform resolution.
+
+Baseline glibc mallinfo2 arena allocated bytes: mapped 8288, platform dropped 8288, before font 287104, parsed 16410240, font dropped 485136 (16365808 free), first frame 484032. Separate allocator mmap blocks at first frame: 2682880 bytes. After a font parse only, release the font then call malloc_trim(0) on Linux glibc. Free address space in the arena can remain while RSS falls. This targets steady state, not the transient cost of parsing DejaVu.
+
+Rebuilt without instrumentation. Same measure_window.py protocol as above, 3 × 10 per phase per mode, runtime PID only. Idle MiB and maximum VmHWM:
+
+| Mode | Build | RSS | PSS | `[heap]` | File | Other | Max VmHWM |
+|---|---|---:|---:|---:|---:|---:|---:|
+| MCP | `d162f41` | 21.473 | 19.835 | 15.969 | 2.797 | 2.703 | 22.520 |
+| MCP | `42a88b4` | 7.508 | 5.877 | 2.062 | 2.758 | 2.703 | 22.438 |
+| X11 | `d162f41` | 21.410 | 19.709 | 15.969 | 2.750 | 2.691 | 22.598 |
+| X11 | `42a88b4` | 7.297 | 5.596 | 1.879 | 2.773 | 2.691 | 22.508 |
+
+After 5:1, fixed RSS/PSS: MCP 7.527/5.896, X11 7.297/5.596. All 120 resident [heap] samples below 4 MiB (max 2188 KiB MCP, 1960 X11); regression check failed against both baseline logs. Next peak candidate: avoid parsing unused glyphs; compare pixels and timings before changing the rasterizer.
