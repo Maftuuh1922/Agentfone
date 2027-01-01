@@ -6,6 +6,22 @@ use std::{
 };
 use zip::{CompressionMethod, ZipArchive};
 
+// Diagnostics are built separately so allocator probes do not perturb the benchmark.
+#[cfg(feature = "heap-profile")]
+fn heap_phase(phase: &str) {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        // SAFETY: glibc returns a value snapshot and takes no pointers.
+        let m = unsafe { libc::mallinfo2() };
+        eprintln!(
+            "heap-phase={phase} arena={} allocated={} free={} mmap_alloc={} top={}",
+            m.arena, m.uordblks, m.fordblks, m.hblkhd, m.keepcost
+        );
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    eprintln!("heap-phase={phase} (no glibc counters)");
+}
+
 mod boot;
 mod framework;
 mod layout;

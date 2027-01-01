@@ -123,6 +123,20 @@ jobs:
         run: cargo test --locked --test mcp -- --ignored
       - name: Score CourtCounter through its X11 window
         run: xvfb-run -a -s '-screen 0 1280x1024x24' cargo test --locked --test window -- --ignored
+      - name: Check stored DEX mappings and profile glibc allocations separately
+        run: |
+          python3 - <<'PY'
+          import os, zipfile
+          with zipfile.ZipFile(os.environ['FRAMEWORK']) as jar:
+              for name in ('classes.dex', 'classes4.dex'):
+                  e = jar.getinfo(name)
+                  assert e.compress_type == zipfile.ZIP_STORED and e.compress_size == e.file_size
+                  print(name, 'STORED', e.file_size)
+          PY
+          cargo build --release --locked --features heap-profile
+          target/release/phone-runtime --ui "$FRAMEWORK" "$COURT_APK" </dev/null 2>&1 | tee "$RUNNER_TEMP/heap.log"
+          test "$(grep -c '^dex-vma=' "$RUNNER_TEMP/heap.log")" = 2
+          grep -q '^heap-phase=first-frame arena=' "$RUNNER_TEMP/heap.log"
       - run: cargo build --release --locked
       - name: Measure CourtCounter headless and X11 in sequence
         run: |

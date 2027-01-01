@@ -1710,6 +1710,8 @@ fn create(
 // Everything the runtime needs from the platform image, which is then freed.
 fn platform(jar: &Path) -> Option<TextGetter> {
     let f = Framework::open_ui(jar)?;
+    #[cfg(feature = "heap-profile")]
+    crate::heap_phase("platform-mapped");
     f.resolve(ACT, "onCreate", BUNDLE)?;
     f.resolve(ACT, "setContentView", "I")?;
     f.resolve(VIEW, "setText", "Ljava/lang/CharSequence;")?;
@@ -1727,6 +1729,8 @@ fn package(path: &Path) -> Option<ZipArchive<File>> {
 fn open(getter: Rc<TextGetter>, apk: &Path, echo: bool) -> Option<Session> {
     let mut z = package(apk)?;
     let d = Dex(super::Storage::Heap(entry(&mut z, "classes.dex")?));
+    #[cfg(feature = "heap-profile")]
+    crate::heap_phase("apk-dex");
     if !matches!(d.0.get(..8)?, b"dex\n035\0" | b"dex\n038\0") || d.u32(32)? != d.0.len() {
         return None;
     }
@@ -1746,10 +1750,14 @@ fn open(getter: Rc<TextGetter>, apk: &Path, echo: bool) -> Option<Session> {
         echo,
     };
     s.redraw()?;
+    #[cfg(feature = "heap-profile")]
+    crate::heap_phase("first-frame");
     Some(s)
 }
 pub fn start(jar: &Path, apk: &Path, mode: Mode) -> Option<()> {
     let getter = Rc::new(platform(jar)?);
+    #[cfg(feature = "heap-profile")]
+    crate::heap_phase("platform-dropped");
     if mode == Mode::Mcp {
         return device::serve(getter, apk);
     }

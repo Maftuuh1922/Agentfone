@@ -276,6 +276,7 @@ version = "0.1.0"
 dependencies = [
  "cc",
  "fontdue",
+ "libc",
  "memmap2",
  "png",
  "serde_json",

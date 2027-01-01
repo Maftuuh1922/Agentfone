@@ -46,6 +46,8 @@ impl Frame {
             } else {
                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
             };
+            #[cfg(feature = "heap-profile")]
+            crate::heap_phase("before-font");
             let font = Font::from_bytes(
                 std::fs::read(path).ok()?,
                 FontSettings {
@@ -56,6 +58,8 @@ impl Frame {
             )
             .ok()?;
             self.font = Some(Box::new(font));
+            #[cfg(feature = "heap-profile")]
+            crate::heap_phase("parsed-font");
         }
         self.glyphs
             .insert(key, self.font.as_ref()?.rasterize(a, size));
@@ -302,6 +306,8 @@ impl Frame {
             }
         }
         self.font = None;
+        #[cfg(feature = "heap-profile")]
+        crate::heap_phase("font-dropped");
         Some(())
     }
     pub fn save(&self, path: &str) -> Option<()> {

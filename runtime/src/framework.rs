@@ -104,6 +104,37 @@ impl Framework {
                 super::Storage::Heap(bytes)
             };
             let d = Dex(storage);
+            #[cfg(feature = "heap-profile")]
+            if ui {
+                let mapped = matches!(&d.0, super::Storage::Mapped(_));
+                eprintln!("dex-entry={name} size={size} offset={offset} mapped={mapped}");
+                assert!(mapped, "profile requires stored framework entries");
+                #[cfg(target_os = "linux")]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    let address = d.0.as_ptr() as usize;
+                    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+                    let mut found = false;
+                    for line in maps.lines() {
+                        let mut fields = line.split_whitespace();
+                        let (lo, hi) = fields.next()?.split_once('-')?;
+                        let start = usize::from_str_radix(lo, 16).ok()?;
+                        let end = usize::from_str_radix(hi, 16).ok()?;
+                        if start <= address && address.checked_add(d.0.len())? <= end {
+                            let perms = fields.next()?;
+                            let base = u64::from_str_radix(fields.next()?, 16).ok()?;
+                            let inode = fields.nth(1)?.parse::<u64>().ok()?;
+                            assert!(perms.starts_with("r--"));
+                            assert_eq!(inode, meta.ino());
+                            assert_eq!(base + (address - start) as u64, offset);
+                            eprintln!("dex-vma={name} perms={perms} inode+offset=verified");
+                            found = true;
+                            break;
+                        }
+                    }
+                    assert!(found);
+                }
+            }
             if !matches!(
                 d.0.get(..8)?,
                 b"dex\n039\0" | b"dex\n038\0" | b"dex\n040\0" | b"dex\n035\0"
