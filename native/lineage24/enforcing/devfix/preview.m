@@ -311,10 +311,15 @@ static NSInteger memoryIndex(NSInteger value){
 static GWProfile selectedProfile(void){
     NSUserDefaults *p=prefs();
     if([p boolForKey:@"EcoProfile"]) return (GWProfile){360,2048,2};
-    NSInteger width=[p objectForKey:@"DisplayWidth"]?[p integerForKey:@"DisplayWidth"]:([p boolForKey:@"Detail"]?540:432);
+    NSInteger width=[p objectForKey:@"DisplayWidth"]?[p integerForKey:@"DisplayWidth"]:
+        ([p objectForKey:@"Detail"]?([p boolForKey:@"Detail"]?540:432):360);
+    NSInteger cores=[p objectForKey:@"CPUCount"]?[p integerForKey:@"CPUCount"]:
+        ([p objectForKey:@"ExtraCore"]?([p boolForKey:@"ExtraCore"]?3:2):4);
+    if(cores<2 || cores>4)cores=4;
+    cores=MIN(cores,(NSInteger)VZVirtualMachineConfiguration.maximumAllowedCPUCount);
     NSInteger memory=[p objectForKey:@"MemoryMiB"]?[p integerForKey:@"MemoryMiB"]:([p boolForKey:@"ExtraRAM"]?3072:2560);
     return (GWProfile){widths[widthIndex(width)],memories[memoryIndex(memory)],
-        ([p boolForKey:@"ExtraCore"] && VZVirtualMachineConfiguration.maximumAllowedCPUCount>=3)?3:2};
+        cores};
 }
 static NSString *describeProfile(GWProfile p){
     BOOL land=[prefs() boolForKey:@"Landscape"];
@@ -726,14 +731,14 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
 }
 - (void)restoreProfile:(id)sender {
     (void)sender;
-    for(NSString *key in @[@"DisplayWidth",@"MemoryMiB",@"ExtraRAM",@"Detail",@"ExtraCore",@"EcoProfile",@"Landscape"])[prefs() removeObjectForKey:key];
+    for(NSString *key in @[@"DisplayWidth",@"MemoryMiB",@"ExtraRAM",@"Detail",@"ExtraCore",@"CPUCount",@"EcoProfile",@"Landscape"])[prefs() removeObjectForKey:key];
     [self refreshProfile];
 }
 - (void)option:(NSControl *)control {
     if([control isKindOfClass:NSSegmentedControl.class]){
         NSInteger i=((NSSegmentedControl *)control).selectedSegment;
         if(i<0 || i>=((NSSegmentedControl *)control).segmentCount)return;
-        if(control.tag==703)[prefs() setBool:i==1 forKey:@"ExtraCore"];
+        if(control.tag==703)[prefs() setInteger:i+2 forKey:@"CPUCount"];
         else if(control.tag==704 && i<widthCount)[prefs() setInteger:widths[i] forKey:@"DisplayWidth"];
         else if(control.tag==710 && i<memoryCount)[prefs() setInteger:memories[i] forKey:@"MemoryMiB"];
         [self refreshProfile];
@@ -775,14 +780,15 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     NSButton *reset=[NSButton buttonWithTitle:@"Pulihkan standar" target:self action:@selector(restoreProfile:)];
     reset.tag=715;reset.frame=NSMakeRect(294,651,145,31);[root addSubview:reset];
     text([@"Aktif:  " stringByAppendingString:describeProfile(self.activeProfile)],22,630,12);
-    NSArray *keys=@[@"ExtraCore",@"DisplayWidth",@"MemoryMiB"];
+    NSArray *keys=@[@"CPUCount",@"DisplayWidth",@"MemoryMiB"];
     NSArray *titles=@[@"Prosesor",@"Layar",@"Memori"];
-    NSArray *choices=@[@[@"2 inti",@"3 inti"],@[@"360 × 640",@"432 × 768",@"540 × 960"],@[@"1 GiB",@"1,5 GiB",@"2 GiB",@"2,5 GiB",@"3 GiB"]];
+    NSArray *choices=@[@[@"2 inti",@"3 inti",@"4 inti"],@[@"360 × 640",@"432 × 768",@"540 × 960"],@[@"1 GiB",@"1,5 GiB",@"2 GiB",@"2,5 GiB",@"3 GiB"]];
     for(NSInteger i=0;i<3;i++){
         CGFloat y=586-i*38;text(titles[i],22,y+6,13);
         NSSegmentedControl *s=[NSSegmentedControl segmentedControlWithLabels:choices[i] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(option:)];
         s.frame=NSMakeRect(112,y,326,29);s.identifier=keys[i];s.tag=i==2?710:703+i;
-        if(i==0)[s setEnabled:(VZVirtualMachineConfiguration.maximumAllowedCPUCount>=3) forSegment:1];
+        if(i==0)for(NSInteger j=1;j<=2;j++)
+            [s setEnabled:(VZVirtualMachineConfiguration.maximumAllowedCPUCount>=(NSUInteger)(j+2)) forSegment:j];
         [s setAccessibilityLabel:titles[i]];[root addSubview:s];
     }
     NSTextField *summary=[NSTextField labelWithString:@""];
@@ -1212,7 +1218,7 @@ static int bootPhone(BOOL check,GWProfile profile){
     if(!check && !intelGuestSupported())return 71;
     if(profile.width!=widths[widthIndex(profile.width)] ||
        profile.memoryMiB!=memories[memoryIndex(profile.memoryMiB)] ||
-       profile.cores<2 || profile.cores>3 || (NSUInteger)profile.cores>VZVirtualMachineConfiguration.maximumAllowedCPUCount)return 64;
+       profile.cores<2 || profile.cores>4 || (NSUInteger)profile.cores>VZVirtualMachineConfiguration.maximumAllowedCPUCount)return 64;
     umask(0077);
     NSURL *folder=asset(@"preview5");
     NSURL *seed=[folder URLByAppendingPathComponent:@"seed.img"];
@@ -1248,8 +1254,7 @@ static int bootPhone(BOOL check,GWProfile profile){
     // The virtual panel has no physical EDID. Keep a 360 dp-wide Android phone.
     NSInteger density=profile.width*160/360;
     boot.commandLine=[boot.commandLine stringByAppendingFormat:@"androidboot.lcd_density=%ld ",(long)density];
-    c.bootLoader=boot;c.CPUCount=2;
-    if(profile.cores==3)c.CPUCount=3;
+    c.bootLoader=boot;c.CPUCount=(NSUInteger)profile.cores;
     c.memorySize=(uint64_t)profile.memoryMiB<<20;
     c.networkDevices=@[];c.directorySharingDevices=@[];
     if(@available(macOS 15.0,*))c.usbControllers=@[[[VZXHCIControllerConfiguration alloc]init]];
@@ -1368,7 +1373,7 @@ int main(int argc,char **argv){@autoreleasepool {
     if(argc==2 && !strcmp(argv[1],"--check-profiles")){
         if(!validMedia())return 65;
         unsigned int count=0;
-        for(NSInteger i=0;i<widthCount;i++)for(NSInteger j=0;j<memoryCount;j++)for(NSInteger k=2;k<=3;k++){@autoreleasepool{
+        for(NSInteger i=0;i<widthCount;i++)for(NSInteger j=0;j<memoryCount;j++)for(NSInteger k=2;k<=4;k++){@autoreleasepool{
             if((NSUInteger)k>VZVirtualMachineConfiguration.maximumAllowedCPUCount)continue;
             int status=bootPhone(YES,(GWProfile){widths[i],memories[j],k});
             if(status)return status;

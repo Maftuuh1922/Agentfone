@@ -187,7 +187,7 @@ static void diskTests(void){
 int main(void){@autoreleasepool{
     [NSApplication sharedApplication];
     diskTests();
-    for(NSString *key in @[@"PauseCovered",@"DisplayWidth",@"MemoryMiB",@"Detail",@"ExtraRAM",@"HidePointer",@"ExtraCore",@"EcoProfile",@"Landscape",@"KeepAwake",@"TestingMode",@"KeepRunning"])
+    for(NSString *key in @[@"PauseCovered",@"DisplayWidth",@"MemoryMiB",@"Detail",@"ExtraRAM",@"HidePointer",@"ExtraCore",@"CPUCount",@"EcoProfile",@"Landscape",@"KeepAwake",@"TestingMode",@"KeepRunning"])
         [prefs() removeObjectForKey:key];
     NSWindow *w=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,360,640) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     TraceDisplay *v=[[TraceDisplay alloc]initWithFrame:w.contentView.bounds];
@@ -209,13 +209,22 @@ int main(void){@autoreleasepool{
     act=(void *)[n methodForSelector:panel];act(n,panel,nil);
     NSPanel *prefsPanel=[n valueForKey:@"panel"];
     NSCAssert([prefsPanel.contentView viewWithTag:703] && [prefsPanel.contentView viewWithTag:704],@"missing CPU or resolution");
+    NSSegmentedControl *cpu=[prefsPanel.contentView viewWithTag:703];
+    NSInteger limit=MIN(4,(NSInteger)VZVirtualMachineConfiguration.maximumAllowedCPUCount);
+    NSCAssert(cpu.segmentCount==3 && selectedProfile().cores==limit,@"missing default CPU profile");
+    for(NSInteger cores=2;cores<=limit;cores++){
+        cpu.selectedSegment=cores-2;[cpu sendAction:cpu.action to:cpu.target];
+        NSCAssert(selectedProfile().cores==cores,@"CPU selection mismatch");
+    }
     NSSegmentedControl *resolution=[prefsPanel.contentView viewWithTag:704];
     NSSegmentedControl *ram=[prefsPanel.contentView viewWithTag:710];
     if(resolution.segmentCount!=3 || ram.segmentCount!=5){fprintf(stderr,"missing low resolution or memory segment\n");return 14;}
     NSCAssert([[resolution labelForSegment:0] containsString:@"360"],@"wrong low profile");
-    NSCAssert(resolution.selectedSegment==1 && ram.selectedSegment==3,@"legacy defaults changed");
+    NSCAssert(resolution.selectedSegment==0 && ram.selectedSegment==3,@"legacy defaults changed");
     NSTextField *summary=[prefsPanel.contentView viewWithTag:716];
-    NSCAssert([summary.stringValue containsString:@"432"] && [summary.stringValue containsString:@"2560"],@"no session summary");
+    NSCAssert([summary.stringValue containsString:@"360"] && [summary.stringValue containsString:@"2560"],@"no session summary");
+    resolution.selectedSegment=1;[resolution sendAction:resolution.action to:resolution.target];
+    NSCAssert(selectedProfile().width==432,@"old display option lost");
     resolution.selectedSegment=0;[resolution sendAction:resolution.action to:resolution.target];
     NSCAssert([summary.stringValue containsString:@"360"] && [summary.stringValue containsString:@"2560"],@"display changed RAM");
     NSArray *labels=@[@"1 GiB",@"1,5 GiB",@"2 GiB",@"2,5 GiB",@"3 GiB"];
@@ -230,7 +239,14 @@ int main(void){@autoreleasepool{
     ram=[prefsPanel.contentView viewWithTag:710];resolution=[prefsPanel.contentView viewWithTag:704];
     NSCAssert(resolution.selectedSegment==0 && ram.selectedSegment==0 && selectedProfile().memoryMiB==1024,@"light selection lost");
     NSButton *reset=[prefsPanel.contentView viewWithTag:715];[reset performClick:nil];
-    NSCAssert(reset && resolution.selectedSegment==1 && ram.selectedSegment==3,@"reset did not restore default");
+    NSCAssert(reset && resolution.selectedSegment==0 && ram.selectedSegment==3,@"reset did not restore default");
+    NSCAssert(selectedProfile().cores==limit,@"CPU reset failed");
+    [prefs() setBool:NO forKey:@"ExtraCore"];
+    NSCAssert(selectedProfile().cores==2,@"legacy 2 CPU preference");
+    [prefs() setBool:YES forKey:@"ExtraCore"];
+    NSCAssert(selectedProfile().cores==MIN(3,limit),@"legacy 3 CPU preference");
+    [prefs() setBool:NO forKey:@"Detail"];
+    NSCAssert(selectedProfile().width==432,@"explicit legacy standard display lost");
     [prefs() setBool:YES forKey:@"ExtraRAM"];[prefs() setBool:YES forKey:@"Detail"];
     NSCAssert(selectedProfile().memoryMiB==3072 && selectedProfile().width==540,@"legacy profile mismatch");
     [prefs() setInteger:-1 forKey:@"MemoryMiB"];[prefs() setInteger:555 forKey:@"DisplayWidth"];
