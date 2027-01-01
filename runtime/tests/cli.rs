@@ -24,7 +24,10 @@ fn vm_engine_says_when_the_vm_is_missing() {
         .unwrap();
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("VM belum terpasang"), "{err}");
+    assert!(
+        err.contains("Gambar VM belum diunduh") || err.contains("Peluncur VM belum terpasang"),
+        "{err}"
+    );
 }
 
 #[test]

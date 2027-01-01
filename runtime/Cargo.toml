@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "agentfone"
-path = "src/main.rs"
+path = "src/agentfone.rs"
 
 [features]
 heap-profile = []

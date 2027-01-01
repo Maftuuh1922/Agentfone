@@ -163,6 +163,16 @@ impl Window {
     }
     /// Show changed rows, then block until the next input event.
     pub fn next(&mut self, pixels: &[u32], damage: Option<[usize; 2]>) -> Option<Event> {
+        self.next_wait(pixels, damage, None)
+    }
+
+    /// Like `next`, but returns `Idle` when `timeout_ms` passes with no input.
+    pub fn next_wait(
+        &mut self,
+        pixels: &[u32],
+        damage: Option<[usize; 2]>,
+        timeout_ms: Option<u32>,
+    ) -> Option<Event> {
         if pixels.len() != self.width * self.height {
             return None;
         }
@@ -198,13 +208,32 @@ impl Window {
                     }
                 }
                 let mut msg: MSG = std::mem::zeroed();
-                match GetMessageW(&mut msg, null_mut(), 0, 0) {
-                    -1 => return None,
-                    0 => return Some(Event::Close),
-                    _ => {
+                if let Some(ms) = timeout_ms {
+                    let ready = unsafe { PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) };
+                    if ready == 0 {
+                        let waited =
+                            unsafe { MsgWaitForMultipleObjects(0, null(), 0, ms, QS_ALLINPUT) };
+                        if waited == 258 {
+                            return Some(Event::Idle);
+                        }
+                        continue;
+                    }
+                    if msg.message == WM_QUIT {
+                        return Some(Event::Close);
+                    }
+                    unsafe {
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);
                     }
+                    continue;
+                }
+                match unsafe { GetMessageW(&mut msg, null_mut(), 0, 0) } {
+                    -1 => return None,
+                    0 => return Some(Event::Close),
+                    _ => unsafe {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    },
                 }
             }
         }

@@ -110,6 +110,16 @@ impl Window {
     }
     /// Show changed rows, then block until the next input event.
     pub fn next(&mut self, pixels: &[u32], damage: Option<[usize; 2]>) -> Option<Event> {
+        self.next_wait(pixels, damage, None)
+    }
+
+    /// Like `next`, but returns `Idle` when `timeout_ms` passes with no input.
+    pub fn next_wait(
+        &mut self,
+        pixels: &[u32],
+        damage: Option<[usize; 2]>,
+        timeout_ms: Option<u32>,
+    ) -> Option<Event> {
         if pixels.len() != self.width * self.height {
             return None;
         }
@@ -118,8 +128,25 @@ impl Window {
             self.upload(pixels, rows)?;
         }
         let mut stale = [self.height, 0];
+        let started = std::time::Instant::now();
         loop {
-            match self.conn.wait_for_event().ok()? {
+            if let Some(ms) = timeout_ms {
+                if started.elapsed().as_millis() as u32 >= ms {
+                    return Some(Event::Idle);
+                }
+            }
+            let message = if timeout_ms.is_some() {
+                match self.conn.poll_for_event().ok()? {
+                    Some(message) => message,
+                    None => {
+                        self.wait_fd(40)?;
+                        continue;
+                    }
+                }
+            } else {
+                self.conn.wait_for_event().ok()?
+            };
+            match message {
                 Message::Expose(e) => {
                     stale[0] = stale[0].min(e.y.into());
                     stale[1] = stale[1].max(usize::from(e.y) + usize::from(e.height));
@@ -165,6 +192,26 @@ impl Window {
                 _ => {}
             }
         }
+    }
+    fn wait_fd(&self, ms: i32) -> Option<()> {
+        use std::os::unix::io::AsRawFd;
+        #[repr(C)]
+        struct PollFd {
+            fd: i32,
+            events: i16,
+            revents: i16,
+        }
+        extern "C" {
+            fn poll(fds: *mut PollFd, n: usize, timeout: i32) -> i32;
+        }
+        let mut fd = PollFd {
+            fd: self.conn.stream().as_raw_fd(),
+            events: 1,
+            revents: 0,
+        };
+        // SAFETY: poll reads one pollfd owned by this stack frame.
+        let rc = unsafe { poll(&mut fd, 1, ms) };
+        (rc >= 0).then_some(())
     }
     fn upload(&self, pixels: &[u32], [top, bottom]: [usize; 2]) -> Option<()> {
         // SAFETY: u32 has no padding and u8 has no alignment requirement.

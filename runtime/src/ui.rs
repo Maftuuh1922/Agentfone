@@ -1550,7 +1550,7 @@ impl Session {
         loop {
             match window.next(&self.frame.pixels, self.frame.damage.take())? {
                 Event::Tap(x, y) => self.tap(x, y)?,
-                Event::Move(_, _) => {}
+                Event::Move(_, _) | Event::Idle => {}
                 Event::Key(key) => self.key(key)?,
                 Event::Close => return Some(()),
             }
@@ -1771,12 +1771,15 @@ fn create(
     }
     Some((app, images))
 }
-// Everything the runtime needs from the platform image, which is then freed.
+// The launcher binary opens an app through these. The lite binary does not.
+#[allow(dead_code)]
 pub(crate) fn getter(jar: &Path) -> Option<std::rc::Rc<TextGetter>> {
     Some(std::rc::Rc::new(platform(jar)?))
 }
 
+#[allow(dead_code)]
 pub(crate) struct Phone(Session);
+#[allow(dead_code)]
 impl Phone {
     pub(crate) fn pixels(&self) -> &[u32] {
         &self.0.frame.pixels
@@ -1788,14 +1791,22 @@ impl Phone {
         self.0.key(key)
     }
 }
+#[allow(dead_code)]
 pub(crate) fn open_phone(getter: std::rc::Rc<TextGetter>, apk: &Path) -> Option<Phone> {
     Some(Phone(open(getter, apk, false)?))
 }
 
 #[cfg(target_os = "macos")]
+#[allow(dead_code)]
 pub(crate) fn pump(frame: &Frame) -> Option<(i32, usize, usize)> {
+    pump_wait(frame, -1)
+}
+
+#[cfg(target_os = "macos")]
+#[allow(dead_code)]
+pub(crate) fn pump_wait(frame: &Frame, timeout_ms: i32) -> Option<(i32, usize, usize)> {
     extern "C" {
-        fn phone_next(
+        fn phone_wait(
             token: *mut std::ffi::c_void,
             release: extern "C" fn(*mut std::ffi::c_void),
             pixels: *const u32,
@@ -1803,6 +1814,7 @@ pub(crate) fn pump(frame: &Frame) -> Option<(i32, usize, usize)> {
             h: usize,
             x: *mut usize,
             y: *mut usize,
+            timeout_ms: i32,
         ) -> i32;
     }
     if frame.pixels.len() != W * H {
@@ -1814,7 +1826,7 @@ pub(crate) fn pump(frame: &Frame) -> Option<(i32, usize, usize)> {
     let token = Box::into_raw(owned).cast();
     let (mut x, mut y) = (0, 0);
     // SAFETY: the provider owns the copied frame until its one release callback.
-    let code = unsafe { phone_next(token, recycle, data, W, H, &mut x, &mut y) };
+    let code = unsafe { phone_wait(token, recycle, data, W, H, &mut x, &mut y, timeout_ms) };
     Some((code, x, y))
 }
 

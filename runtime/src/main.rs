@@ -24,16 +24,12 @@ fn heap_phase(phase: &str) {
 
 mod boot;
 mod framework;
-mod launcher;
 mod layout;
-mod library;
-mod logo;
 mod mcp;
 #[cfg(not(target_os = "macos"))]
 mod native;
 mod resources;
 mod screen;
-mod shell;
 mod ui;
 const MAIN: &str = "Ldev/lab/hello/Main;";
 const ACT: &str = "Landroid/app/Activity;";
@@ -317,119 +313,8 @@ enum Value<'a> {
     Text(&'a str),
     Widget(Option<&'a str>),
 }
-fn parse_engine(name: &str) -> Option<launcher::Engine> {
-    match name {
-        "lite" => Some(launcher::Engine::Lite),
-        "vm" => Some(launcher::Engine::Vm),
-        "auto" => Some(launcher::Engine::Auto),
-        _ => None,
-    }
-}
-fn start_engine(engine: launcher::Engine) {
-    let resolved = match engine {
-        launcher::Engine::Auto if launcher::vm_ready() => launcher::Engine::Vm,
-        launcher::Engine::Auto => launcher::Engine::Lite,
-        other => other,
-    };
-    match resolved {
-        launcher::Engine::Vm => {
-            if shell::launch_vm().is_none() {
-                eprintln!("VM belum terpasang");
-                std::process::exit(1);
-            }
-        }
-        launcher::Engine::Lite | launcher::Engine::Auto => {
-            match shell::run(Some(launcher::Engine::Lite), true) {
-                Some(shell::Next::Vm) => start_engine(launcher::Engine::Vm),
-                Some(shell::Next::Quit) => {}
-                None => {
-                    eprintln!("launcher window failed");
-                    std::process::exit(1);
-                }
-            }
-        }
-    }
-}
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
-    let named = std::env::args().next().is_some_and(|name| {
-        matches!(
-            name.rsplit(['/', '\\']).next(),
-            Some("agentfone" | "agentfone.exe")
-        )
-    });
-    if args.peek().and_then(|s| s.to_str()) == Some("install") {
-        args.next();
-        let Some(apk) = args.next() else {
-            eprintln!("install needs an APK path");
-            std::process::exit(2);
-        };
-        match library::install(Path::new(&apk)) {
-            Some(path) => println!("{}", path.display()),
-            None => {
-                eprintln!("APK rejected");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
-    if args.peek().and_then(|s| s.to_str()) == Some("apps") {
-        for app in library::list() {
-            println!("{}\t{}", app.package, app.label);
-        }
-        return;
-    }
-    if args.peek().and_then(|s| s.to_str()) == Some("--home-shot") {
-        args.next();
-        let Some(path) = args.next() else {
-            eprintln!("--home-shot needs a new PNG path");
-            std::process::exit(2);
-        };
-        let mut frame = match screen::Frame::new() {
-            Some(frame) => frame,
-            None => std::process::exit(1),
-        };
-        if launcher::paint_home(&mut frame, &library::list(), "", 1).is_none()
-            || frame.save(path.to_str().unwrap_or("")).is_none()
-        {
-            eprintln!("home shot failed");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if args.peek().and_then(|s| s.to_str()) == Some("--launcher-shot") {
-        args.next();
-        let Some(path) = args.next() else {
-            eprintln!("--launcher-shot needs a new PNG path");
-            std::process::exit(2);
-        };
-        if launcher::shot(path.to_str().unwrap_or("")).is_none() {
-            eprintln!("launcher shot failed");
-            std::process::exit(1);
-        }
-        return;
-    }
-    if args.peek().and_then(|s| s.to_str()) == Some("--engine") {
-        args.next();
-        let Some(engine) = args.next().and_then(|s| s.to_str().and_then(parse_engine)) else {
-            eprintln!("--engine needs lite, vm, or auto");
-            std::process::exit(2);
-        };
-        if args.peek().is_none() {
-            start_engine(engine);
-            return;
-        }
-    } else if args.peek().is_none() && named {
-        match shell::run(None, true) {
-            Some(shell::Next::Vm) => start_engine(launcher::Engine::Vm),
-            Some(shell::Next::Quit) => {}
-            None => {
-                eprintln!("launcher window failed");
-                std::process::exit(1);
-            }
-        }
-        return;
-    }
     if args
         .next_if_eq(std::ffi::OsStr::new("--framework"))
         .is_some()

@@ -11,6 +11,15 @@
 !/runtime/src/logo.rs
 !/runtime/src/shell.rs
 !/runtime/tests/cli.rs
+!/runtime/tests/vm.rs
+!/runtime/src/sha256.rs
+!/runtime/src/ed25519.rs
+!/runtime/src/fetch.rs
+!/runtime/src/vm.rs
+!/runtime/src/update.rs
+!/runtime/src/agentfone.rs
+!/runtime/vm-manifest.py
+!/.github/workflows/release.yml
 !/runtime/src/window.m
 !/docs/mcp-design.md
 !/runtime/measure_window.py

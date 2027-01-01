@@ -19,4 +19,6 @@ pub enum Event {
     /// Printable ASCII, or 8 for backspace.
     Key(usize),
     Close,
+    /// No input arrived before the launcher timeout. Used while a download paints.
+    Idle,
 }
