@@ -7,10 +7,31 @@ if [ -z "$out" ]; then
   exit 64
 fi
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing $1" >&2; exit 2; }; }
+need python3
+# GitHub's Android setup installs build-tools under the SDK and leaves them off PATH.
+for sdk in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
+  [ -d "$sdk/build-tools" ] || continue
+  newest=$(python3 - "$sdk/build-tools" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+def key(path):
+    parts = []
+    for bit in path.name.split("."):
+        parts.append(int(bit) if bit.isdigit() else 0)
+    return parts
+dirs = [path for path in root.iterdir() if path.is_dir()]
+if dirs:
+    print(max(dirs, key=key))
+PY
+)
+  if [ -n "$newest" ]; then
+    PATH="$newest:$PATH"
+  fi
+done
+export PATH
 need apksigner
 need zipalign
 need keytool
-need python3
 work=$(mktemp -d "${TMPDIR:-/tmp}/gawai-smoke-apk.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
