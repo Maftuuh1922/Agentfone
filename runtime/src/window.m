@@ -36,8 +36,10 @@ int phone_next(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
     static PhoneCanvas *view;
     @autoreleasepool {
         if (!window) {
+            // Return transient DEX and font allocations before loading AppKit.
+            malloc_zone_pressure_relief(NULL, 0);
             [NSApplication sharedApplication];
-            [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+            [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
             [NSApp finishLaunching];
             NSRect rect = NSMakeRect(0, 0, w, h);
             window = [[NSWindow alloc] initWithContentRect:rect

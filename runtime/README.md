@@ -57,8 +57,11 @@ Run `bash compat.sh` with the same lab JDK, SDK 35 and Gradle 8.14 as CourtCount
 
 Use `PHONE_TRACE=1 target/release/phone-runtime --ui "$FRAMEWORK" "$APK"` to log method, DEX code-unit offset and opcode. Without trace, the following stdin probes exercise the same bindings as the native window:
 
-- TwoActivities: `click 100 600`, `key 104`, `key 105` displays hi. ASCII keys and backspace only, not an IME. Send stops on an unsupported static field; no Intent dispatch.
+- TwoActivities: `click 100 600`, `key 104`, `key 105` displays hi. ASCII keys and backspace only, not an IME. `click 312 600` starts the explicit Activity. Focus the reply field at 100,600, type `edit ok`, then `click 312 600` to return. One same-APK caller, string extras, integer request and result only. Static values are read from the class encoded array before the limited class initializer runs on Activity load. No process-wide class loader, implicit resolution, Binder or lifecycle persistence.
 - DialogForAlert: `click 180 361` opens the host-rendered alert using the app's resource IDs. `click 240 365` dismisses it. Listener objects are opaque: neither listener bodies nor Toast run. This is not execution of the support library.
-- RecyclerView and DroidCafe reject startup. No fallback preview or memory measurement for a missing window.
+- DroidCafe: tap 48,144 / 48,216 / 48,288. The support-v7 bar, included content, PNG resources and persistent Toast substitute are host bindings. No FAB listener dispatch or options menu.
+- RecyclerView: set `PHONE_BOOT` to a private directory with `core-oj.jar` then `core-libart.jar` from the same API 37 ART APEX javalib. The no-argument boot interpreter executes a straight-line constructor subset, using host Object and empty-array identities. Static state here is scoped to construction, not an ART heap. Unsupported operations reject the app before presenting UI. Run `PHONE_BOOT=... cargo test --locked boot_collections -- --ignored` and `FRAMEWORK=... TWO_APK=... cargo test --locked round_trip -- --ignored` with the trusted external files. The default suite never downloads them.
+
+The Mac test host uses accessory activation (visible window but no Dock icon or application menu) and releases allocator caches before AppKit initialization and at first presentation. Measure the event interval separately from startup; a post-click sample is not a peak.
 
 The layout binding covers only flat, parent-aligned ConstraintLayout leaves with earlier sibling anchors; it is not a general solver. Pre-inflation view fields are deferred until the XML is available and checked against the concrete widget type. Use trusted lab APKs only.
