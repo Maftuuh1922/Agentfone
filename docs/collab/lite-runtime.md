@@ -222,3 +222,44 @@ Two visible windows **in sequence**, not identical APKs. Full offline enforcing 
 ### 2027-01-01 — #10 support-v7 RecyclerView cast, 6fd7062c2f36d3cfae6da91f1aad3e5ce11c88d2
 
 Independent review passed tree `24e96fc93fcfe37de20894e647bbd6d4149e3e4a`. `cargo test --offline --locked --test ui recycler_population_loop -- --ignored` first failed to reach pc 0050. The pending view cast now resolves the activity XML and checks the included layout for a unique matching direct child ID and exact support-v7 class. `PHONE_TRACE=1 target/debug/phone-runtime --ui "$FRAMEWORK" "$RECYCLER_APK" </dev/null` passes 0048 and 004a; first unsupported call at 0050 is `WordListAdapter.<init>(Context,LinkedList)`. A local negative APK with one XML class name changed stopped at 0048. Still no frame, screenshot or memory figure for this app. Missing/duplicate-ID regression fixtures remain useful. Clean index export: generate fixtures with `bash test.sh` before `cargo test --locked --offline -- --include-ignored` (24 passed; direct clean run without generated probe APKs fails). fmt and Clippy passed. [PR CI](https://github.com/Maftuuh1922/Agentfone/actions/runs/53110110013) macOS and Ubuntu passed without external fixtures.
+
+### 2027-01-01 — #10 RecyclerView first viewport and framework memory
+
+`df4206983b883c2275d7c62f1f94e2780ef53cad` — `lite/runtime`, draft PR #8. `bash test.sh` then `cargo test --locked --offline -- --include-ignored` in a clean index export with API 37 FRAMEWORK, PHONE_BOOT, TWO_APK and RECYCLER_APK: 26 passed. fmt and Clippy clean. [CI](https://github.com/Maftuuh1922/Agentfone/actions/runs/53113110880) excludes external fixtures. Clean-room; no other runtime sources or assets used.
+
+The initial trace failed at 0050. The support-v7 binding now checks the adapter/holder constructor, size, creation and binding instruction patterns, method and field targets; extracts the row and label IDs from DEX; validates the APK's included view and item XML; and draws the first 12 of 20 list strings from the APK loop. Host style and fixed viewport, not a generic RecyclerView implementation. No scrolling, row listener, FAB or recycling claim. The 4 other actions are CourtCounter +3, TwoActivities type hi, DialogForAlert open, DroidCafe donut. First-run after-action RGB captures match the pre-diet build pixel for pixel (list: first viewport). Activity round trip covered separately by tests. [Five Mac windows](lite-runtime/issue10-diet.png).
+
+Intel Mac, native 1× release, sequential processes, no parallel builds, VM or reviewers. `PHONE_SCALE=1 PHONE_BOOT=... phone-runtime --window "$FRAMEWORK" "$APK"`. MiB via proc_pid_rusage V0. Each of the four APKs at each stage: 3 new PIDs, 1 s settling after window detection, 10 idle pairs ~200 ms apart per PID; median of per-PID medians. Independent maxima across startup through action + 600 ms (2 ms requested sampler plus idle pairs; excludes final capture and vmmap). One failed baseline automation attempt excluded before retry. Peaks may miss short spikes. List supplemental: **one** PID × 10 idle samples, no interaction. These are not Linux/X11 or PSS results.
+
+| Build | APK | Idle RSS / footprint | Peak RSS / footprint |
+|---|---|---:|---:|
+| base | CourtCounter | 34.945 / 10.961 | 39.277 / 23.023 |
+| base | TwoActivities | 34.879 / 10.891 | 38.141 / 24.082 |
+| base | DialogForAlert | 34.566 / 10.805 | 38.254 / 23.000 |
+| base | DroidCafe | 36.039 / 11.918 | 38.746 / 25.273 |
+| mapped | CourtCounter | 34.617 / 10.738 | 37.066 / 14.723 |
+| mapped | TwoActivities | 35.059 / 11.078 | 37.375 / 14.504 |
+| mapped | DialogForAlert | 34.746 / 11.121 | 37.195 / 13.766 |
+| mapped | DroidCafe | 35.594 / 11.664 | 38.266 / 15.293 |
+| lazy | CourtCounter | 34.855 / 10.980 | 37.516 / 13.953 |
+| lazy | TwoActivities | 34.645 / 10.875 | 37.828 / 14.523 |
+| lazy | DialogForAlert | 34.734 / 11.012 | 38.121 / 14.719 |
+| lazy | DroidCafe | 35.887 / 11.621 | 39.094 / 15.684 |
+| trim | CourtCounter | 34.938 / 10.996 | 37.379 / 14.664 |
+| trim | TwoActivities | 34.539 / 11.262 | 37.867 / 13.953 |
+| trim | DialogForAlert | 34.586 / 10.789 | 38.016 / 13.953 |
+| trim | DroidCafe | 35.938 / 11.930 | 38.855 / 15.844 |
+| trim | RecyclerView | 35.672 / 11.703 | 36.621 / 19.496 |
+
+Stages, cumulative, release binary SHA-256 prefixes: base `3591b6b23e36` (initial list, before memory work); mapped `ec7e771c1027` (bounded ZIP CRC stream and read-only mapping of stored framework DEX); lazy `664d975cbbe5` (descriptor binary search, numeric class scan, name filter before signatures); trim `303f345e4eca` (compact method index pairs, no label clone for unchanged display). The test lookup fell from 65,461 full string decodes to <256, not a count of bytes read. CRC still reads all selected entries. Heap fallback for compressed entries. Immutable files required. Idle RSS is broadly flat: framework released before the window even at baseline. The consistent change is lower peak physical footprint, not a demonstrated improvement from every subsequent step.
+
+| CourtCounter diagnostic | Measured or derived size | Interpretation |
+|---|---:|---|
+| Heap zones | 17.9M → 17.8M resident, 8432K → 8332K dirty | `vmmap -summary` after +3, base vs trim, includes AppKit and application allocations |
+| Framework | 18.2M virtual / 1920K resident / 0K dirty | separate instrumented trim CLI export `vmmap -resident` just before drop, read-only framework.jar; released before UI |
+| APK DEX | 1,754,012 B | inflated payload retained for callbacks, not RSS |
+| Glyph masks | 17,776 B | instrumented CLI first draw, sum of alpha lengths only; font dropped after drawing |
+| Framebuffer | 921,600 B per surface | instrumented CLI pixel length × 4, excluding layer backing and extra surfaces |
+| Executable/shared code | 179.4M resident, 0K dirty | trim window `__TEXT`, shared library pages included, not private RSS |
+
+The diagnostics overlap and span different phases. Do not add them. No global ranking or universal RAM claim.
