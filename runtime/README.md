@@ -9,7 +9,7 @@ target/release/phone-runtime target/hello.apk
 python3 measure.py
 ```
 
-`test.sh` builds four unsigned fixtures before Cargo integration tests. The control changes the greeting; a second control replaces setContentView with unsupported finish. `measure.py` checks stdout before sampling a waiting process retaining the DEX and output, not an active render loop. Each row contains ten macOS RUSAGE_INFO_V0 pairs [resident, physical footprint] in bytes. Two fixtures are not two independent Android apps. Do not extrapolate to product memory.
+`test.sh` builds five unsigned fixtures before Cargo integration tests. The control changes the greeting; a second control replaces setContentView with unsupported finish. `measure.py` checks stdout before sampling a waiting process retaining the DEX and output, not an active render loop. Each row contains ten macOS RUSAGE_INFO_V0 pairs [resident, physical footprint] in bytes. Two fixtures are not two independent Android apps. Do not extrapolate to product memory.
 
 For the initial text-only probe the known entry class is fixed. The original CLI path loads stored classes.dex (038), resolves the constructor and onCreate by class data and descriptor, and interprets a straight-line subset of register instructions. Host bindings model a single TextView; setContentView produces terminal text, not pixels. The APK targets API 37 but uses no API-37-only features. No manifest dispatch, signature checks, ART, JNI, Binder, permissions, resources, input or GPU. Unsupported opcodes fail; malformed inputs are outside scope. No tinydroid code, assets or text used. Format references: [DEX](https://source.android.com/docs/core/runtime/dex-format), [instructions](https://source.android.com/docs/core/runtime/dalvik-bytecode).
 ## Stage 3: XML Activities on Linux and macOS
@@ -93,6 +93,15 @@ Keeping layout containers for the `dump_ui` tree did not change this noticeably.
 | --- | --- | --- | --- |
 | Before | 22.715 MiB (22.691–22.766) | 22.711 MiB (22.680–22.777) | 23.016 MiB |
 | With the view tree | 22.734 MiB (22.734–22.832) | 22.719 MiB (22.707–22.824) | 22.832 MiB |
+
+Swipe, scroll, long press and app back handling keep more of each app in memory: every method with code, listener objects, and the scroll positions. The release build before that change (20e8e02) and the current one were measured the same way, alternately, twice each. RSS stayed the same idle and after clicking:
+
+| Build | RSS, run 1 | RSS, run 2 | Highest peak |
+| --- | --- | --- | --- |
+| Before | 22.816 MiB (22.734–22.820) | 22.738 MiB (22.711–22.773) | 22.820 MiB |
+| With gestures | 25.273 MiB (25.273–25.293) | 25.141 MiB (25.125–25.266) | 25.293 MiB |
+
+Measured on 1 January 2027 on the same x86_64 virtual machine, with rustc 1.101.0. The release binary grew from 1057184 bytes to 1125744 bytes.
 
 ### Using Agentfone with an MCP client
 

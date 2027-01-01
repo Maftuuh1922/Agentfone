@@ -514,8 +514,8 @@ fn tools() -> Value {
         {
             "name": "dump_ui",
             "description": "Return the visible views as a tree: class, resource id, text, bounds \
-                in pixels, clickable, enabled, focused, children. Later siblings and roots are on \
-                top; an open dialog is the last root.",
+                in pixels, clickable, long_clickable, scrollable, enabled, focused, children. \
+                Later siblings and roots are on top; an open dialog is the last root.",
             "inputSchema": input(json!({})),
             "outputSchema": dump,
             "annotations": read,
