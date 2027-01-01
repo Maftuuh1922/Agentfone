@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 fontdue = "0.9"
+memmap2 = "0.9.12"
 png = "0.17"
 zip = { version = "=2.4.2", default-features = false, features = ["deflate"] }
 

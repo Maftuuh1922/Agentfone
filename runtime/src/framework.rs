@@ -44,7 +44,11 @@ impl Framework {
         if file.metadata().ok()?.len() > MAX {
             return None;
         }
-        let mut jar = ZipArchive::new(file).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let mut jar = ZipArchive::new(file.try_clone().ok()?).ok()?;
         let mut images = vec![];
         let mut remaining = MAX;
         for n in 1..=32 {
@@ -67,14 +71,39 @@ impl Framework {
             if size > remaining {
                 return None;
             }
-            let mut bytes = vec![0u8; size as usize];
+            remaining = remaining.checked_sub(size)?;
+            let offset = entry.data_start();
             let mut input = entry.take(size + 1);
-            input.read_exact(&mut bytes).ok()?;
-            if input.read(&mut [0u8; 1]).ok()? != 0 {
-                return None;
-            }
-            remaining = remaining.checked_sub(bytes.len() as u64)?;
-            let d = Dex(bytes);
+            let storage = if input.get_ref().compression() == zip::CompressionMethod::Stored {
+                if size < 112
+                    || input.get_ref().compressed_size() != size
+                    || offset.checked_add(size)? > meta.len()
+                {
+                    return None;
+                }
+                // Stream through ZIP's CRC checker without allocating a DEX-sized buffer.
+                if std::io::copy(&mut input, &mut std::io::sink()).ok()? != size {
+                    return None;
+                }
+                // SAFETY: only trusted, immutable lab JARs. Never modify/truncate the
+                // backing file during use. Map exactly this bounds-checked stored entry.
+                let map = unsafe {
+                    memmap2::MmapOptions::new()
+                        .offset(offset)
+                        .len(size as usize)
+                        .map(&file)
+                        .ok()?
+                };
+                super::Storage::Mapped(map)
+            } else {
+                let mut bytes = vec![0; size as usize];
+                input.read_exact(&mut bytes).ok()?;
+                if input.read(&mut [0]).ok()? != 0 {
+                    return None;
+                }
+                super::Storage::Heap(bytes)
+            };
+            let d = Dex(storage);
             if !matches!(
                 d.0.get(..8)?,
                 b"dex\n039\0" | b"dex\n038\0" | b"dex\n040\0" | b"dex\n035\0"
@@ -87,27 +116,12 @@ impl Framework {
             }
             images.push(d);
         }
-        let f = Self { images };
-        for ty in [ACT, VIEW, BUTTON, LAYOUT] {
-            f.class(ty)?;
-        }
-        #[cfg(debug_assertions)]
-        assert!(
-            f.images.iter().all(|d| d.0.capacity() == d.0.len()),
-            "excess DEX capacity"
-        );
-        Some(f)
+        (!images.is_empty()).then_some(Self { images })
     }
     fn class(&self, name: &str) -> Option<(&Dex, usize)> {
-        for d in &self.images {
-            for i in 0..d.u32(96)? {
-                let c = d.row(96, 32, i)?;
-                if d.ty(d.u32(c)?) == Some(name) {
-                    return Some((d, c));
-                }
-            }
-        }
-        None
+        self.images
+            .iter()
+            .find_map(|d| Some((d, d.definition(name)?)))
     }
     // Search encoded direct and virtual definitions, following inherited methods.
     pub fn resolve(&self, name: &str, method: &str, arg: &str) -> Option<(&str, &Dex, usize)> {
@@ -137,12 +151,15 @@ impl Framework {
                         index += d.leb(&mut pos)?;
                         let flags = d.leb(&mut pos)?;
                         let code = d.leb(&mut pos)?;
+                        let row = d.row(88, 8, index)?;
+                        if flags & 8 != 0
+                            || code == 0
+                            || !d.compare_name(d.u32(row + 4)?, method)?.is_eq()
+                        {
+                            continue;
+                        }
                         if let Some((ty, m, a)) = d.signature(index, ret) {
-                            if (ty, m, a) == (owner, method, arg)
-                                && flags & 8 == 0
-                                && code != 0
-                                && d.u32(code + 12)? > 0
-                            {
+                            if (ty, m, a) == (owner, method, arg) && d.u32(code + 12)? > 0 {
                                 return Some((ty, d, code));
                             }
                         }
@@ -215,6 +232,13 @@ impl Framework {
         )
     }
     pub fn inspect(&self) -> Option<()> {
+        println!(
+            "{} read-only DEX mappings",
+            self.images
+                .iter()
+                .filter(|d| matches!(d.0, super::Storage::Mapped(_)))
+                .count()
+        );
         let (owner, _, code) = self.inflater()?;
         println!("{owner}->inflate(int,ViewGroup) code={code:#x} (host binding)");
         println!(
@@ -241,4 +265,16 @@ impl Framework {
         println!("getText executed (translation disabled)");
         Some(())
     }
+}
+#[test]
+#[ignore = "requires real API 37 framework"]
+fn sparse_lookup() {
+    let path = std::env::var_os("FRAMEWORK").unwrap();
+    crate::DECODES.with(|n| n.set(0));
+    let f = Framework::open_ui(Path::new(&path)).unwrap();
+    f.resolve(VIEW, "setText", "Ljava/lang/CharSequence;")
+        .unwrap();
+    assert!(f.class("Landroid/widget/MissingClass;").is_none());
+    let count = crate::DECODES.with(|n| n.get());
+    assert!(count < 256, "{count} strings decoded");
 }

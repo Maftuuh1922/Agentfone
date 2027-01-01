@@ -14,6 +14,9 @@ use std::{
 };
 use zip::ZipArchive;
 const FAB: &str = "Landroid/support/design/widget/FloatingActionButton;";
+#[path = "recycler.rs"]
+mod recycler;
+const LINEAR: &str = "Landroid/support/v7/widget/LinearLayoutManager;";
 const RECYCLER: &str = "Landroid/support/v7/widget/RecyclerView;";
 const BAR: &str = "Landroid/support/v7/widget/Toolbar;";
 const BUILDER: &str = "Landroid/support/v7/app/AlertDialog$Builder;";
@@ -87,6 +90,8 @@ enum Reg {
     Collection(std::rc::Rc<crate::boot::Instance>),
     Context,
     Toast(String),
+    Adapter(std::rc::Rc<recycler::Adapter>),
+    Linear,
     Listener,
     Builder,
     Pending(u32),
@@ -164,6 +169,10 @@ fn call_descriptor(d: &Dex, id: usize) -> Option<String> {
     Some(s)
 }
 struct App {
+    recycler: Option<u32>,
+    adapter: Option<std::rc::Rc<recycler::Adapter>>,
+    linear: bool,
+    objects: HashMap<usize, Reg>,
     bar: Option<u32>,
     fab: Option<u32>,
     statics: HashMap<usize, Reg>,
@@ -175,7 +184,7 @@ struct App {
     hidden: HashMap<usize, Widget>,
     owner: String,
     parent: String,
-    methods: HashMap<(String, String), usize>,
+    methods: Vec<(usize, usize)>,
     fields: HashMap<usize, i32>,
     layout: Option<u32>,
     widgets: Vec<Widget>,
@@ -186,10 +195,7 @@ struct App {
 }
 impl App {
     fn load(d: &Dex, owner: String) -> Option<Self> {
-        let c = (0..d.u32(96)?).find_map(|i| {
-            let c = d.row(96, 32, i)?;
-            (d.ty(d.u32(c)?)? == owner).then_some(c)
-        })?;
+        let c = d.definition(&owner)?;
         let parent = d.ty(d.u32(c + 8)?)?.to_owned();
         if parent != ACT && parent != COMPAT {
             return None;
@@ -208,21 +214,25 @@ impl App {
             }
             d.leb(&mut p)?;
         }
-        let mut methods = HashMap::new();
+        let mut methods = Vec::new();
         for count in counts {
             let mut idx = 0;
             for _ in 0..count {
                 idx += d.leb(&mut p)?;
                 let flags = d.leb(&mut p)?;
                 let code = d.leb(&mut p)?;
-                if let Some((ty, name, arg)) = d.method(idx) {
+                if let Some((ty, name, _)) = d.method(idx) {
                     if ty == owner && (flags & 8 == 0 || name == "<clinit>") && code != 0 {
-                        methods.insert((name.into(), arg.into()), code);
+                        methods.push((idx, code));
                     }
                 }
             }
         }
         let mut app = Self {
+            recycler: None,
+            adapter: None,
+            linear: false,
+            objects: HashMap::new(),
             bar: None,
             fab: None,
             statics: static_values(d, d.u32(c + 28)?, &ids)?,
@@ -243,10 +253,7 @@ impl App {
             strings: None,
             modal: None,
         };
-        if app
-            .methods
-            .contains_key(&("<clinit>".into(), String::new()))
-        {
+        if app.code_for(d, "<clinit>", "").is_some() {
             app.run(d, "<clinit>", "", Reg::Nil, (0, &mut 4096), None)?;
         }
         Some(app)
@@ -281,6 +288,13 @@ impl App {
         }
         Some(())
     }
+    // Keep DEX indices, not owned copies of names and prototypes.
+    fn code_for(&self, d: &Dex, name: &str, arg: &str) -> Option<usize> {
+        self.methods.iter().rev().find_map(|&(id, code)| {
+            let (_, n, a) = d.method(id)?;
+            (n == name && a == arg).then_some(code)
+        })
+    }
     fn run(
         &mut self,
         d: &Dex,
@@ -293,7 +307,7 @@ impl App {
         if depth > 12 {
             return None;
         }
-        let code = *self.methods.get(&(name.to_owned(), arg.to_owned()))?;
+        let code = self.code_for(d, name, arg)?;
         let n = d.u16(code)?;
         let count = d.u16(code + 2)?;
         let expected = match (name, arg) {
@@ -392,7 +406,15 @@ impl App {
                         *r.get_mut(lo)? = Reg::Collection(list.clone());
                         continue;
                     }
-                    let (id, _) = self.refs.get(&key)?;
+                    if let Some(obj) = self.objects.get(&key) {
+                        *r.get_mut(lo)? = obj.clone();
+                        continue;
+                    }
+                    let (id, ty) = self.refs.get(&key)?;
+                    if ty == RECYCLER && self.recycler == Some(*id) {
+                        *r.get_mut(lo)? = Reg::Pending(*id);
+                        continue;
+                    }
                     let idx = self.widgets.iter().position(|w| w.id == *id)?;
                     *r.get_mut(lo)? = Reg::View(idx);
                 }
@@ -402,6 +424,13 @@ impl App {
                     let field = d.row(80, 8, key)?;
                     if d.ty(d.u16(field)?)? != self.owner || !matches!(r.get(hi)?, Reg::This) {
                         return None;
+                    }
+                    if let Reg::Adapter(obj) = r.get(lo)? {
+                        if obj.ty != d.ty(d.u16(field + 2)?)? {
+                            return None;
+                        }
+                        self.objects.insert(key, r.get(lo)?.clone());
+                        continue;
                     }
                     if let Reg::Collection(obj) = r.get(lo)? {
                         if obj.ty != d.ty(d.u16(field + 2)?)? {
@@ -422,6 +451,7 @@ impl App {
                             let Reg::Pending(id) = r.get(a)? else {
                                 return None;
                             };
+                            self.recycler = Some(*id);
                             // onCreate runs before inflation. Require an exact XML match.
                             let z = apk.as_deref_mut()?;
                             let res = Resources::parse(&entry(z, "resources.arsc")?)?;
@@ -488,6 +518,12 @@ impl App {
                     } else {
                         Reg::Nil
                     };
+                    match (op,owner,sig.as_str(),hi,&first,&second,&third){
+                    (0x70,o,"<init>(Landroid/content/Context;Ljava/util/LinkedList;)V",3,Reg::New(t),Reg::This,Reg::Collection(list)) if o==t=>{r[args&15]=Reg::Adapter(std::rc::Rc::new(recycler::Adapter::bind(d,o,list.clone())?));continue;}
+                    (0x6e,RECYCLER,"setAdapter(Landroid/support/v7/widget/RecyclerView$Adapter;)V",2,Reg::Pending(id),Reg::Adapter(adapter),_) if self.recycler==Some(*id)=>{self.adapter=Some(adapter.clone());continue;}
+                    (0x70,LINEAR,"<init>(Landroid/content/Context;)V",2,Reg::New(t),Reg::This,_) if t==LINEAR=>{r[args&15]=Reg::Linear;continue;}
+                    (0x6e,RECYCLER,"setLayoutManager(Landroid/support/v7/widget/RecyclerView$LayoutManager;)V",2,Reg::Pending(id),Reg::Linear,_) if self.recycler==Some(*id)=>{self.linear=true;continue;}
+                    _=>()}
                     const SB: &str = "Ljava/lang/StringBuilder;";
                     match (op, owner, sig.as_str(), hi, &first, &second) {
                         (
@@ -741,8 +777,11 @@ impl Session<'_> {
             })
             .map(|v| self.getter.run(&v.text))
             .collect::<Option<Vec<_>>>()?;
-        let labels: Vec<_> = self.app.widgets.iter().map(|w| w.text.clone()).collect();
-        if self.displayed.as_ref() != Some(&labels) {
+        if !self
+            .displayed
+            .as_ref()
+            .is_some_and(|labels| labels.iter().eq(self.app.widgets.iter().map(|w| &w.text)))
+        {
             #[cfg(target_os = "macos")]
             if self.frame.pixels.is_empty() {
                 let mut surface = match SPARE.lock().ok()?.take() {
@@ -752,7 +791,7 @@ impl Session<'_> {
                 self.frame.swap_surface(&mut surface);
             }
             self.frame.draw(&self.app.widgets, &self.images)?;
-            self.displayed = Some(labels);
+            self.displayed = Some(self.app.widgets.iter().map(|w| w.text.clone()).collect());
         }
         println!("{}", texts.join(" | "));
         io::stdout().flush().ok()
@@ -874,6 +913,7 @@ fn coordinator(
     z: &mut ZipArchive<File>,
     bar: u32,
     fab: u32,
+    adapter: Option<&recycler::Adapter>,
 ) -> Option<Vec<Widget>> {
     let find = |name: &str| root.children.iter().find(|n| n.name == name);
     let toolbar = find("android.support.design.widget.AppBarLayout")?
@@ -888,8 +928,12 @@ fn coordinator(
     {
         return None;
     }
-    let inner = included_content(root, res, z)?;
-    let mut widgets = layout::inflate(&inner, res, W, H - 56, 1., 1.)?;
+    let mut widgets = if let Some(a) = adapter {
+        a.rows(res, z)?
+    } else {
+        let inner = included_content(root, res, z)?;
+        layout::inflate(&inner, res, W, H - 56, 1., 1.)?
+    };
     for v in &mut widgets {
         v.rect[1] += 56;
         if v.kind == "TextView" && v.rect[2] > 0 && v.text.len() > v.rect[2] / 8 {
@@ -933,7 +977,15 @@ fn create(
     let path = res.string(app.layout?)?;
     let root = resources::xml(&entry(z, path)?)?;
     app.widgets = if root.name == "android.support.design.widget.CoordinatorLayout" {
-        coordinator(&root, &res, z, app.bar?, app.fab?)?
+        let adapter = if app.recycler.is_some() {
+            if !app.linear {
+                return None;
+            }
+            Some(app.adapter.as_deref()?)
+        } else {
+            None
+        };
+        coordinator(&root, &res, z, app.bar?, app.fab?, adapter)?
     } else {
         layout::inflate(&root, &res, W, H, 1., 1.)?
     };
@@ -944,6 +996,9 @@ fn create(
         }
     }
     for (id, ty) in app.refs.values() {
+        if ty == RECYCLER && app.recycler == Some(*id) && app.linear && app.adapter.is_some() {
+            continue;
+        }
         let view = app.widgets.iter().find(|v| v.id == *id)?;
         if *ty != format!("Landroid/widget/{};", view.kind) {
             return None;
@@ -986,7 +1041,7 @@ pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
         return None;
     }
     let mut z = ZipArchive::new(file).ok()?;
-    let d = Dex(entry(&mut z, "classes.dex")?);
+    let d = Dex(super::Storage::Heap(entry(&mut z, "classes.dex")?));
     if !matches!(d.0.get(..8)?, b"dex\n035\0" | b"dex\n038\0") || d.u32(32)? != d.0.len() {
         return None;
     }
@@ -1037,4 +1092,22 @@ pub fn start(jar: &Path, apk: &Path, window: bool) -> Option<()> {
         }
     }
     Some(())
+}
+#[test]
+#[ignore = "requires RecyclerView APK from compat.sh"]
+fn compact_activity_index() {
+    let file = File::open(std::env::var_os("RECYCLER_APK").unwrap()).unwrap();
+    let mut z = ZipArchive::new(file).unwrap();
+    let bytes = entry(&mut z, "classes.dex").unwrap();
+    assert_eq!(bytes.capacity(), bytes.len());
+    let d = Dex(super::Storage::Heap(bytes));
+    let owner =
+        launch(resources::xml(&entry(&mut z, "AndroidManifest.xml").unwrap()).unwrap()).unwrap();
+    let app = App::load(&d, owner).unwrap();
+    assert!(!app.methods.is_empty());
+    fn pair_size<A, B>(_: &A, _: &B) -> usize {
+        std::mem::size_of::<(A, B)>()
+    }
+    let (a, b) = app.methods.first().unwrap();
+    assert!(pair_size(a, b) <= 2 * std::mem::size_of::<usize>());
 }

@@ -16,7 +16,22 @@ const MAIN: &str = "Ldev/lab/hello/Main;";
 const ACT: &str = "Landroid/app/Activity;";
 const VIEW: &str = "Landroid/widget/TextView;";
 const LIMIT: u64 = 65536;
-struct Dex(Vec<u8>);
+enum Storage {
+    Heap(Vec<u8>),
+    Mapped(memmap2::Mmap),
+}
+impl std::ops::Deref for Storage {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Heap(v) => v,
+            Self::Mapped(m) => m,
+        }
+    }
+}
+struct Dex(Storage);
+#[cfg(test)]
+thread_local! { static DECODES:std::cell::Cell<usize>=const {std::cell::Cell::new(0)}; }
 impl Dex {
     fn load(path: &Path) -> Option<Self> {
         let file = File::open(path).ok()?;
@@ -37,7 +52,7 @@ impl Dex {
         }
         let mut bytes = Vec::new();
         entry.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
-        let d = Self(bytes);
+        let d = Self(Storage::Heap(bytes));
         (d.0.starts_with(b"dex\n038\0")
             && d.u32(32)? == d.0.len()
             && d.u32(36)? == 112
@@ -74,6 +89,8 @@ impl Dex {
         Some(p)
     }
     fn string(&self, i: usize) -> Option<&str> {
+        #[cfg(test)]
+        DECODES.with(|n| n.set(n.get() + 1));
         let mut p = self.u32(self.row(56, 4, i)?)?;
         let n = self.leb(&mut p)?;
         if n > 512 || *self.0.get(p + n)? != 0 {
@@ -84,6 +101,52 @@ impl Dex {
             return None;
         }
         std::str::from_utf8(s).ok()
+    }
+    // Compare only the prefix required for an ASCII query. In DEX MUTF-8,
+    // encoded NUL sorts before ASCII; non-ASCII code units sort after it.
+    fn compare_name(&self, index: usize, key: &str) -> Option<std::cmp::Ordering> {
+        use std::cmp::Ordering::*;
+        if !key.is_ascii() {
+            return None;
+        }
+        let mut p = self.u32(self.row(56, 4, index)?)?;
+        self.leb(&mut p)?;
+        for b in key.bytes().chain(std::iter::once(0)) {
+            let x = *self.0.get(p)?;
+            if x == 0xc0 && b != 0 {
+                return Some(Less);
+            }
+            match x.cmp(&b) {
+                Equal => p += 1,
+                order => return Some(order),
+            }
+        }
+        Some(Equal)
+    }
+    fn definition(&self, name: &str) -> Option<usize> {
+        // type_ids are descriptor-sorted, but class_defs are dependency-ordered.
+        let (mut lo, mut hi) = (0, self.u32(64)?);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let id = self.u32(self.row(64, 4, mid)?)?;
+            match self.compare_name(id, name)? {
+                std::cmp::Ordering::Less => lo = mid + 1,
+                std::cmp::Ordering::Greater => hi = mid,
+                std::cmp::Ordering::Equal => {
+                    if self.ty(mid)? != name {
+                        return None;
+                    }
+                    for i in 0..self.u32(96)? {
+                        let c = self.row(96, 32, i)?;
+                        if self.u32(c)? == mid {
+                            return Some(c);
+                        }
+                    }
+                    return None;
+                }
+            }
+        }
+        None
     }
     fn ty(&self, i: usize) -> Option<&str> {
         self.string(self.u32(self.row(64, 4, i)?)?)
