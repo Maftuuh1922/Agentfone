@@ -175,3 +175,28 @@ APK SHA-256:
 `cargo fmt --check && cargo clippy --locked --offline --all-targets -- -D warnings && bash test.sh && cargo test --locked --offline -- --include-ignored`: 21 tests passed in last command. `cargo build --release --locked --offline`. VM deferred: `top -l 3 -s 3 -n 4 -o cpu -stats pid,command,cpu` last two idle 45.12%, 52.89% vs >90% gate. No guest started or primary disk touched. Window/MCP changes assigned separately per db8b55b; no PR at last check.
 
 Independent review passed. CI run 53058604839 passed macOS and Ubuntu on this head; not external APK or Windows GUI coverage. Subsequent CPU idle 44.22%, 41.64%; VM gate still closed.
+
+### 2027-01-01 WIB — Issue #10: API 37 boot constructors, Activity results, Toolbar and peaks
+
+Same APKs, hashes and lab licenses as the previous table. Commit order and reruns:
+
+1. `82669f091a683479d68551484132081c0dbece1f`: `PHONE_BOOT=<dir> PHONE_TRACE=1 target/debug/phone-runtime --ui "$FRAMEWORK" "$APK"`. Read API 37 r6 system image ext4 at 3145728, system/apex/com.android.art.apex → apex_payload.img → javalib read-only. core-oj.jar SHA-256 be82060feb7fc052c094fc8f2203403f05f490772a45fe6e16e9cc736af2f3ba, core-libart.jar 1231052596117e2b2c1782894e6fa1aea285c2f8a69b0468051e42a2c0ce3be4. Searched in that order. Executed AbstractCollection, AbstractList, AbstractSequentialList, LinkedList constructor code, then stored the field. ArrayList, HashMap, LinkedHashMap constructor tests pass; List rejected. Straight-line subset only; Object is host-bound, no general ART heap. RecyclerView moved to toolbar check-cast pc 0010.
+2. `f1219cc164e8471fa675ebaf57974e3728a04c75`: TwoActivities static encoded LOG_TAG + actual `<clinit>` (return-void), sget-object, startActivityForResult, getIntent/getStringExtra, setResult, finish and onActivityResult. One same-APK caller; static values scoped to Activity load, no general class initialization or IPC. `click 100 600; key 104; key 105; click 312 600; click 100 600; key 111; key 107; click 312 600` (one command per line) returned `Reply Received | ok | hi`. Additional test with alpha/beta.
+3. `aadd654180a2af916e32ae014987fbfcb06a1c57`: support-v7 Toolbar/setSupportActionBar, CoordinatorLayout include, PNG srcCompat and host Toast surface. All three order messages observed at x=48, y=144/216/288. No Android timer, FAB listener execution or menu. RecyclerView now fails at onCreate pc 0027 opcode 13 (const/16) before list population and adapter; no window, no screenshot or RAM value.
+4. `c86496b777c73a41c40544529287ecb213df0517`: allocator relief before first AppKit initialization plus accessory activation (no Dock icon/application menu). One pre-change pilot per app showed startup RSS 57.066/57.121/58.301 and action RSS 49.500/49.699/51.754 MiB (typing/alert/donut). Combined intervention; not an isolated attribution. Earlier 57.23 and 55.11 were post-action medians before glyph priming, not sampled peaks.
+
+| APK / scoped verdict | Idle | Post-action | Action maximum | Whole run maximum |
+|---|---:|---:|---:|---:|
+| TwoActivities — pass Send and Reply | 33.695 / 10.762 | 35.812 / 12.695 | 38.023 / 14.027 | 38.234 / 24.258 |
+| DialogForAlert — partial, opaque listeners | 34.117 / 10.449 | 36.926 / 12.551 | 37.172 / 12.723 | 37.699 / 24.211 |
+| DroidCafe — partial, images and order actions | 35.254 / 11.238 | 37.719 / 13.285 | 39.090 / 14.418 | 39.090 / 25.492 |
+| RecyclerView — failed before first frame | — | — | — | — |
+
+MiB RSS / physical footprint, independent maxima, not necessarily simultaneous. Navigation maximum 38.234 / 13.859. `cargo build --release --locked --offline`, release SHA-256 e3167c8412646415e11f989ff7ff2f4855d9c0aceeedf048764e9adb7f368e39. Intel Mac, visible 1× AppKit window, `--window "$FRAMEWORK" "$APK"`, background synthetic events verified through stdout and captures. Three sequential fresh PIDs per app, 29,002 paired proc_pid_rusage V0 readings, bytes / 1048576. Dedicated sampler thread with 2 ms requested sleep, actual median intervals 4.61/4.67/4.27 ms; longest gaps 219/84/57 ms. Sampling starts after process creation; short spikes may be missed. Idle and post-action = median of three PID medians over 2 s each. Action includes input and 2 s settling (typing hi, opening Alert, first dessert), navigation separately; whole run includes startup and captures. Not a VM benchmark.
+
+`cargo fmt --check && cargo clippy --locked --offline --all-targets -- -D warnings && bash test.sh && cargo test --locked --offline -- --include-ignored` with FRAMEWORK, PHONE_BOOT, TWO_APK: 23 passed. PR CI [53100043429](https://github.com/Maftuuh1922/Agentfone/actions/runs/53100043429) passed macOS and Ubuntu for c86496b; external APKs and system images are not tested by CI.
+
+App-only captures (third run per APK, title bars removed). Google Developer Training, [original source](https://github.com/google-developer-training/android-fundamentals-apps-v2/tree/a3085245961b11d3372602b47f3891f15d3d1008); dessert images scaled from original drawables, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- two: [before](lite-runtime/issue10-two-before.png) · [after](lite-runtime/issue10-two-after.png) · [second](lite-runtime/issue10-two-second.png) · [result](lite-runtime/issue10-two-result.png)
+- dialog: [before](lite-runtime/issue10-dialog-before.png) · [after](lite-runtime/issue10-dialog-after.png)
+- cafe: [before](lite-runtime/issue10-cafe-before.png) · [after](lite-runtime/issue10-cafe-after.png)
