@@ -8,6 +8,7 @@
 !/runtime/src/boot.rs
 !/runtime/src/window.m
 !/docs/mcp-design.md
+!/runtime/measure_window.py
 !/runtime/src/mcp.rs
 !/runtime/src/native.rs
 !/runtime/src/native/win32.rs

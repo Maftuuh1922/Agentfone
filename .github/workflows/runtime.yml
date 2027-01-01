@@ -35,3 +35,90 @@ jobs:
       - name: Build controlled fixtures and run cargo test --locked
         run: TMPDIR="$RUNNER_TEMP" bash test.sh
       - run: cargo build --release --locked
+      - name: Share controlled fixtures with the jobs below
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fixtures
+          path: runtime/target/*.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: runtime
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: runtime
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/download-artifact@v4
+        with:
+          name: fixtures
+          path: runtime/target
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+
+  # The platform jar and the app are built or fetched here and never uploaded.
+  court-linux:
+    needs: runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: runtime
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0'
+      - uses: actions/download-artifact@v4
+        with:
+          name: fixtures
+          path: runtime/target
+      - name: Install the X server, input tool and font
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xauth xdotool fonts-dejavu-core e2fsprogs
+      - name: Fetch framework.jar from the Android 17 system image
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fLsS --proto '=https' -O https://dl.google.com/android/repository/sys-img/android/x86_64-37.0_r06.zip
+          unzip -q x86_64-37.0_r06.zip x86_64/system.img
+          rm x86_64-37.0_r06.zip
+          debugfs -R 'dump /system/framework/framework.jar framework.jar' 'x86_64/system.img?offset=3145728'
+          rm x86_64/system.img
+          echo '794ee9ee8f81db1ab1c14e3fe54d478f04a072a19c8336feee653a3297359653  framework.jar' | sha256sum -c -
+          echo "FRAMEWORK=$PWD/framework.jar" >>"$GITHUB_ENV"
+      - name: Build CourtCounter from its pinned source
+        run: |
+          curl -fLsS --proto '=https' -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.14-bin.zip
+          echo "61ad310d3c7d3e5da131b76bbf22b5a4c0786e9d892dae8c1658d4b484de3caa  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP/gradle-8.14/bin:$PATH" TMPDIR="$RUNNER_TEMP" bash court.sh
+          echo "COURT_APK=$(ls "$RUNNER_TEMP"/court.*/build/outputs/apk/release/*unsigned.apk)" >>"$GITHUB_ENV"
+      - name: Score CourtCounter through MCP
+        run: cargo test --locked --test mcp -- --ignored
+      - name: Score CourtCounter through its X11 window
+        run: xvfb-run -a -s '-screen 0 1280x1024x24' cargo test --locked --test window -- --ignored
+      - run: cargo build --release --locked
+      - name: Measure RSS with the window open
+        run: |
+          xvfb-run -a -s '-screen 0 1280x1024x24' python3 measure_window.py "$COURT_APK" 2>summary.txt
+          cat summary.txt
+          { echo '### CourtCounter with the X11 window open'; echo '```'; cat summary.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
