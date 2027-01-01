@@ -2,7 +2,8 @@
 
 Run in runtime/ after a release build, on an X server without other windows,
 with FRAMEWORK set and the APK path as the only argument. Needs xdotool.
-Prints one JSON line per sample, then medians in MiB on stderr.
+Prints one JSON line per sample, then medians in MiB on stderr, which xvfb-run
+merges into stdout.
 """
 import json
 import os

@@ -105,20 +105,28 @@ jobs:
           rm x86_64/system.img
           echo '794ee9ee8f81db1ab1c14e3fe54d478f04a072a19c8336feee653a3297359653  framework.jar' | sha256sum -c -
           echo "FRAMEWORK=$PWD/framework.jar" >>"$GITHUB_ENV"
-      - name: Build CourtCounter from its pinned source
+      - name: Build the test apps from their pinned sources
         run: |
           curl -fLsS --proto '=https' -o "$RUNNER_TEMP/gradle.zip" https://services.gradle.org/distributions/gradle-8.14-bin.zip
           echo "61ad310d3c7d3e5da131b76bbf22b5a4c0786e9d892dae8c1658d4b484de3caa  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          PATH="$RUNNER_TEMP/gradle-8.14/bin:$PATH" TMPDIR="$RUNNER_TEMP" bash court.sh
-          echo "COURT_APK=$(ls "$RUNNER_TEMP"/court.*/build/outputs/apk/release/*unsigned.apk)" >>"$GITHUB_ENV"
-      - name: Score CourtCounter through MCP
+          export PATH="$RUNNER_TEMP/gradle-8.14/bin:$PATH" TMPDIR="$RUNNER_TEMP"
+          bash court.sh
+          bash compat.sh
+          release=build/outputs/apk/release
+          {
+            echo "COURT_APK=$(ls "$RUNNER_TEMP"/court.*/$release/*.apk)"
+            echo "TWO_APK=$(ls "$RUNNER_TEMP"/compat.*/harness/TwoActivities/$release/*.apk)"
+            echo "DIALOG_APK=$(ls "$RUNNER_TEMP"/compat.*/harness/DialogForAlert/$release/*.apk)"
+          } >>"$GITHUB_ENV"
+      - name: Drive CourtCounter, TwoActivities and DialogForAlert through MCP
         run: cargo test --locked --test mcp -- --ignored
       - name: Score CourtCounter through its X11 window
         run: xvfb-run -a -s '-screen 0 1280x1024x24' cargo test --locked --test window -- --ignored
       - run: cargo build --release --locked
       - name: Measure RSS with the window open
         run: |
-          xvfb-run -a -s '-screen 0 1280x1024x24' python3 measure_window.py "$COURT_APK" 2>summary.txt
-          cat summary.txt
+          xvfb-run -a -s '-screen 0 1280x1024x24' python3 measure_window.py "$COURT_APK" >window.jsonl
+          # xvfb-run sends both output streams to stdout.
+          grep MiB window.jsonl | tee summary.txt
           { echo '### CourtCounter with the X11 window open'; echo '```'; cat summary.txt; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
