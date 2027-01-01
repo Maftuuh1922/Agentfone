@@ -192,14 +192,8 @@ int main(void){@autoreleasepool{
     NSWindow *w=[[NSWindow alloc]initWithContentRect:NSMakeRect(0,0,360,640) styleMask:NSWindowStyleMaskTitled backing:NSBackingStoreBuffered defer:NO];
     TraceDisplay *v=[[TraceDisplay alloc]initWithFrame:w.contentView.bounds];
     [w.contentView addSubview:v];Navigation *n=[Navigation new];[n install:v];
-    NSView *cursor=[v.superview viewWithTag:701];
-    NSCAssert(cursor && ![cursor hitTest:NSMakePoint(1,1)],@"cursor must not capture guest clicks");
-    SEL update=NSSelectorFromString(@"pointAt:");
-    NSCAssert([n respondsToSelector:update],@"missing pointer tracking");
-    void (*move)(id,SEL,NSPoint)=(void *)[n methodForSelector:update];
-    move(n,update,NSMakePoint(80,120));NSCAssert(!cursor.hidden,@"pointer absent");
-    move(n,update,NSMakePoint(-1,120));NSCAssert(cursor.hidden,@"pointer outside");
-    if(![n respondsToSelector:NSSelectorFromString(@"refreshPointer")] || ![n respondsToSelector:NSSelectorFromString(@"back:")]){fprintf(stderr,"no focus restore or Back action\n");return 19;}
+    NSCAssert(![v.superview viewWithTag:701],@"guest must not have a second host cursor");
+    NSCAssert([n respondsToSelector:NSSelectorFromString(@"back:")],@"missing Back action");
     if(![n respondsToSelector:NSSelectorFromString(@"wakeScreen:")] || ![n respondsToSelector:@selector(windowShouldClose:)]){fprintf(stderr,"wake still types or close is abrupt\n");return 31;}
     if(![n respondsToSelector:NSSelectorFromString(@"pasteToGuest:")] || ![n respondsToSelector:NSSelectorFromString(@"showDiagnostics:")]){fprintf(stderr,"missing paste or diagnostics\n");return 32;}
     SEL toggle=NSSelectorFromString(@"toggleRail:");
@@ -236,9 +230,7 @@ int main(void){@autoreleasepool{
     [prefs() setInteger:-1 forKey:@"MemoryMiB"];[prefs() setInteger:555 forKey:@"DisplayWidth"];
     NSCAssert(selectedProfile().memoryMiB==2560 && selectedProfile().width==432,@"bad persistence fallback");
     [reset performClick:nil];
-    NSButton *hide=[prefsPanel.contentView viewWithTag:705];NSCAssert(hide,@"missing cursor option");
-    [hide performClick:nil];move(n,update,NSMakePoint(80,120));NSCAssert(cursor.hidden,@"pointer setting ignored");
-    [hide performClick:nil];
+    NSCAssert(![prefsPanel.contentView viewWithTag:705],@"obsolete cursor setting");
     NSButton *covered=[prefsPanel.contentView viewWithTag:713];
     if(!covered || covered.state!=NSControlStateValueOff){fprintf(stderr,"missing opt-in for covered window pause\n");return 11;}
     [covered performClick:nil];
@@ -302,5 +294,5 @@ int main(void){@autoreleasepool{
     [resume performClick:nil];NSCAssert(!power.sleeping && resume.hidden && apk.enabled,@"cannot resume from compact");
     [n toggleRail:nil];vm=nil;
     puts("Android chords / USB pause guard / compact resume OK");
-    puts("cursor hit testing & visibility OK");return 0;
+    puts("single host cursor & navigation OK");return 0;
 }}

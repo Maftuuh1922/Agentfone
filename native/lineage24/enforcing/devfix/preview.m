@@ -248,25 +248,6 @@ static BOOL writeTransferImage(NSURL *source, NSURL *image){
     close(in); fsync(out); close(out); chmod(image.fileSystemRepresentation,0400); return YES;
 }
 
-@interface Aim : NSView
-@end
-@implementation Aim
-- (NSInteger)tag {return 701;}
-- (NSView *)hitTest:(NSPoint)p {(void)p;return nil;}
-- (BOOL)isFlipped {return YES;}
-- (void)drawRect:(NSRect)r {
-    (void)r;
-    NSBezierPath *p=[NSBezierPath bezierPath];
-    [p moveToPoint:NSMakePoint(2,2)];
-    NSPoint edges[]={{3,19},{7,15},{11,23},{15,21},{11,13},{18,13}};
-    for(unsigned i=0;i<6;i++)[p lineToPoint:edges[i]];
-    [p closePath]; p.lineJoinStyle=NSLineJoinStyleRound;
-    p.lineWidth=3;[NSColor.whiteColor setStroke];[p stroke];
-    [NSColor.systemMintColor setFill];[p fill];
-    p.lineWidth=1.5;[NSColor.blackColor setStroke];[p stroke];
-}
-@end
-
 @interface PhoneDisplay : VZVirtualMachineView
 @end
 @implementation PhoneDisplay
@@ -347,7 +328,6 @@ static NSString *describeProfile(GWProfile p){
 @property(nonatomic,strong) Tool *power;
 - (void)refreshPower;
 - (void)syncPower;
-@property(nonatomic,strong) Aim *aim;
 @property(nonatomic,strong) Rail *rail;
 @property(nonatomic,strong) NSPanel *panel;
 @property(nonatomic) NSTimeInterval lastWheel;
@@ -363,7 +343,6 @@ static NSString *describeProfile(GWProfile p){
 @property(nonatomic,copy) NSString *usbStatus;
 @property(nonatomic) BOOL closeApproved;
 - (void)layoutPhone;
-- (void)refreshPointer;
 - (void)syncPower;
 @end
 @implementation Navigation
@@ -447,21 +426,6 @@ static NSString *describeProfile(GWProfile p){
         }];
     }else [self tell:@"Perlu macOS 15" detail:@"USB virtual memerlukan macOS 15 atau lebih baru."];
 }
-- (void)pointAt:(NSPoint)point {
-    NSPoint p=[self.display.superview convertPoint:point fromView:nil];
-    BOOL show=!self.manualPause && !self.changing && NSPointInRect(p,self.display.frame) && ![NSUserDefaults.standardUserDefaults boolForKey:@"HidePointer"];
-    self.aim.hidden=!show;
-    if(show){
-        CGFloat x=MIN(MAX(round(p.x)-2,NSMinX(self.display.frame)),NSMaxX(self.display.frame)-18);
-        CGFloat y=MIN(MAX(round(p.y)-23,NSMinY(self.display.frame)),NSMaxY(self.display.frame)-4);
-        [self.aim setFrameOrigin:NSMakePoint(x,y)];
-    }
-}
-- (void)refreshPointer {
-    NSWindow *w=self.display.window;
-    if(!w.keyWindow || w.miniaturized || w.attachedSheet){self.aim.hidden=YES;return;}
-    [self pointAt:w.mouseLocationOutsideOfEventStream];
-}
 - (void)back:(id)sender {
     (void)sender;
     NSButton *back=[self.rail viewWithTag:53];
@@ -492,7 +456,6 @@ static NSString *describeProfile(GWProfile p){
     NSView *anchor=self.rail.hidden?self.display:[self.rail viewWithTag:717];
     NSPoint origin=self.rail.hidden?NSMakePoint(12,NSHeight(anchor.bounds)-12):NSMakePoint(0,NSHeight(anchor.bounds));
     [self.locationMenu popUpMenuPositioningItem:nil atLocation:origin inView:anchor];
-    [self refreshPointer];
 }
 - (NSEvent *)mouse:(NSEventType)type at:(NSPoint)windowPoint {
     return [NSEvent mouseEventWithType:type location:windowPoint modifierFlags:0
@@ -518,14 +481,10 @@ static NSString *describeProfile(GWProfile p){
         self.scrollHeld=NO;
     }
 }
-- (void)installPointer {
+- (void)installInputMonitor {
     NSWindow *w=self.display.window;
-    self.aim=[[Aim alloc]initWithFrame:NSMakeRect(0,0,20,25)];
-    self.aim.hidden=YES;self.aim.wantsLayer=YES;
-    [self.display.superview addSubview:self.aim];
-    NSEventMask mask=NSEventMaskMouseMoved|NSEventMaskLeftMouseDown|NSEventMaskLeftMouseDragged|NSEventMaskLeftMouseUp|NSEventMaskMouseExited|NSEventMaskMouseEntered|NSEventMaskRightMouseDown|NSEventMaskRightMouseUp|NSEventMaskRightMouseDragged|NSEventMaskScrollWheel|NSEventMaskFlagsChanged;
+    NSEventMask mask=NSEventMaskRightMouseDown|NSEventMaskRightMouseUp|NSEventMaskRightMouseDragged|NSEventMaskScrollWheel;
     [NSEvent addLocalMonitorForEventsMatchingMask:mask handler:^NSEvent *(NSEvent *e){
-        if(e.window==w && w.keyWindow)[self pointAt:e.locationInWindow];else if(e.type!=NSEventTypeFlagsChanged)self.aim.hidden=YES;
         if(e.window==w && w.keyWindow && !w.attachedSheet && e.type==NSEventTypeRightMouseDown){
             self.handlingBack=NSPointInRect([self.display convertPoint:e.locationInWindow fromView:nil],self.display.bounds);
             if(self.handlingBack){[self back:nil];return nil;}
@@ -543,7 +502,7 @@ static NSString *describeProfile(GWProfile p){
         }
         return e;
     }];
-    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:w queue:nil usingBlock:^(NSNotification *n){(void)n;self.handlingBack=NO;self.aim.hidden=YES;if(self.scrollHeld){[self.display mouseUp:[self mouse:NSEventTypeLeftMouseUp at:self.scrollPoint]];self.scrollHeld=NO;}}];
+    [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResignKeyNotification object:w queue:nil usingBlock:^(NSNotification *n){(void)n;self.handlingBack=NO;if(self.scrollHeld){[self.display mouseUp:[self mouse:NSEventTypeLeftMouseUp at:self.scrollPoint]];self.scrollHeld=NO;}}];
 }
 // Key chords stay inside VZ. Do not post Command-Tab or Command-H to the Mac.
 - (void)emit:(unsigned short)key text:(NSString *)chars meta:(BOOL)meta {
@@ -657,7 +616,6 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     NSString *state=paused?@"Dijeda":(androidReady?@"Siap":@"Menyalakan");
     if(self.usbStatus.length)state=[state stringByAppendingFormat:@"  ·  %@",self.usbStatus];
     if(!shuttingDown)self.display.window.title=[@"Gawai  ·  Phone  ·  " stringByAppendingString:state];
-    if(paused || self.changing)self.aim.hidden=YES;
 }
 - (void)togglePause:(id)sender {
     (void)sender;
@@ -698,7 +656,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
             return;
         }
         fprintf(stderr,"guest %s\n",pause?"paused":"resumed");
-        if(!pause){[window makeFirstResponder:self.display];[self refreshPointer];}
+        if(!pause){[window makeFirstResponder:self.display];}
         [self syncPower];
     };
     if(pause)[vm pauseWithCompletionHandler:done];else [vm resumeWithCompletionHandler:done];
@@ -729,9 +687,8 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
         [self refreshProfile];
     }else{
         BOOL on=((NSButton *)control).state==NSControlStateValueOn;
-        if(control.tag==705||control.tag==706)on=!on;
+        if(control.tag==706)on=!on;
         [prefs() setBool:on forKey:control.identifier];
-        [self refreshPointer];
         self.display.capturesSystemKeys=[prefs() boolForKey:@"CaptureKeys"];
         if([control.identifier isEqual:@"KeepAwake"] || [control.identifier isEqual:@"TestingMode"])
             [self applyTestingPower];
@@ -782,11 +739,11 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     text(@"Eksperimental: 360 × 640 dan 2 GiB. Aplikasi bisa lebih sering dimuat ulang.",22,458,11);
     NSBox *division=[NSBox new];division.boxType=NSBoxSeparator;division.frame=NSMakeRect(22,442,414,1);[root addSubview:division];
     text(@"Lanjutan",22,411,16);
-    NSArray *names=@[@"Tampilkan kursor kontras di layar Android",@"Jeda mesin saat jendela diminimalkan",@"Kirim tombol sistem ke Android",@"Gunakan roda mouse untuk volume"];
-    keys=@[@"HidePointer",@"KeepRunning",@"CaptureKeys",@"WheelVolume"];
-    for(NSInteger i=0;i<4;i++){
+    NSArray *names=@[@"Jeda mesin saat jendela diminimalkan",@"Kirim tombol sistem ke Android",@"Gunakan roda mouse untuk volume"];
+    keys=@[@"KeepRunning",@"CaptureKeys",@"WheelVolume"];
+    for(NSInteger i=0;i<(NSInteger)names.count;i++){
         NSButton *b=[NSButton checkboxWithTitle:names[i] target:self action:@selector(option:)];
-        b.tag=i+705;b.identifier=keys[i];b.state=([prefs() boolForKey:keys[i]]!=(i<2))?NSControlStateValueOn:NSControlStateValueOff;
+        b.tag=i+706;b.identifier=keys[i];b.state=([prefs() boolForKey:keys[i]]!=(i==0))?NSControlStateValueOn:NSControlStateValueOff;
         b.frame=NSMakeRect(22,376-i*28,365,24);[root addSubview:b];
     }
     NSButton *eco=[NSButton checkboxWithTitle:@"Jeda jika tertutup penuh selama 15 detik" target:self action:@selector(option:)];
@@ -828,7 +785,6 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
 }
 - (void)tools:(NSButton *)sender {
     [self.toolsMenu popUpMenuPositioningItem:nil atLocation:NSMakePoint(0,0) inView:sender];
-    [self refreshPointer];
 }
 - (void)layoutPhone {
     NSView *root=self.display.superview;
@@ -838,7 +794,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
     CGFloat scale=MIN(w/rw,h/rh);
     self.display.frame=NSMakeRect((w-rw*scale)/2,(h-rh*scale)/2,rw*scale,rh*scale);
     self.resume.frame=NSMakeRect(round(NSMidX(self.display.frame))-101,round(NSMidY(self.display.frame))-21,202,42);
-    self.rail.frame=NSMakeRect(w,0,56,h);[self refreshPointer];
+    self.rail.frame=NSMakeRect(w,0,56,h);
     self.display.window.contentMinSize=NSMakeSize((land?432:243)+gap,land?243:432);
 }
 - (void)toggleRail:(id)sender {
@@ -1117,7 +1073,7 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
 }
 - (void)install:(VZVirtualMachineView *)display {
     self.activeProfile=selectedProfile();
-    self.display=display;[self installPointer];
+    self.display=display;[self installInputMonitor];
     NSWindow *window=display.window;
     window.delegate=self;
     self.resume=[NSButton buttonWithTitle:@"▶   Lanjutkan Android   ⌘P" target:self action:@selector(togglePause:)];
