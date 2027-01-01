@@ -1,7 +1,7 @@
 //! Model Context Protocol over stdio. See docs/mcp-design.md.
 //!
 //! Serves the stateless revision and, after `initialize`, the older handshake
-//! revisions. One headless app per process; requests run in order.
+//! revisions. One headless phone per process; requests run in order.
 use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, Read, Write};
 
@@ -15,7 +15,7 @@ const METHOD: i64 = -32601;
 const PARAMS: i64 = -32602;
 const VERSION: i64 = -32022;
 
-/// A painted view. `bounds` is [x, y, width, height] in framebuffer pixels.
+/// `bounds` is [x, y, width, height] in framebuffer pixels.
 #[derive(Clone)]
 pub struct View {
     pub class: String,
@@ -23,8 +23,12 @@ pub struct View {
     pub text: String,
     pub bounds: [usize; 4],
     pub clickable: bool,
+    pub enabled: bool,
+    pub focused: bool,
+    pub children: Vec<View>,
 }
 impl View {
+    /// The view alone, without its children.
     fn json(&self) -> Value {
         let [x, y, width, height] = self.bounds;
         json!({
@@ -33,19 +37,53 @@ impl View {
             "text": self.text,
             "bounds": {"x": x, "y": y, "width": width, "height": height},
             "clickable": self.clickable,
+            "enabled": self.enabled,
+            "focused": self.focused,
         })
     }
-    fn contains(&self, px: usize, py: usize) -> bool {
-        let [x, y, w, h] = self.bounds;
-        (x..x + w).contains(&px) && (y..y + h).contains(&py)
+    fn tree(&self) -> Value {
+        let mut view = self.json();
+        view["children"] = self.children.iter().map(View::tree).collect();
+        view
     }
 }
+pub struct Listing {
+    pub package: String,
+    pub label: String,
+}
+#[derive(Clone, Copy, PartialEq)]
+pub enum Key {
+    Back,
+    Home,
+    Enter,
+    Backspace,
+}
+const KEYS: [(&str, Key); 4] = [
+    ("back", Key::Back),
+    ("home", Key::Home),
+    ("enter", Key::Enter),
+    ("backspace", Key::Backspace),
+];
+pub enum Failure {
+    /// Nothing changed, for the reason given.
+    Refused(String),
+    /// The app reached something the runtime does not support and is gone.
+    Stopped,
+}
 pub trait Phone {
-    /// Views in paint order; the last one is on top.
-    fn views(&self) -> Vec<View>;
-    /// None when the app reaches something the runtime does not support.
-    fn tap(&mut self, x: usize, y: usize) -> Option<()>;
-    fn png(&self) -> Option<Vec<u8>>;
+    fn apps(&self) -> Result<Vec<Listing>, Failure>;
+    fn launch(&mut self, package: &str) -> Result<(), Failure>;
+    /// Package name of the app on screen, or None on the home screen.
+    fn foreground(&self) -> Option<String>;
+    fn focused(&self) -> Option<View>;
+    /// Root views, with the topmost last.
+    fn views(&self) -> Result<Vec<View>, Failure>;
+    /// Returns the clickable view that was hit, as it was before the tap.
+    fn tap(&mut self, x: usize, y: usize) -> Result<Option<View>, Failure>;
+    /// Gets printable ASCII only.
+    fn type_text(&mut self, text: &str) -> Result<(), Failure>;
+    fn press(&mut self, key: Key) -> Result<(), Failure>;
+    fn png(&self) -> Result<Vec<u8>, Failure>;
 }
 
 struct Fault(i64, String, Option<Value>);
@@ -55,14 +93,12 @@ fn fault(code: i64, message: impl Into<String>) -> Fault {
 struct Server<P> {
     phone: P,
     legacy: bool,
-    stopped: bool,
 }
 
 pub fn serve(phone: impl Phone, mut input: impl BufRead, mut out: impl Write) -> io::Result<()> {
     let mut server = Server {
         phone,
         legacy: false,
-        stopped: false,
     };
     let mut line = Vec::new();
     loop {
@@ -201,59 +237,95 @@ impl<P: Phone> Server<P> {
             Some(_) => return Err(fault(PARAMS, "arguments must be an object")),
         };
         let allowed: &[&str] = match name {
-            "screenshot" | "dump_ui" => &[],
+            "list_apps" | "dump_ui" | "screenshot" => &[],
+            "launch_app" => &["package"],
             "tap" => &["x", "y"],
+            "type_text" => &["text"],
+            "press_key" => &["key"],
             _ => return Err(fault(PARAMS, format!("Unknown tool: {name}"))),
         };
         if let Some(extra) = args.keys().find(|k| !allowed.contains(&k.as_str())) {
             return Ok(failed(&format!("Unknown argument: {extra}")));
         }
-        if self.stopped {
-            return Ok(failed(STOPPED));
-        }
-        Ok(match name {
-            "screenshot" => match self.phone.png() {
-                Some(png) => json!({
-                    "content": [{"type": "image", "data": base64(&png), "mimeType": "image/png"}],
-                    "isError": false,
-                }),
-                None => failed("Could not encode the framebuffer"),
-            },
-            "dump_ui" => {
-                let views: Vec<_> = self.phone.views().iter().map(View::json).collect();
-                structured(json!({"views": views}))
-            }
-            _ => self.tap(args),
-        })
+        Ok(self
+            .run(name, args)
+            .unwrap_or_else(|failure| match failure {
+                Failure::Refused(reason) => failed(&reason),
+                Failure::Stopped => failed(STOPPED),
+            }))
     }
 
-    fn tap(&mut self, args: &Map<String, Value>) -> Value {
+    fn run(&mut self, name: &str, args: &Map<String, Value>) -> Result<Value, Failure> {
         use crate::screen::{H, W};
-        let axis = |key: &str, size: usize| {
-            let n = usize::try_from(args.get(key)?.as_u64()?).ok()?;
-            (n < size).then_some(n)
-        };
-        let (Some(x), Some(y)) = (axis("x", W), axis("y", H)) else {
-            let (right, bottom) = (W - 1, H - 1);
-            return failed(&format!(
-                "x must be an integer from 0 to {right} and y from 0 to {bottom}"
-            ));
-        };
-        let mut views = self.phone.views();
-        let top = views.iter().rposition(|v| v.clickable && v.contains(x, y));
-        let target = top.map(|i| views.swap_remove(i).json());
-        if self.phone.tap(x, y).is_none() {
-            self.stopped = true;
-            return failed(STOPPED);
-        }
-        structured(json!({"target": target}))
+        let refuse = |reason: String| Err(Failure::Refused(reason));
+        let text = |key: &str| args.get(key).and_then(Value::as_str);
+        let phone = &mut self.phone;
+        Ok(match name {
+            "list_apps" => {
+                let app = |a: &Listing| json!({"package": a.package, "label": a.label});
+                let apps: Vec<_> = phone.apps()?.iter().map(app).collect();
+                structured(json!({"apps": apps, "foreground": phone.foreground()}))
+            }
+            "launch_app" => {
+                let Some(package) = text("package") else {
+                    return refuse("package must be a string from list_apps".into());
+                };
+                phone.launch(package)?;
+                structured(json!({"foreground": phone.foreground()}))
+            }
+            "screenshot" => json!({
+                "content": [
+                    {"type": "image", "data": base64(&phone.png()?), "mimeType": "image/png"},
+                ],
+                "isError": false,
+            }),
+            "dump_ui" => {
+                let roots: Vec<_> = phone.views()?.iter().map(View::tree).collect();
+                structured(json!({"foreground": phone.foreground(), "roots": roots}))
+            }
+            "tap" => {
+                let axis = |key: &str, size: usize| {
+                    let n = usize::try_from(args.get(key)?.as_u64()?).ok()?;
+                    (n < size).then_some(n)
+                };
+                let (Some(x), Some(y)) = (axis("x", W), axis("y", H)) else {
+                    let (right, bottom) = (W - 1, H - 1);
+                    return refuse(format!(
+                        "x must be an integer from 0 to {right} and y from 0 to {bottom}"
+                    ));
+                };
+                let target = phone.tap(x, y)?;
+                structured(json!({"target": target.as_ref().map(View::json)}))
+            }
+            "type_text" => {
+                let typed = text("text").filter(|t| t.bytes().all(|b| matches!(b, 32..=126)));
+                let Some(typed) = typed else {
+                    return refuse("text must be a string of printable ASCII characters".into());
+                };
+                phone.type_text(typed)?;
+                structured(json!({"focused": phone.focused().as_ref().map(View::json)}))
+            }
+            _ => {
+                let key = text("key").and_then(|name| KEYS.iter().find(|(k, _)| *k == name));
+                let Some((_, key)) = key else {
+                    let names = KEYS.map(|(k, _)| k).join(", ");
+                    return refuse(format!("key must be one of: {names}"));
+                };
+                phone.press(*key)?;
+                structured(json!({
+                    "foreground": phone.foreground(),
+                    "focused": phone.focused().as_ref().map(View::json),
+                }))
+            }
+        })
     }
 }
 
-const STOPPED: &str =
-    "The app used something this runtime does not support and was stopped. Restart the server.";
-const INSTRUCTIONS: &str = "Controls one Android app. Call dump_ui to find a view, tap the center \
-of its bounds, then call dump_ui or screenshot to see the result.";
+const STOPPED: &str = "The app used something this runtime does not support and was stopped. \
+Call launch_app to start it again.";
+const INSTRUCTIONS: &str = "Controls Android apps on a small phone. Call list_apps and launch_app \
+to open an app. Call dump_ui to find a view, tap the center of its bounds, then call dump_ui or \
+screenshot to see the result. Tap a text field before type_text.";
 
 fn info() -> Value {
     json!({"name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION")})
@@ -283,51 +355,96 @@ fn tools() -> Value {
                 "required": ["x", "y", "width", "height"],
             },
             "clickable": {"type": "boolean"},
+            "enabled": {"type": "boolean"},
+            "focused": {"type": "boolean"},
         },
-        "required": ["class", "id", "text", "bounds", "clickable"],
+        "required": ["class", "id", "text", "bounds", "clickable", "enabled", "focused"],
     });
-    let target = json!({"anyOf": [view, {"type": "null"}]});
-    let empty = json!({"type": "object", "additionalProperties": false});
+    let mut node = view.clone();
+    node["properties"]["children"] = json!({"type": "array", "items": {"$ref": "#/$defs/view"}});
+    node["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("children"));
+    let optional = json!({"anyOf": [view, {"type": "null"}]});
+    let name = json!({"type": ["string", "null"]});
+    let object = |properties: Value| {
+        let required: Vec<_> = properties.as_object().unwrap().keys().collect();
+        json!({"type": "object", "properties": properties, "required": required})
+    };
+    let input = |properties: Value| {
+        let mut schema = object(properties);
+        schema["additionalProperties"] = json!(false);
+        schema
+    };
+    let app = object(json!({"package": {"type": "string"}, "label": {"type": "string"}}));
+    let mut dump = object(json!({
+        "foreground": name,
+        "roots": {"type": "array", "items": {"$ref": "#/$defs/view"}},
+    }));
+    dump["$defs"] = json!({"view": node});
     let read = json!({"readOnlyHint": true, "openWorldHint": false});
+    let write = json!({"readOnlyHint": false, "idempotentHint": false, "openWorldHint": false});
     json!([
         {
+            "name": "list_apps",
+            "description": "List the apps that launch_app can open, and which one is on screen.",
+            "inputSchema": input(json!({})),
+            "outputSchema": object(json!({
+                "apps": {"type": "array", "items": app},
+                "foreground": name,
+            })),
+            "annotations": read,
+        },
+        {
+            "name": "launch_app",
+            "description": "Open an app by package name. An app left with home or back continues \
+                where it was. Opening a different app stops the previous one.",
+            "inputSchema": input(json!({"package": {"type": "string"}})),
+            "outputSchema": object(json!({"foreground": name})),
+            "annotations": write,
+        },
+        {
             "name": "dump_ui",
-            "description": "List the painted views in paint order (last is on top): class, \
-                resource id, text, bounds in pixels and whether a tap reaches it.",
-            "inputSchema": empty,
-            "outputSchema": {
-                "type": "object",
-                "properties": {"views": {"type": "array", "items": view}},
-                "required": ["views"],
-            },
+            "description": "Return the visible views as a tree: class, resource id, text, bounds \
+                in pixels, clickable, enabled, focused, children. Later siblings and roots are on \
+                top; an open dialog is the last root.",
+            "inputSchema": input(json!({})),
+            "outputSchema": dump,
             "annotations": read,
         },
         {
             "name": "screenshot",
             "description": format!("Return the {W}x{H} screen as a PNG image."),
-            "inputSchema": empty,
+            "inputSchema": input(json!({})),
             "annotations": read,
         },
         {
             "name": "tap",
             "description": "Tap one pixel. Returns the clickable view that was hit, or null.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "x": {"type": "integer", "minimum": 0, "maximum": W - 1},
-                    "y": {"type": "integer", "minimum": 0, "maximum": H - 1},
-                },
-                "required": ["x", "y"],
-                "additionalProperties": false,
-            },
-            "outputSchema": {
-                "type": "object",
-                "properties": {"target": target},
-                "required": ["target"],
-            },
-            "annotations": {
-                "readOnlyHint": false, "idempotentHint": false, "openWorldHint": false,
-            },
+            "inputSchema": input(json!({
+                "x": {"type": "integer", "minimum": 0, "maximum": W - 1},
+                "y": {"type": "integer", "minimum": 0, "maximum": H - 1},
+            })),
+            "outputSchema": object(json!({"target": optional})),
+            "annotations": write,
+        },
+        {
+            "name": "type_text",
+            "description": "Add text at the end of the focused text field. Printable ASCII only.",
+            "inputSchema": input(json!({"text": {"type": "string", "pattern": "^[ -~]*$"}})),
+            "outputSchema": object(json!({"focused": optional})),
+            "annotations": write,
+        },
+        {
+            "name": "press_key",
+            "description": "back closes the dialog or screen, home leaves the app, enter moves to \
+                the next text field, backspace deletes the last character.",
+            "inputSchema": input(json!({
+                "key": {"type": "string", "enum": KEYS.map(|(k, _)| k)},
+            })),
+            "outputSchema": object(json!({"foreground": name, "focused": optional})),
+            "annotations": write,
         },
     ])
 }
@@ -351,28 +468,71 @@ fn base64(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    struct Fake(u32);
+    #[derive(Default)]
+    struct Fake {
+        taps: u32,
+        typed: String,
+        open: bool,
+    }
+    impl Fake {
+        fn field(&self) -> View {
+            View {
+                class: "EditText".into(),
+                id: Some("name".into()),
+                text: self.typed.clone(),
+                bounds: [10, 10, 20, 20],
+                clickable: true,
+                enabled: true,
+                focused: true,
+                children: vec![],
+            }
+        }
+    }
     impl Phone for Fake {
-        fn views(&self) -> Vec<View> {
-            let view = |class: &str, text: String, bounds, clickable| View {
-                class: class.into(),
-                id: None,
-                text,
-                bounds,
-                clickable,
-            };
-            vec![
-                view("Button", "under".into(), [0, 0, 20, 20], true),
-                view("Button", "+1".into(), [10, 10, 20, 20], true),
-                view("TextView", self.0.to_string(), [0, 0, 50, 50], false),
-            ]
+        fn apps(&self) -> Result<Vec<Listing>, Failure> {
+            Ok(vec![Listing {
+                package: "dev.test".into(),
+                label: "Test".into(),
+            }])
         }
-        fn tap(&mut self, x: usize, _: usize) -> Option<()> {
-            self.0 += 1;
-            (x < 300).then_some(())
+        fn launch(&mut self, package: &str) -> Result<(), Failure> {
+            self.open = package == "dev.test";
+            if self.open {
+                Ok(())
+            } else {
+                Err(Failure::Refused("no such app".into()))
+            }
         }
-        fn png(&self) -> Option<Vec<u8>> {
-            Some(b"image".to_vec())
+        fn foreground(&self) -> Option<String> {
+            self.open.then(|| "dev.test".into())
+        }
+        fn focused(&self) -> Option<View> {
+            Some(self.field())
+        }
+        fn views(&self) -> Result<Vec<View>, Failure> {
+            let mut root = self.field();
+            root.class = "LinearLayout".into();
+            root.text = self.taps.to_string();
+            root.children = vec![self.field()];
+            Ok(vec![root])
+        }
+        fn tap(&mut self, x: usize, _: usize) -> Result<Option<View>, Failure> {
+            self.taps += 1;
+            if x == 300 {
+                return Err(Failure::Stopped);
+            }
+            Ok((x < 30).then(|| self.field()))
+        }
+        fn type_text(&mut self, text: &str) -> Result<(), Failure> {
+            self.typed.push_str(text);
+            Ok(())
+        }
+        fn press(&mut self, key: Key) -> Result<(), Failure> {
+            self.open &= key != Key::Home;
+            Ok(())
+        }
+        fn png(&self) -> Result<Vec<u8>, Failure> {
+            Ok(b"image".to_vec())
         }
     }
     fn exchange(lines: &[Value]) -> Vec<Value> {
@@ -381,7 +541,7 @@ mod tests {
     }
     fn raw(input: &[u8]) -> Vec<Value> {
         let mut out = Vec::new();
-        serve(Fake(0), input, &mut out).unwrap();
+        serve(Fake::default(), input, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         text.lines()
             .map(|l| serde_json::from_str(l).unwrap())
@@ -415,13 +575,13 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["dump_ui", "screenshot", "tap"]);
+        assert_eq!(names.len(), 7);
         let hit = &out[2]["result"]["structuredContent"]["target"];
-        assert_eq!(hit["text"], "+1");
-        assert_eq!(
-            out[3]["result"]["structuredContent"]["views"][2]["text"],
-            "1"
-        );
+        assert_eq!(hit["id"], "name");
+        let root = &out[3]["result"]["structuredContent"]["roots"][0];
+        assert_eq!(root["text"], "1");
+        assert_eq!(root["children"][0]["class"], "EditText");
+        assert_eq!(root["children"][0]["children"], json!([]));
         assert_eq!(out[4]["result"]["content"][0]["data"], "aW1hZ2U=");
         assert!(out.iter().all(|r| r["result"]["resultType"] == "complete"));
     }
@@ -471,38 +631,65 @@ mod tests {
         assert_eq!(out[1], json!({"jsonrpc": "2.0", "id": 7, "result": {}}));
     }
     #[test]
-    fn invalid_taps_do_not_reach_the_app() {
+    fn apps_open_type_and_close() {
+        let out = exchange(&[
+            tool("list_apps", json!({})),
+            tool("launch_app", json!({"package": "dev.test"})),
+            tool("type_text", json!({"text": "a ~"})),
+            tool("press_key", json!({"key": "home"})),
+        ]);
+        let got: Vec<_> = out
+            .iter()
+            .map(|r| &r["result"]["structuredContent"])
+            .collect();
+        assert_eq!(
+            got[0],
+            &json!({"apps": [{"package": "dev.test", "label": "Test"}], "foreground": null})
+        );
+        assert_eq!(got[1]["foreground"], "dev.test");
+        assert_eq!(got[2]["focused"]["text"], "a ~");
+        assert!(got[3]["foreground"].is_null());
+    }
+    #[test]
+    fn invalid_arguments_do_not_reach_the_app() {
         let bad = [
-            json!({"x": 360, "y": 0}),
-            json!({"x": -1, "y": 0}),
-            json!({"x": 1.5, "y": 0}),
-            json!({"x": 1}),
-            json!({"x": 1, "y": 1, "z": 1}),
+            ("tap", json!({"x": 360, "y": 0})),
+            ("tap", json!({"x": -1, "y": 0})),
+            ("tap", json!({"x": 1.5, "y": 0})),
+            ("tap", json!({"x": 1})),
+            ("tap", json!({"x": 1, "y": 1, "z": 1})),
+            ("type_text", json!({"text": "ab\n"})),
+            ("type_text", json!({"text": "caf\u{e9}"})),
+            ("type_text", json!({"text": 1})),
+            ("press_key", json!({"key": "power"})),
+            ("launch_app", json!({"path": "/tmp/a.apk"})),
+            ("launch_app", json!({"package": "dev.other"})),
         ];
-        let mut lines: Vec<_> = bad.into_iter().map(|a| tool("tap", a)).collect();
+        let mut lines: Vec<_> = bad.iter().map(|(t, a)| tool(t, a.clone())).collect();
         lines.push(tool("dump_ui", json!({})));
         let out = exchange(&lines);
-        assert!(out[..5].iter().all(|r| r["result"]["isError"] == true));
+        let (last, rest) = out.split_last().unwrap();
+        assert!(rest.iter().all(|r| r["result"]["isError"] == true));
+        let root = &last["result"]["structuredContent"]["roots"][0];
         assert_eq!(
-            out[5]["result"]["structuredContent"]["views"][2]["text"],
-            "0"
+            (&root["text"], &root["children"][0]["text"]),
+            (&json!("0"), &json!(""))
         );
     }
     #[test]
-    fn unsupported_app_code_stops_the_app_only() {
+    fn unsupported_app_code_is_a_tool_error() {
         let out = exchange(&[
             tool("tap", json!({"x": 300, "y": 0})),
-            tool("screenshot", json!({})),
             modern("tools/list", json!({})),
         ]);
         assert_eq!(out[0]["result"]["isError"], true);
-        assert_eq!(out[1]["result"]["isError"], true);
-        assert!(out[2]["result"]["tools"].is_array());
+        assert_eq!(out[0]["result"]["content"][0]["text"], STOPPED);
+        assert!(out[1]["result"]["tools"].is_array());
     }
     #[test]
     fn oversized_line_closes_the_connection() {
         let line = vec![b' '; MAX_LINE as usize + 2];
-        assert!(serve(Fake(0), &line[..], Vec::new()).is_err());
+        assert!(serve(Fake::default(), &line[..], Vec::new()).is_err());
     }
     #[test]
     fn base64_padding() {

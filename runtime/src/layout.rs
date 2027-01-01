@@ -17,6 +17,46 @@ impl Widget {
         self.click.is_some() || matches!(self.kind.as_str(), "Button" | "EditText")
     }
 }
+/// One view of the layout, with siblings in paint order. Painting and hit tests
+/// keep using the flat widget list, so unpainted containers exist only here.
+pub struct Branch {
+    pub parent: Option<usize>,
+    pub enabled: bool,
+    pub view: Shape,
+}
+pub enum Shape {
+    /// Index in the widget list.
+    Painted(usize),
+    Container(Widget),
+}
+#[derive(Default)]
+pub struct Screen {
+    pub widgets: Vec<Widget>,
+    pub tree: Vec<Branch>,
+}
+impl Screen {
+    fn add(&mut self, parent: Option<usize>, enabled: bool, view: Shape) -> Option<usize> {
+        self.tree.push(Branch {
+            parent,
+            enabled,
+            view,
+        });
+        Some(self.tree.len() - 1)
+    }
+    pub fn paint(&mut self, parent: Option<usize>, enabled: bool, widget: Widget) -> Option<usize> {
+        self.widgets.push(widget);
+        let view = Shape::Painted(self.widgets.len() - 1);
+        self.add(parent, enabled, view)
+    }
+    pub fn contain(
+        &mut self,
+        parent: Option<usize>,
+        enabled: bool,
+        widget: Widget,
+    ) -> Option<usize> {
+        self.add(parent, enabled, Shape::Container(widget))
+    }
+}
 struct Style<'a> {
     node: &'a Node,
     resolve: &'a dyn Fn(u32) -> Option<Value>,
@@ -90,7 +130,7 @@ pub fn inflate(
     h: usize,
     density: f32,
     font_scale: f32,
-) -> Option<Vec<Widget>> {
+) -> Option<Screen> {
     let resolve = |id| {
         res.string(id)
             .map(|s| Value::Text(s.into()))
@@ -126,6 +166,7 @@ struct View {
     axis: Option<usize>,
     weight: f32,
     gravity: i32,
+    enabled: bool,
 }
 impl Style<'_> {
     fn edges(&self, prefix: &str) -> Insets {
@@ -145,6 +186,9 @@ impl Style<'_> {
                 side(&["Bottom", "Vertical", ""]),
             ],
         }
+    }
+    fn enabled(&self) -> bool {
+        !matches!(self.get("enabled"), Some(Value::Int(0)))
     }
     fn gravity(&self, key: &str) -> i32 {
         match self.get(key) {
@@ -247,14 +291,20 @@ impl Style<'_> {
             weight: self.number("layout_weight").unwrap_or_default().max(0.),
             gravity: self.gravity("gravity"),
             align: self.gravity("layout_gravity"),
+            enabled: self.enabled(),
         })
     }
     // Flat, parent-aligned children with backward sibling anchors only.
-    fn constraints(&self, w: usize, h: usize) -> Option<Vec<Widget>> {
+    fn constraints(&self, w: usize, h: usize) -> Option<Screen> {
         if self.node.children.is_empty() {
             return None;
         }
-        let mut out: Vec<Widget> = Vec::new();
+        let mut out = Screen::default();
+        let root = Widget {
+            rect: [0, 0, w, h],
+            ..self.widget()
+        };
+        let root = out.contain(None, self.enabled(), root);
         for node in &self.node.children {
             let st = Style { node, ..*self };
             let measured = st.measure(false)?;
@@ -273,7 +323,8 @@ impl Style<'_> {
                 let Value::Ref(id) = node.attrs.get(key)? else {
                     return None;
                 };
-                out.iter()
+                out.widgets
+                    .iter()
                     .find(|other| other.id == *id && *id != 0)
                     .map(|other| other.rect)
             };
@@ -332,17 +383,17 @@ impl Style<'_> {
                 width = w - x;
             }
             v.rect = [x, y, width, height];
-            out.push(v);
+            out.paint(root, measured.enabled, v);
         }
         Some(out)
     }
-    fn layout(&self, w: usize, h: usize) -> Option<Vec<Widget>> {
+    fn layout(&self, w: usize, h: usize) -> Option<Screen> {
         if self.node.name.rsplit('.').next() == Some("ConstraintLayout") {
             return self.constraints(w, h);
         }
         let view = self.measure(true)?;
-        let mut out = vec![];
-        view.place([0.; 2], [w as f32, h as f32], &mut out);
+        let mut out = Screen::default();
+        view.place([0.; 2], [w as f32, h as f32], None, &mut out);
         Some(out)
     }
 }
@@ -354,7 +405,7 @@ fn offset(bits: i32, i: usize, space: f32) -> f32 {
     }
 }
 impl View {
-    fn place(mut self, mut pos: Pair, available: Pair, out: &mut Vec<Widget>) {
+    fn place(mut self, mut pos: Pair, available: Pair, parent: Option<usize>, out: &mut Screen) {
         let mut inner = [0.; 2];
         for i in 0..2 {
             let limit = (available[i] - self.margin.total(i)).max(0.);
@@ -370,15 +421,17 @@ impl View {
             inner[i] = (length - self.pad.total(i)).max(0.);
             pos[i] += self.pad.before[i];
         }
-        if (self.axis.is_none() && self.widget.kind != "FrameLayout")
+        let painted = (self.axis.is_none() && self.widget.kind != "FrameLayout")
             || self.widget.background.is_some()
-            || self.widget.click.is_some()
-        {
-            out.push(self.widget);
-        }
+            || self.widget.click.is_some();
+        let this = if painted {
+            out.paint(parent, self.enabled, self.widget)
+        } else {
+            out.contain(parent, self.enabled, self.widget)
+        };
         let Some(main) = self.axis else {
             for child in self.children {
-                child.place(pos, inner, out);
+                child.place(pos, inner, this, out);
             }
             return;
         };
@@ -406,7 +459,7 @@ impl View {
                 child.align
             } & mask;
             let advance = child.size[main] + child.margin.total(main);
-            child.place(pos, inner, out);
+            child.place(pos, inner, this, out);
             pos[main] += advance;
             inner[main] = (inner[main] - advance).max(0.);
         }
@@ -433,6 +486,9 @@ mod tests {
         }
     }
     fn layout(n: &Node) -> Option<Vec<Widget>> {
+        screen(n).map(|s| s.widgets)
+    }
+    fn screen(n: &Node) -> Option<Screen> {
         Style {
             node: n,
             resolve: &|id| (id == 42).then(|| Text("res/drawable/a.png".into())),
@@ -469,6 +525,37 @@ mod tests {
         assert_eq!(v[0].rect, [4, 4, 112, 92]);
         assert_eq!(v[1].rect, [93, 84, 20, 12]);
         assert_eq!(v[1].src.as_deref(), Some("res/drawable/a.png"));
+    }
+    #[test]
+    fn tree_keeps_containers_that_are_not_painted() {
+        let size = [("layout_width", Int(20)), ("layout_height", Int(10))];
+        let off = [size.as_slice(), &[("enabled", Int(0))]].concat();
+        let column = node(
+            "LinearLayout",
+            &[("padding", Int(5))],
+            vec![
+                node("TextView", &size, vec![]),
+                node("Button", &off, vec![]),
+            ],
+        );
+        let s = screen(&node("FrameLayout", &[], vec![column])).unwrap();
+        assert_eq!(s.widgets.len(), 2);
+        let shape: Vec<_> = s
+            .tree
+            .iter()
+            .map(|b| match &b.view {
+                Shape::Painted(i) => (b.parent, s.widgets[*i].kind.as_str(), b.enabled),
+                Shape::Container(w) => (b.parent, w.kind.as_str(), b.enabled),
+            })
+            .collect();
+        let expected = [
+            (None, "FrameLayout", true),
+            (Some(0), "LinearLayout", true),
+            (Some(1), "TextView", true),
+            (Some(1), "Button", false),
+        ];
+        assert_eq!(shape, expected);
+        assert!(matches!(&s.tree[1].view, Shape::Container(w) if w.rect == [0, 0, 50, 20]));
     }
     #[test]
     fn vertical_weights_share_space_after_margins() {

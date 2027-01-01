@@ -1,7 +1,7 @@
 //! Trusted, locally built APKs. Interpret app calls, bind selected platform APIs.
 use super::{
-    framework::Framework,
-    layout::{self, Widget},
+    framework::{Framework, TextGetter},
+    layout::{self, Branch, Screen, Shape, Widget},
     resources::{self, Node, Resources, Value},
     screen::{Frame, H, W},
     Dex, ACT, VIEW,
@@ -11,13 +11,17 @@ use std::{
     fs::File,
     io::{self, BufRead, Read, Write},
     path::Path,
+    rc::Rc,
 };
 use zip::ZipArchive;
+mod device;
 const FAB: &str = "Landroid/support/design/widget/FloatingActionButton;";
 const BAR: &str = "Landroid/support/v7/widget/Toolbar;";
 const BUILDER: &str = "Landroid/support/v7/app/AlertDialog$Builder;";
 const ALERT: &str = "Landroid/support/v7/app/AlertDialog;";
 const OBJECT: &str = "Landroid/view/View;";
+/// Most characters one text field holds.
+const FIELD: usize = 128;
 const BUNDLE: &str = "Landroid/os/Bundle;";
 const COMPAT: &str = "Landroid/support/v7/app/AppCompatActivity;";
 fn entry(apk: &mut ZipArchive<File>, name: &str) -> Option<Vec<u8>> {
@@ -37,10 +41,8 @@ fn attr<'a>(n: &'a Node, k: &str) -> Option<&'a str> {
         None
     }
 }
-fn launch(m: Node) -> Option<String> {
-    let pkg = attr(&m, "package")?;
-    let a = m
-        .children
+fn launcher(m: &Node) -> Option<&Node> {
+    m.children
         .iter()
         .find(|e| e.name == "application")?
         .children
@@ -60,8 +62,11 @@ fn launch(m: Node) -> Option<String> {
                                 .any(|x| x.name == *tag && attr(x, "name") == Some(*v))
                         })
                 })
-        })?;
-    let n = attr(a, "name")?;
+        })
+}
+fn launch(m: Node) -> Option<String> {
+    let pkg = attr(&m, "package")?;
+    let n = attr(launcher(&m)?, "name")?;
     let full = if n.starts_with('.') {
         format!("{pkg}{n}")
     } else if n.contains('.') {
@@ -78,7 +83,7 @@ enum Reg {
     Bundle,
     Class(String),
     Intent(Intent),
-    Returned(i32, i32, Intent),
+    Returned(i32, i32, Option<Intent>),
     Int(i32),
     View(usize),
     New(String),
@@ -178,6 +183,8 @@ struct App {
     fields: HashMap<usize, i32>,
     layout: Option<u32>,
     widgets: Vec<Widget>,
+    // Views from the layout. Dialogs and toasts exist only as widgets.
+    tree: Vec<Branch>,
     collections: HashMap<usize, std::rc::Rc<crate::boot::Instance>>,
     refs: HashMap<usize, (u32, String)>,
     strings: Option<Resources>,
@@ -237,6 +244,7 @@ impl App {
             fields: HashMap::new(),
             layout: None,
             widgets: vec![],
+            tree: vec![],
             collections: HashMap::new(),
             refs: HashMap::new(),
             strings: None,
@@ -249,6 +257,12 @@ impl App {
             app.run(d, "<clinit>", "", Reg::Nil, 0, &mut 4096)?;
         }
         Some(app)
+    }
+    fn enabled(&self, widget: usize) -> bool {
+        self.tree
+            .iter()
+            .find(|b| matches!(b.view, Shape::Painted(i) if i == widget))
+            .is_none_or(|b| b.enabled)
     }
     // Host alert binding. Listeners are opaque; dismiss without running them.
     fn show_dialog(&mut self, ids: [u32; 4]) -> Option<()> {
@@ -316,7 +330,7 @@ impl App {
             };
             r[n - 3] = Reg::Int(req);
             r[n - 2] = Reg::Int(status);
-            r[n - 1] = Reg::Intent(intent);
+            r[n - 1] = intent.map_or(Reg::Nil, Reg::Intent);
         }
         let mut dialog = [0; 4];
         let mut result = None;
@@ -545,7 +559,7 @@ impl App {
                      (0x6e,o,"startActivityForResult(Landroid/content/Intent;I)V",3,Reg::This,Reg::Intent(v),Reg::Int(req)) if o==self.owner=>{self.launch=Some((v.clone(),req));continue},
                      (0x6e,o,"setResult(ILandroid/content/Intent;)V",3,Reg::This,Reg::Int(status),Reg::Intent(v)) if o==self.owner=>{self.reply=Some((v,*status));continue},
                      (0x6e,o,"finish()V",1,Reg::This,_,_) if o==self.owner=>{self.finished=true;continue},
-                     (0x6f,o,"onActivityResult(IILandroid/content/Intent;)V",4,Reg::This,Reg::Int(_),Reg::Int(_)) if o==self.parent && matches!(r.get(args>>12)?,Reg::Intent(_))=>continue,
+                     (0x6f,o,"onActivityResult(IILandroid/content/Intent;)V",4,Reg::This,Reg::Int(_),Reg::Int(_)) if o==self.parent && matches!(r.get(args>>12)?,Reg::Intent(_)|Reg::Nil)=>continue,
                      (0x6e,"Landroid/widget/EditText;","getText()Landroid/text/Editable;",1,Reg::View(i),_,_)=>{result=Some(Reg::Text(self.widgets.get(*i)?.text.clone()));continue},
                      (0x6e,"Ljava/lang/Object;","toString()Ljava/lang/String;",1,Reg::Text(_),_,_)=>{result=Some(first);continue},
                      (0x6e,VIEW,"setText(Ljava/lang/CharSequence;)V",2,Reg::Pending(id),Reg::Text(text),_)=>{self.deferred.insert(*id,text.clone());continue},
@@ -700,12 +714,12 @@ extern "C" fn recycle(token: *mut std::ffi::c_void) {
         *spare = Some(*frame);
     }
 }
-struct Session<'a> {
+struct Session {
     archive: ZipArchive<File>,
     caller: Option<(App, Images, i32)>,
     app: App,
-    dex: &'a Dex,
-    getter: super::framework::TextGetter,
+    dex: Dex,
+    getter: Rc<TextGetter>,
     displayed: Option<Vec<String>>,
     frame: Frame,
     images: HashMap<String, Vec<u8>>,
@@ -713,7 +727,7 @@ struct Session<'a> {
     // Off when stdout carries protocol messages.
     echo: bool,
 }
-impl Session<'_> {
+impl Session {
     fn redraw(&mut self) -> Option<()> {
         let texts = self
             .app
@@ -751,7 +765,7 @@ impl Session<'_> {
                 8 | 127 => {
                     text.pop();
                 }
-                32..=126 if text.len() < 128 => text.push(key as u8 as char),
+                32..=126 if text.len() < FIELD => text.push(key as u8 as char),
                 _ => {}
             }
         }
@@ -766,13 +780,15 @@ impl Session<'_> {
             }
             return self.redraw();
         }
-        if let Some(i) = layout::hit(&self.app.widgets, x, y) {
+        // A disabled view still takes the press away from whatever is behind it.
+        let hit = layout::hit(&self.app.widgets, x, y);
+        if let Some(i) = hit.filter(|i| self.app.enabled(*i)) {
             if self.app.widgets.get(i)?.kind == "EditText" {
                 self.focus = Some(i);
             }
             if let Some(method) = self.app.widgets.get(i)?.click.clone() {
                 self.app
-                    .run(self.dex, &method, OBJECT, Reg::View(i), 0, &mut 4096)?;
+                    .run(&self.dex, &method, OBJECT, Reg::View(i), 0, &mut 4096)?;
             }
         }
         if let Some((intent, req)) = self.app.launch.take() {
@@ -780,7 +796,7 @@ impl Session<'_> {
                 return None;
             }
             let target = intent.target.clone()?;
-            let (app, images) = create(self.dex, target, intent, &mut self.archive)?;
+            let (app, images) = create(&self.dex, target, intent, &mut self.archive)?;
             self.caller = Some((
                 std::mem::replace(&mut self.app, app),
                 std::mem::replace(&mut self.images, images),
@@ -788,21 +804,44 @@ impl Session<'_> {
             ));
             self.displayed = None;
         } else if self.app.finished {
-            let (reply, status) = self.app.reply.take()?;
-            let (mut caller, images, req) = self.caller.take()?;
-            caller.run(
-                self.dex,
-                "onActivityResult",
-                RESULT,
-                Reg::Returned(req, status, reply),
-                0,
-                &mut 4096,
-            )?;
-            self.app = caller;
-            self.images = images;
-            self.displayed = None;
+            self.finish()?;
         }
         self.redraw()
+    }
+    /// Return to the calling Activity. Without setResult it gets
+    /// RESULT_CANCELED (0) and no Intent.
+    fn finish(&mut self) -> Option<()> {
+        let (mut caller, images, req) = self.caller.take()?;
+        let (reply, status) = self
+            .app
+            .reply
+            .take()
+            .map_or((None, 0), |(i, s)| (Some(i), s));
+        caller.run(
+            &self.dex,
+            "onActivityResult",
+            RESULT,
+            Reg::Returned(req, status, reply),
+            0,
+            &mut 4096,
+        )?;
+        self.app = caller;
+        self.images = images;
+        self.displayed = None;
+        Some(())
+    }
+    /// Close the dialog or the current Activity. False means neither is left.
+    fn back(&mut self) -> Option<bool> {
+        if let Some(base) = self.app.modal.take() {
+            self.app.widgets.truncate(base);
+        } else if self.caller.is_some() {
+            self.finish()?;
+        } else {
+            return Some(false);
+        }
+        self.focus = None;
+        self.redraw()?;
+        Some(true)
     }
     #[cfg(target_os = "macos")]
     fn window(&mut self) -> Option<()> {
@@ -853,39 +892,6 @@ impl Session<'_> {
         }
     }
 }
-struct Remote<'a> {
-    session: Session<'a>,
-    ids: HashMap<u32, String>,
-}
-impl crate::mcp::Phone for Remote<'_> {
-    fn views(&self) -> Vec<crate::mcp::View> {
-        let app = &self.session.app;
-        let covered = app.modal.unwrap_or(0);
-        app.widgets
-            .iter()
-            .enumerate()
-            .filter(|(_, w)| w.rect[2] > 0 && w.rect[3] > 0)
-            .map(|(i, w)| crate::mcp::View {
-                class: w.kind.clone(),
-                id: (w.id != 0).then(|| {
-                    let name = self.ids.get(&w.id).cloned();
-                    name.unwrap_or_else(|| format!("{:#010x}", w.id))
-                }),
-                text: w.text.clone(),
-                bounds: w.rect,
-                clickable: i >= covered && w.clickable(),
-            })
-            .collect()
-    }
-    fn tap(&mut self, x: usize, y: usize) -> Option<()> {
-        self.session.tap(x, y)
-    }
-    fn png(&self) -> Option<Vec<u8>> {
-        let mut out = Vec::new();
-        self.session.frame.encode(&mut out)?;
-        Some(out)
-    }
-}
 #[derive(Clone, Copy, PartialEq)]
 pub enum Mode {
     Commands,
@@ -899,7 +905,7 @@ fn coordinator(
     z: &mut ZipArchive<File>,
     bar: u32,
     fab: u32,
-) -> Option<Vec<Widget>> {
+) -> Option<Screen> {
     let find = |name: &str| root.children.iter().find(|n| n.name == name);
     let toolbar = find("android.support.design.widget.AppBarLayout")?
         .children
@@ -917,15 +923,36 @@ fn coordinator(
         return None;
     };
     let inner = resources::xml(&entry(z, res.string(*id)?)?)?;
-    let mut widgets = layout::inflate(&inner, res, W, H - 56, 1., 1.)?;
-    for v in &mut widgets {
+    let mut screen = layout::inflate(&inner, res, W, H - 56, 1., 1.)?;
+    for v in &mut screen.widgets {
         v.rect[1] += 56;
         if v.kind == "TextView" && v.rect[2] > 0 && v.text.len() > v.rect[2] / 8 {
             v.rect[3] = 54;
             v.rect[1] = v.rect[1].saturating_sub(20);
         }
     }
-    widgets.push(Widget {
+    for branch in &mut screen.tree {
+        if let Shape::Container(v) = &mut branch.view {
+            v.rect[1] += 56;
+        }
+    }
+    let group = |kind: &str, height| Widget {
+        kind: kind.into(),
+        rect: [0, 0, W, height],
+        id: 0,
+        size: 0.,
+        color: 0,
+        background: None,
+        text: String::new(),
+        click: None,
+        src: None,
+    };
+    // The included layout was inflated as a root of its own.
+    let inner = screen.tree.iter().position(|b| b.parent.is_none())?;
+    let outer = screen.contain(None, true, group("CoordinatorLayout", H));
+    screen.tree[inner].parent = outer;
+    let bars = screen.contain(outer, true, group("AppBarLayout", 56));
+    let toolbar = Widget {
         kind: "Toolbar".into(),
         rect: [0, 0, W, 56],
         id: bar,
@@ -943,8 +970,9 @@ fn coordinator(
         },
         click: None,
         src: None,
-    });
-    Some(widgets)
+    };
+    screen.paint(bars, true, toolbar);
+    Some(screen)
 }
 fn create(
     d: &Dex,
@@ -960,11 +988,13 @@ fn create(
     let res = Resources::parse(&entry(z, "resources.arsc")?)?;
     let path = res.string(app.layout?)?;
     let root = resources::xml(&entry(z, path)?)?;
-    app.widgets = if root.name == "android.support.design.widget.CoordinatorLayout" {
+    let screen = if root.name == "android.support.design.widget.CoordinatorLayout" {
         coordinator(&root, &res, z, app.bar?, app.fab?)?
     } else {
         layout::inflate(&root, &res, W, H, 1., 1.)?
     };
+    app.widgets = screen.widgets;
+    app.tree = screen.tree;
     let mut images = HashMap::new();
     for w in &app.widgets {
         if let Some(path) = &w.src {
@@ -1002,54 +1032,60 @@ fn create(
     }
     Some((app, images))
 }
-pub fn start(jar: &Path, apk: &Path, mode: Mode) -> Option<()> {
+// Everything the runtime needs from the platform image, which is then freed.
+fn platform(jar: &Path) -> Option<TextGetter> {
     let f = Framework::open_ui(jar)?;
     f.resolve(ACT, "onCreate", BUNDLE)?;
     f.resolve(ACT, "setContentView", "I")?;
     f.resolve(VIEW, "setText", "Ljava/lang/CharSequence;")?;
     f.lookup(ACT, "findViewById", "I", OBJECT)?;
-
-    let file = File::open(apk).ok()?;
+    f.inflater()?;
+    f.text_getter()
+}
+fn package(path: &Path) -> Option<ZipArchive<File>> {
+    let file = File::open(path).ok()?;
     if file.metadata().ok()?.len() > 32 << 20 {
         return None;
     }
-    let mut z = ZipArchive::new(file).ok()?;
+    ZipArchive::new(file).ok()
+}
+fn open(getter: Rc<TextGetter>, apk: &Path, echo: bool) -> Option<Session> {
+    let mut z = package(apk)?;
     let d = Dex(entry(&mut z, "classes.dex")?);
     if !matches!(d.0.get(..8)?, b"dex\n035\0" | b"dex\n038\0") || d.u32(32)? != d.0.len() {
         return None;
     }
     let owner = launch(resources::xml(&entry(&mut z, "AndroidManifest.xml")?)?)?;
-    f.inflater()?;
     let (app, images) = create(&d, owner, Intent::default(), &mut z)?;
-    let getter = f.text_getter()?;
-    drop(f);
     let mut s = Session {
         archive: z,
         caller: None,
         app,
-        dex: &d,
+        dex: d,
         getter,
         displayed: None,
         frame: Frame::new()?,
         images,
         focus: None,
-        echo: mode != Mode::Mcp,
+        echo,
     };
     s.redraw()?;
-    match mode {
-        Mode::Window => return s.window(),
-        Mode::Mcp => {
-            let ids = resources::id_names(&entry(&mut s.archive, "resources.arsc")?)?;
-            let phone = Remote { session: s, ids };
-            return crate::mcp::serve(phone, io::stdin().lock(), io::stdout().lock()).ok();
-        }
-        Mode::Commands => {}
+    Some(s)
+}
+pub fn start(jar: &Path, apk: &Path, mode: Mode) -> Option<()> {
+    let getter = Rc::new(platform(jar)?);
+    if mode == Mode::Mcp {
+        return device::serve(getter, apk);
+    }
+    let mut s = open(getter, apk, true)?;
+    if mode == Mode::Window {
+        return s.window();
     }
     for line in io::stdin().lock().lines() {
         let line = line.ok()?;
         match line.split_whitespace().collect::<Vec<_>>().as_slice() {
             ["key", code] => s.key(code.parse().ok()?)?,
-            ["edit", text] if text.is_ascii() && text.len() <= 128 => {
+            ["edit", text] if text.is_ascii() && text.len() <= FIELD => {
                 s.app.widgets.get_mut(s.focus?)?.text = (*text).into();
                 s.redraw()?;
             }
