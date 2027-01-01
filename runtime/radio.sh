@@ -2,6 +2,10 @@
 # Build the network and location fixtures, then check the lite radio path.
 set -eu
 cd "$(dirname "$0")"
+if [ -z "${FRAMEWORK:-}" ]; then
+    echo "radio fixtures skipped: FRAMEWORK is unset"
+    exit 0
+fi
 bash xml.sh net net.apk
 bash xml.sh loc loc.apk
 python3 - <<'PY'
