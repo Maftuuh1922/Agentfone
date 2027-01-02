@@ -302,6 +302,8 @@ struct App {
     adapter: Option<std::rc::Rc<recycler::Adapter>>,
     linear: bool,
     objects: HashMap<usize, Reg>,
+    wide_fields: HashMap<usize, i64>,
+    instance_ids: Vec<usize>,
     bar: Option<u32>,
     fab: Option<u32>,
     statics: HashMap<usize, Reg>,
@@ -358,13 +360,18 @@ impl App {
         let counts = [d.leb(&mut p)?, d.leb(&mut p)?];
         let mut ids = vec![];
         let mut field = 0;
+        let mut instance_ids = Vec::new();
         for i in 0..fields {
-            let delta = d.leb(&mut p)?;
-            if i < static_count {
-                field += delta;
-                ids.push(field);
+            if i == static_count {
+                field = 0;
             }
-            d.leb(&mut p)?;
+            field += d.leb(&mut p)?;
+            let flags = d.leb(&mut p)?;
+            if i < static_count {
+                ids.push(field);
+            } else if flags & 8 == 0 {
+                instance_ids.push(field);
+            }
         }
         let mut methods = Vec::new();
         for count in counts {
@@ -388,6 +395,8 @@ impl App {
             adapter: None,
             linear: false,
             objects: HashMap::new(),
+            wide_fields: HashMap::new(),
+            instance_ids,
             bar: None,
             fab: None,
             statics: { static_values(d, d.u32(c + 28)?, &ids)? },
@@ -866,8 +875,22 @@ impl App {
             };
             match op {
                 0x00 => {}
-                0x16 => {
-                    let value = word()? as i16 as i64;
+                0x16..=0x19 => {
+                    if a + 1 >= n {
+                        return None;
+                    }
+                    let value = match op {
+                        0x16 => word()? as i16 as i64,
+                        0x17 => (word()? | (word()? << 16)) as i32 as i64,
+                        0x18 => {
+                            word()? as i64
+                                | ((word()? as i64) << 16)
+                                | ((word()? as i64) << 32)
+                                | ((word()? as i64) << 48)
+                        }
+                        0x19 => (word()? as i64) << 48,
+                        _ => unreachable!(),
+                    };
                     *r.get_mut(a)? = Reg::Wide(value);
                 }
                 0x0d => {
@@ -1015,7 +1038,19 @@ impl App {
                         *r.get_mut(lo)? = obj.clone();
                         continue;
                     }
-                    let (id, _) = self.refs.get(&key)?;
+                    let Some((id, _)) = self.refs.get(&key) else {
+                        // Only declared instance references in this Activity default to null.
+                        let field = d.row(80, 8, key)?;
+                        if class != self.owner
+                            || d.ty(d.u16(field)?)? != self.owner
+                            || !d.ty(d.u16(field + 2)?)?.starts_with(['L', '['])
+                        {
+                            return None;
+                        }
+                        self.instance_ids.binary_search(&key).ok()?;
+                        *r.get_mut(lo)? = Reg::Nil;
+                        continue;
+                    };
                     *r.get_mut(lo)? =
                         if let Some(idx) = self.widgets.iter().position(|w| w.id == *id) {
                             Reg::View(idx)
@@ -1131,10 +1166,52 @@ impl App {
                         _ => return None,
                     }
                 }
+                0x53 | 0x5a => {
+                    let key = word()?;
+                    let field = d.row(80, 8, key)?;
+                    if lo + 1 >= n
+                        || !matches!(r.get(hi)?, Reg::This)
+                        || class != self.owner
+                        || d.ty(d.u16(field)?)? != self.owner
+                        || !matches!(d.ty(d.u16(field + 2)?)?, "J" | "D")
+                    {
+                        return None;
+                    }
+                    self.instance_ids.binary_search(&key).ok()?;
+                    if op == 0x53 {
+                        *r.get_mut(lo)? = Reg::Wide(*self.wide_fields.get(&key).unwrap_or(&0));
+                    } else {
+                        let Reg::Wide(bits) = r.get(lo)? else {
+                            return None;
+                        };
+                        self.wide_fields.insert(key, *bits);
+                    }
+                }
                 0x52 | 0x55 | 0x59 | 0x5c => {
                     let key = word()?;
                     let f = d.row(80, 8, key)?;
                     let kind = d.ty(d.u16(f + 2)?)?;
+                    if kind == "F" && matches!(op, 0x52 | 0x59) {
+                        if !matches!(r.get(hi)?, Reg::This)
+                            || class != self.owner
+                            || d.ty(d.u16(f)?)? != self.owner
+                        {
+                            return None;
+                        }
+                        self.instance_ids.binary_search(&key).ok()?;
+                        if op == 0x52 {
+                            *r.get_mut(lo)? =
+                                Reg::Float(*self.fields.get(&key).unwrap_or(&0) as u32);
+                        } else {
+                            let bits = match r.get(lo)? {
+                                Reg::Int(i) => *i,
+                                Reg::Float(f) => *f as i32,
+                                _ => return None,
+                            };
+                            self.fields.insert(key, bits);
+                        }
+                        continue;
+                    }
                     if matches!(kind, "I" | "Z") {
                         if let Reg::Object(obj) = r.get(hi)? {
                             let value = obj
@@ -3062,8 +3139,110 @@ mod static_encoding {
 
     const OWNER: &str = "Ltest/Main;";
 
-    // Only the DEX tables read by App::load and one code_item for a static getter.
+    #[test]
+    fn const_wide_high16() {
+        assert!(matches!(
+            execute_getter("D", &[0], &[0x19, 0xc004, 0x10]),
+            Some(Reg::Wide(bits)) if bits as u64 == (-2.5f64).to_bits()
+        ));
+    }
+
+    #[test]
+    fn const_wide_signed_literals() {
+        for (words, expected) in [
+            (&[0x16, 0x8001, 0x10][..], -32767i64),
+            (&[0x17, 0x1234, 0x8000, 0x10], -0x7fff_edcc),
+            (
+                &[0x18, 0x3210, 0x7654, 0xba98, 0xfedc, 0x10],
+                0xfedc_ba98_7654_3210u64 as i64,
+            ),
+        ] {
+            assert!(
+                matches!(execute_getter("J", &[0], words), Some(Reg::Wide(v)) if v == expected)
+            );
+        }
+    }
+
+    #[test]
+    fn const_wide_requires_register_pair() {
+        for (op, width) in [(0x16, 2), (0x17, 3), (0x18, 5), (0x19, 2)] {
+            let mut words = vec![0; width];
+            words[0] = 0x100 | op;
+            words.push(0x110);
+            assert!(execute_getter("J", &[0], &words).is_none());
+        }
+    }
+
+    #[test]
+    fn const_wide_rejects_truncated_literals() {
+        for (op, width) in [(0x16, 2), (0x17, 3), (0x18, 5), (0x19, 2)] {
+            let words = [op, 1, 2, 3];
+            for len in 1..width {
+                assert!(execute_getter("J", &[0], &words[..len]).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn activity_float_fields() {
+        let ops = [0x15, 0x3f80, 0x1059, 0, 0x12, 0x1052, 0, 0x0f];
+        assert!(
+            matches!(execute_getter("F", &[], &ops), Some(Reg::Float(v)) if v == 1f32.to_bits())
+        );
+        assert!(execute_getter("D", &[], &ops).is_none());
+    }
+
+    #[test]
+    fn activity_wide_fields() {
+        let ops = [0x16, 123, 0x205a, 0, 0x16, 0, 0x2053, 0, 0x10];
+        assert!(matches!(
+            execute_getter("J", &[], &ops),
+            Some(Reg::Wide(123))
+        ));
+        assert!(matches!(
+            execute_getter("D", &[], &[0x2053, 0, 0x10]),
+            Some(Reg::Wide(0))
+        ));
+        assert!(execute_getter("F", &[], &ops).is_none());
+        assert!(execute_getter("J", &[], &[0x205a, 0, 0x10]).is_none());
+    }
+
+    #[test]
+    fn dex_string_units() {
+        fn decode(n: u8, s: &[u8]) -> Option<String> {
+            let mut bytes = vec![0u8; 68];
+            bytes[56] = 1;
+            bytes[60] = 64;
+            bytes[64] = 68;
+            bytes.push(n);
+            bytes.extend_from_slice(s);
+            Dex(crate::Storage::Heap(bytes))
+                .string(0)
+                .map(str::to_owned)
+        }
+        assert_eq!(decode(1, "…\0".as_bytes()).as_deref(), Some("…"));
+        assert_eq!(decode(2, "¢a\0".as_bytes()).as_deref(), Some("¢a"));
+        assert!(decode(2, "😀\0".as_bytes()).is_none());
+        assert!(decode(3, "…\0".as_bytes()).is_none());
+        assert!(decode(3, b"a\0b\0").is_none());
+        assert!(decode(1, b"a").is_none());
+    }
+
+    #[test]
+    fn unassigned_activity_reference_is_null() {
+        assert!(matches!(
+            getter("Ljava/lang/Class;", &[], 0x1054, 0x11),
+            Some(Reg::Nil)
+        ));
+        assert!(getter("J", &[], 0x1054, 0x11).is_none());
+    }
+
+    // Minimal DEX tables and a getter for a static or instance field.
     fn getter(ty: &str, values: &[u8], op: u16, ret: u16) -> Option<Reg> {
+        execute_getter(ty, values, &[op, 0, ret])
+    }
+
+    fn execute_getter(ty: &str, values: &[u8], words: &[u16]) -> Option<Reg> {
         let types = ["D", "F", "J", ACT, "Ljava/lang/Class;", OWNER];
         let mut bytes = vec![0u8; 200];
         for (at, value) in [
@@ -3093,22 +3272,32 @@ mod static_encoding {
         }
         let data = bytes.len() as u32;
         bytes[192..196].copy_from_slice(&data.to_le_bytes());
-        bytes.extend_from_slice(&[1, 0, 0, 0, 0, 8]); // one static field, id 0
+        let wide_instance = words.contains(&0x205a) || words.contains(&0x2053);
+        let instance = wide_instance || words.first() == Some(&0x1054) || words.contains(&0x1059);
+        if instance {
+            bytes.extend_from_slice(&[0, 1, 0, 0, 0, 1]);
+        } else {
+            bytes.extend_from_slice(&[1, 0, 0, 0, 0, 8]);
+        }
         let code = bytes.len().next_multiple_of(4);
         bytes.resize(code + 16, 0);
-        bytes[code] = 2;
-        bytes[code + 12] = 3;
-        for word in [op, 0, ret] {
+        bytes[code] = if wide_instance { 3 } else { 2 };
+        bytes[code + 2] = u8::from(instance);
+        bytes[code + 12] = u8::try_from(words.len()).unwrap();
+        for word in words {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
         let offset = bytes.len() as u32;
-        bytes[196..200].copy_from_slice(&offset.to_le_bytes());
+        if !instance {
+            bytes[196..200].copy_from_slice(&offset.to_le_bytes());
+        }
         bytes.extend_from_slice(values);
         let dexes = [Dex(crate::Storage::Heap(bytes))];
         let mut app = App::load(&dexes, OWNER.into())?;
         let desc = format!("get(){ty}");
         app.code.insert((OWNER.into(), desc.clone()), code);
-        app.exec(&dexes, OWNER, &desc, &[], 0, &mut 2, None)
+        let args: &[Reg] = if instance { &[Reg::This] } else { &[] };
+        app.exec(&dexes, OWNER, &desc, args, 0, &mut 10, None)
     }
 
     #[test]
