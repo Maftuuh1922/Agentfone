@@ -23,6 +23,7 @@ mod recycler;
 const LINEAR: &str = "Landroid/support/v7/widget/LinearLayoutManager;";
 const BUTTON: &str = "Landroid/widget/Button;";
 const LINEAR_LAYOUT: &str = "Landroid/widget/LinearLayout;";
+const DESTROY: &str = "destroyItem(Landroid/view/ViewGroup;ILjava/lang/Object;)V";
 const INSTANTIATE: &str = "instantiateItem(Landroid/view/ViewGroup;I)Ljava/lang/Object;";
 const INFLATER: &str = "Landroid/view/LayoutInflater;";
 const PAGER: &str = "Landroidx/viewpager/widget/ViewPager;";
@@ -82,6 +83,34 @@ fn launcher(m: &Node) -> Option<&Node> {
                         })
                 })
         })
+}
+fn manifest_theme(m: &Node, owner: &str) -> Option<u32> {
+    let app = m.children.iter().find(|n| n.name == "application")?;
+    let theme = |node: &Node| match node.attrs.get("theme") {
+        Some(Value::Ref(id)) if *id != 0 => Some(*id),
+        _ => None,
+    };
+    let class = owner
+        .strip_prefix('L')?
+        .strip_suffix(';')?
+        .replace('/', ".");
+    let relative = attr(m, "package").and_then(|pkg| class.strip_prefix(pkg));
+    app.children
+        .iter()
+        .find(|n| {
+            n.name == "activity"
+                && attr(n, "name").is_some_and(|name| {
+                    if name.starts_with('.') {
+                        relative == Some(name)
+                    } else if name.contains('.') {
+                        class == name
+                    } else {
+                        relative.and_then(|s| s.strip_prefix('.')) == Some(name)
+                    }
+                })
+        })
+        .and_then(theme)
+        .or_else(|| theme(app))
 }
 fn launch(m: Node) -> Option<String> {
     let pkg = attr(&m, "package")?;
@@ -493,6 +522,9 @@ struct PagerBinding {
     adapter: Reg,
     count: usize,
     page_listeners: Vec<Reg>,
+    current: i32,
+    // Pre-measurement XML: dynamic children are kept separately by slot.
+    root: Option<Node>,
 }
 
 #[derive(Clone)]
@@ -530,6 +562,7 @@ struct App {
     layout: Option<u32>,
     decor_visibility: i32,
     window_flags: i32,
+    theme: Option<u32>,
     status_bar_color: Option<i32>,
     widgets: Vec<Widget>,
     // Views from the layout. Dialogs and toasts exist only as widgets.
@@ -632,6 +665,7 @@ impl App {
             layout: None,
             decor_visibility: 0,
             window_flags: 0,
+            theme: None,
             status_bar_color: None,
             widgets: vec![],
             tree: vec![],
@@ -663,6 +697,14 @@ impl App {
         }
     }
     fn first_page(&mut self, dexes: &[Dex], apk: &mut ZipArchive<File>) -> Option<()> {
+        self.instantiate_page(dexes, apk, &mut 4096)
+    }
+    fn instantiate_page(
+        &mut self,
+        dexes: &[Dex],
+        apk: &mut ZipArchive<File>,
+        fuel: &mut usize,
+    ) -> Option<()> {
         let binding = self.pager.as_ref()?;
         let id = binding.id;
         let Reg::Object(adapter) = &binding.adapter else {
@@ -671,16 +713,19 @@ impl App {
         let class = adapter.try_borrow().ok()?.class.clone();
         let d = Self::dex(dexes, &class, &self.homes)?;
         let code = pager_method(d, &class, INSTANTIATE)?;
-        if binding.count == 0
+        if binding.current as usize >= binding.count
             || !self.tree.is_empty()
             || !unique_container(self.pending_root.as_ref()?, id, PAGER)
             || self.code.get(&(class.clone(), INSTANTIATE.into())) != Some(&code)
         {
             return None;
         }
-        let args = [binding.adapter.clone(), Reg::Pending(id), Reg::Int(0)];
-        let Reg::Page(page) =
-            self.exec(dexes, &class, INSTANTIATE, &args, 0, &mut 4096, Some(apk))?
+        let args = [
+            binding.adapter.clone(),
+            Reg::Pending(id),
+            Reg::Int(binding.current),
+        ];
+        let Reg::Page(page) = self.exec(dexes, &class, INSTANTIATE, &args, 0, fuel, Some(apk))?
         else {
             return None;
         };
@@ -695,6 +740,75 @@ impl App {
         require_absent_id(&page, id)?;
         parent.children.push(Rc::try_unwrap(page).ok()?);
         Some(())
+    }
+    fn change_page(
+        &mut self,
+        dexes: &[Dex],
+        apk: &mut ZipArchive<File>,
+        next: i32,
+        fuel: &mut usize,
+    ) -> Option<()> {
+        let binding = self.pager.as_mut()?;
+        if binding.current != 0
+            || next != 1
+            || next as usize >= binding.count
+            || self.tree.is_empty()
+            || self.modal.is_some()
+            || self.recycler.is_some()
+        {
+            return None;
+        }
+        let mut root = binding.root.take()?;
+        let parent = pending_container(&mut root, binding.id, PAGER)?;
+        if parent.children.len() != 1 {
+            return None;
+        }
+        let old = Rc::new(parent.children.pop()?);
+        let Reg::Object(adapter) = &binding.adapter else {
+            return None;
+        };
+        let class = adapter.try_borrow().ok()?.class.clone();
+        let d = Self::dex(dexes, &class, &self.homes)?;
+        if pager_method(d, &class, DESTROY)? != *self.code.get(&(class.clone(), DESTROY.into()))? {
+            return None;
+        }
+        let args = [
+            binding.adapter.clone(),
+            Reg::Pending(binding.id),
+            Reg::Int(binding.current),
+            Reg::Page(old),
+        ];
+        let listeners = binding.page_listeners.clone();
+        self.exec(dexes, &class, DESTROY, &args, 0, fuel, None)?;
+        self.pager.as_mut()?.current = next;
+        self.pending_root = Some(root);
+        self.tree.clear();
+        self.widgets.clear();
+        self.scrolls.clear();
+        self.hidden.clear();
+        for child in &mut self.dynamic_text {
+            child.painted = None;
+        }
+        self.instantiate_page(dexes, apk, fuel)?;
+        for listener in listeners {
+            let Reg::Object(obj) = &listener else {
+                return None;
+            };
+            let class = obj.try_borrow().ok()?.class.clone();
+            self.exec(
+                dexes,
+                &class,
+                "onPageSelected(I)V",
+                &[listener, Reg::Int(next)],
+                0,
+                fuel,
+                Some(apk),
+            )?;
+            if self.finished || self.launch.is_some() || self.fault {
+                return None;
+            }
+        }
+        install_layout(self, dexes, apk)
     }
     fn pending_linear(&mut self, id: u32, apk: Option<&mut ZipArchive<File>>) -> Option<&mut Node> {
         if !self.tree.is_empty() {
@@ -1165,20 +1279,46 @@ impl App {
         // Only the top-level adapter callback owns this detached tree. Commit it
         // to the pending XML only after addView and return-object agree.
         let page_id = if desc == INSTANTIATE {
-            let [Reg::Object(receiver), Reg::Pending(id), Reg::Int(0)] = args else {
+            let [Reg::Object(receiver), Reg::Pending(id), Reg::Int(position)] = args else {
                 return None;
             };
             let binding = self.pager.as_ref()?;
             let Reg::Object(adapter) = &binding.adapter else {
                 return None;
             };
-            if depth != 0 || *id != binding.id || !Rc::ptr_eq(adapter, receiver) {
+            if depth != 0
+                || *id != binding.id
+                || *position != binding.current
+                || !Rc::ptr_eq(adapter, receiver)
+            {
                 return None;
             }
             Some(*id)
         } else {
             None
         };
+        let destroying = if desc == DESTROY {
+            let [Reg::Object(receiver), Reg::Pending(id), Reg::Int(index), Reg::Page(page)] = args
+            else {
+                return None;
+            };
+            let binding = self.pager.as_ref()?;
+            let Reg::Object(adapter) = &binding.adapter else {
+                return None;
+            };
+            if depth != 0
+                || !Rc::ptr_eq(receiver, adapter)
+                || *id != binding.id
+                || *index != binding.current
+            {
+                return None;
+            }
+            Some((*id, page))
+        } else {
+            None
+        };
+        let mut removed = false;
+        let mut changed = false;
         let mut inflated = None;
         let mut added = false;
         let mut dialog = [0; 4];
@@ -1192,6 +1332,16 @@ impl App {
             let insn = p;
             let ins = d.u16(p)?;
             let op = ins & 255;
+            // A pager replacement invalidates old widget indices. Only a tail
+            // goto/return may follow in the click frame.
+            if changed && !matches!(op, 0x28 | 0x0e) {
+                return None;
+            }
+            if (destroying.is_some() || changed || desc == "onPageSelected(I)V")
+                && matches!(op, 0x0f..=0x11)
+            {
+                return None;
+            }
             // Typed object results require an immediate move-result-object.
             if op != 0x0c
                 && matches!(
@@ -1240,6 +1390,9 @@ impl App {
                     *r.get_mut(a)? = thrown.take().unwrap_or(Reg::Nil);
                 }
                 0x0e => {
+                    if destroying.is_some() && !removed {
+                        return None;
+                    }
                     if name == "<init>" {
                         if let Some(Reg::Object(receiver)) = args.first() {
                             let mut obj = receiver.try_borrow_mut().ok()?;
@@ -1721,6 +1874,7 @@ impl App {
                     match r.get(a)? {
                         Reg::Nil if want.starts_with(['L', '[']) => {}
                         Reg::Inflater if want == INFLATER => {}
+                        Reg::Page(_) if destroying.is_some() && want == "Landroid/view/View;" => {}
                         Reg::Text(_) if want == "Ljava/lang/String;" => {}
                         Reg::Object(obj)
                             if obj.try_borrow().ok().is_some_and(|obj| {
@@ -1863,6 +2017,59 @@ impl App {
                     let owner = d.ty(d.u16(d.row(88, 8, id)?)?)?;
                     let sig = call_descriptor(d, id)?;
                     let third = if count >= 3 { reg(2)? } else { Reg::Nil };
+                    if desc == "onPageSelected(I)V" && owner == BUTTON {
+                        let Reg::Pending(id) = first else { return None };
+                        if op != 0x6e || count != 2 || !self.tree.is_empty() {
+                            return None;
+                        }
+                        let button = pending_container(self.pending_root.as_mut()?, id, BUTTON)?;
+                        match (sig.as_str(), second) {
+                            ("setText(Ljava/lang/CharSequence;)V", Reg::Text(text)) => {
+                                button.attrs.insert("text".into(), Value::Text(text));
+                            }
+                            ("setVisibility(I)V", Reg::Int(0)) => {
+                                button.attrs.remove("visibility");
+                            }
+                            _ => return None,
+                        }
+                        continue;
+                    }
+                    if let Some((id, expected)) = destroying {
+                        let (Reg::Pending(parent), Reg::Page(page)) = (&first, &second) else {
+                            return None;
+                        };
+                        if op != 0x6e
+                            || owner != "Landroid/view/ViewGroup;"
+                            || sig != "removeView(Landroid/view/View;)V"
+                            || count != 2
+                            || removed
+                            || *parent != id
+                            || !Rc::ptr_eq(page, expected)
+                        {
+                            return None;
+                        }
+                        removed = true;
+                        continue;
+                    }
+                    if owner == PAGER
+                        && matches!(sig.as_str(), "getCurrentItem()I" | "setCurrentItem(I)V")
+                    {
+                        let binding = self.pager.as_ref()?;
+                        if op != 0x6e || !matches!(first, Reg::Pending(id) if id == binding.id) {
+                            return None;
+                        }
+                        match (sig.as_str(), count, second) {
+                            ("getCurrentItem()I", 1, _) => result = Some(Reg::Int(binding.current)),
+                            ("setCurrentItem(I)V", 2, Reg::Int(next))
+                                if depth == 0 && desc == "onClick(Landroid/view/View;)V" =>
+                            {
+                                self.change_page(dexes, apk.as_deref_mut()?, next, fuel)?;
+                                changed = true;
+                            }
+                            _ => return None,
+                        }
+                        continue;
+                    }
                     if let Some(id) = page_id {
                         match (op, owner, sig.as_str(), count, &first, &second, &third) {
                             (
@@ -2046,6 +2253,8 @@ impl App {
                             adapter: second,
                             count: n as usize,
                             page_listeners: Vec::new(),
+                            current: 0,
+                            root: None,
                         };
                         if std::env::var_os("PHONE_TRACE").is_some() {
                             eprintln!(
@@ -2579,7 +2788,10 @@ impl App {
                         },
                      (0x72,"Landroid/content/SharedPreferences;","getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",3,Reg::Object(_),Reg::Text(_),Reg::Text(default))=>{result=Some(Reg::Text(default.clone()));continue},
                      (0x72,"Landroid/content/SharedPreferences;","getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",3,Reg::Object(_),Reg::Text(_),Reg::Nil)=>{result=Some(Reg::Nil);continue},
-                     (0x6e,o,"setTheme(I)V",2,Reg::This,Reg::Int(_),_) if o==self.owner||o==self.parent||o==ACT||o==COMPAT||o==ANDROIDX=>{continue},
+                     (0x6e,o,"setTheme(I)V",2,Reg::This,Reg::Int(id),_) if o==self.owner||o==self.parent||o==ACT||o==COMPAT||o==ANDROIDX=>{
+                        self.theme = (*id != 0).then_some(*id as u32);
+                        continue
+                    },
                      (0x72,"Landroid/content/SharedPreferences;","getStringSet(Ljava/lang/String;Ljava/util/Set;)Ljava/util/Set;",3,Reg::Object(_),Reg::Text(_),_)=>{result=Some(Reg::Nil);continue},
                      (0x71,"Ljava/lang/Integer;","parseInt(Ljava/lang/String;)I",1,Reg::Text(text),_,_)=>{result=Some(Reg::Int(text.parse().ok()?));continue},
                      (0x6e,o,"getResources()Landroid/content/res/Resources;",1,Reg::This,_,_) if o==self.owner||o==self.parent||o==ACT||o==COMPAT||o==ANDROIDX=>{result=Some(Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(Object{class:"Landroid/content/res/Resources;".into(),fields:HashMap::new()}))));continue},
@@ -2830,6 +3042,41 @@ struct Session {
     // Off when stdout carries protocol messages.
     echo: bool,
 }
+fn pager_click(
+    app: &mut App,
+    caller: &mut Option<(App, Images, i32)>,
+    dexes: &[Dex],
+    archive: &mut ZipArchive<File>,
+    index: usize,
+) -> Option<Option<Images>> {
+    // Execute against detached state so bad DEX, layout, or image entries
+    // cannot leave a half-removed page or mutate an earlier snapshot.
+    let before = app.pager.as_ref()?.current;
+    let (mut trial, parent) = device::clone_activities(app, caller);
+    let id = trial.widgets.get(index)?.id;
+    let listener = trial.holds.get(&id)?.click.clone()?;
+    let Reg::Object(obj) = &listener else {
+        return None;
+    };
+    let class = obj.try_borrow().ok()?.class.clone();
+    trial.exec(
+        dexes,
+        &class,
+        "onClick(Landroid/view/View;)V",
+        &[listener, Reg::View(index)],
+        0,
+        &mut 4096,
+        Some(archive),
+    )?;
+    let images = if trial.pager.as_ref()?.current != before {
+        Some(load_images(&trial, archive)?)
+    } else {
+        None
+    };
+    *app = trial;
+    *caller = parent;
+    Some(images)
+}
 impl Session {
     fn redraw(&mut self) -> Option<()> {
         let texts = self
@@ -3065,7 +3312,24 @@ impl Session {
         }
         let id = self.app.widgets.get(i)?.id;
         if let Some(listener) = self.app.holds.get(&id).and_then(|h| h.click.clone()) {
-            self.invoke_listener(&listener, "onClick(Landroid/view/View;)V", &[Reg::View(i)])?;
+            if self.app.pager.is_some()
+                && self.app.widgets[i].kind == "Button"
+                && matches!(listener, Reg::Object(_))
+            {
+                if let Some(images) = pager_click(
+                    &mut self.app,
+                    &mut self.caller,
+                    &self.dexes,
+                    &mut self.archive,
+                    i,
+                )? {
+                    self.images = images;
+                    self.focus = None;
+                    self.displayed = None;
+                }
+            } else {
+                self.invoke_listener(&listener, "onClick(Landroid/view/View;)V", &[Reg::View(i)])?;
+            }
         } else if let Some(method) = self.app.widgets.get(i)?.click.clone() {
             self.app.run(
                 &self.dexes,
@@ -3623,6 +3887,7 @@ fn pager_method(d: &Dex, owner: &str, desc: &str) -> Option<usize> {
                 // Public instance method, not native, abstract or a constructor.
                 "getCount()I"
                 | INSTANTIATE
+                | DESTROY
                 | "onClick(Landroid/view/View;)V"
                 | "onPageScrolled(IFI)V"
                 | "onPageSelected(I)V"
@@ -4127,7 +4392,8 @@ fn create(
     app.preferences = preferences;
     app.watch = watch;
     app.incoming = incoming;
-    if let Some(manifest) = resources::xml(&entry(z, "AndroidManifest.xml")?) {
+    let manifest = resources::xml(&entry(z, "AndroidManifest.xml")?);
+    if let Some(manifest) = &manifest {
         app.internet = manifest.children.iter().any(|node| {
             node.name == "uses-permission"
                 && attr(node, "name") == Some("android.permission.INTERNET")
@@ -4196,6 +4462,17 @@ fn create(
     if app.pager.is_some() {
         app.first_page(dexes, z)?;
     }
+    app.theme = app
+        .theme
+        .or_else(|| manifest_theme(manifest.as_ref()?, &app.owner));
+    install_layout(&mut app, dexes, z)?;
+    let images = load_images(&app, z)?;
+    Some((app, images))
+}
+fn install_layout(app: &mut App, dexes: &[Dex], z: &mut ZipArchive<File>) -> Option<()> {
+    if let Some(pager) = &mut app.pager {
+        pager.root = Some(app.pending_root.as_ref()?.clone());
+    }
     let cached = app.strings.is_some();
     let res = match app.strings.take() {
         Some(res) => res,
@@ -4204,8 +4481,18 @@ fn create(
     let path = res.string(app.layout?)?;
     // Append after onCreate so setters through array aliases affect measurement.
     let mut positions = Vec::new();
-    for (id, i) in std::mem::take(&mut app.attachments) {
-        let attrs = std::mem::take(&mut app.dynamic_text.get_mut(i)?.attrs);
+    let attachments = if app.pager.is_some() {
+        app.attachments.clone()
+    } else {
+        std::mem::take(&mut app.attachments)
+    };
+    for (id, i) in attachments {
+        let attrs = &mut app.dynamic_text.get_mut(i)?.attrs;
+        let attrs = if app.pager.is_some() {
+            attrs.clone()
+        } else {
+            std::mem::take(attrs)
+        };
         let parent = app.pending_linear(id, None)?;
         positions.push((id, parent.children.len(), i));
         parent.children.push(Node {
@@ -4214,10 +4501,14 @@ fn create(
             children: Vec::new(),
         });
     }
-    let root = match app.pending_root.take() {
+    let mut root = match app.pending_root.take() {
         Some(root) => root,
         None => resources::xml(&entry(z, path)?)?,
     };
+    // Resolve after redirects and page attachment, against the final Activity.
+    if let Some(theme) = app.theme {
+        res.apply_theme(&mut root, theme);
+    }
     let screen = if root.name == "android.support.design.widget.CoordinatorLayout" {
         let adapter = if app.recycler.is_some() {
             if !app.linear {
@@ -4261,12 +4552,6 @@ fn create(
     app.widgets = screen.widgets;
     app.tree = screen.tree;
     app.scrolls = screen.scrolls;
-    let mut images = HashMap::new();
-    for w in &app.widgets {
-        if let Some(path) = &w.src {
-            images.insert(path.clone(), entry(z, path)?);
-        }
-    }
     for (id, ty) in app.refs.values() {
         if ty == RECYCLER && app.recycler == Some(*id) && app.linear && app.adapter.is_some() {
             continue;
@@ -4293,6 +4578,7 @@ fn create(
         }
     }
     if cached
+        || app.pager.is_some()
         || app.bar.is_some()
         || dexes
             .iter()
@@ -4325,7 +4611,16 @@ fn create(
         return None;
     }
     app.sync_rows();
-    Some((app, images))
+    Some(())
+}
+fn load_images(app: &App, z: &mut ZipArchive<File>) -> Option<Images> {
+    let mut images = HashMap::new();
+    for w in &app.widgets {
+        if let Some(path) = &w.src {
+            images.insert(path.clone(), entry(z, path)?);
+        }
+    }
+    Some(images)
 }
 // The launcher binary opens an app through these. The lite binary does not.
 #[allow(dead_code)]
@@ -4708,6 +5003,193 @@ mod trampoline_tests {
         b
     }
 
+    fn next_dex() -> Vec<u8> {
+        let mut b = pager_first_dex();
+        b.resize(3200, 0);
+        for (header, old, len, new, count) in [
+            (56, 1400, 116, 2400, 39),
+            (72, 1600, 120, 2560, 15),
+            (88, 1760, 96, 2760, 18),
+        ] {
+            b.copy_within(old..old + len, new);
+            put(&mut b, header, count);
+            put(&mut b, header + 4, new as u32);
+        }
+        for (i, s) in [
+            "destroyItem",
+            "removeView",
+            "getCurrentItem",
+            "setCurrentItem",
+            "onPageSelected",
+            BUTTON,
+            "Ljava/lang/CharSequence;",
+            "setText",
+            "setVisibility",
+            "Selected",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let at = b.len() as u32;
+            put(&mut b, 2516 + 4 * i, at);
+            b.push(s.len() as u8);
+            b.extend(s.bytes());
+            b.push(0);
+        }
+        for (i, (owner, ret, params)) in [
+            (5, 6, &[11u16, 14, 3][..]),
+            (11, 6, &[12]),
+            (7, 14, &[]),
+            (7, 6, &[14]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let list = 2912 + 12 * i;
+            put(&mut b, 2684 + 12 * i, ret);
+            if !params.is_empty() {
+                put(&mut b, 2688 + 12 * i, list as u32);
+            }
+            put(&mut b, list, params.len() as u32);
+            for (j, v) in params.iter().enumerate() {
+                b[list + 4 + j * 2..list + 6 + j * 2].copy_from_slice(&v.to_le_bytes());
+            }
+            put(&mut b, 2856 + 8 * i, owner | ((10 + i as u32) << 16));
+            put(&mut b, 2860 + 8 * i, 29 + i as u32);
+        }
+        for (at, val) in [
+            (64, 17),
+            (1584, 34),
+            (1580, 35),
+            (2732, 6),
+            (2736, 2980),
+            (2980, 1),
+            (2984, 15),
+            (2888, 16 | (14 << 16)),
+            (2892, 36),
+            (2896, 16 | (13 << 16)),
+            (2900, 37),
+        ] {
+            put(&mut b, at, val);
+        }
+        b[1923] = 3;
+        b[1942..1946].copy_from_slice(&[5, 1, 0xb8, 23]); // method 12 at 3000
+        for (at, regs, words) in [
+            (3000, 0x40004, &[0x31fu16, 12, 0x206e, 13, 0x31, 0xe][..]),
+            (
+                3056,
+                0x20003,
+                &[
+                    0x1254, 0, 0x106e, 14, 2, 0xa, 0xd8, 0x100, 0x206e, 15, 2, 0xe,
+                ],
+            ),
+            (
+                3120,
+                0x20004,
+                &[
+                    0x2054, 0, 0x11a, 38, 0x206e, 16, 0x10, 0x112, 0x206e, 17, 0x10, 0xe,
+                ],
+            ),
+        ] {
+            put(&mut b, at, regs);
+            put(&mut b, at + 4, 2);
+            put(&mut b, at + 12, words.len() as u32);
+            for (j, w) in words.iter().enumerate() {
+                b[at + 16 + 2 * j..at + 18 + 2 * j].copy_from_slice(&w.to_le_bytes());
+            }
+        }
+        b
+    }
+
+    fn next_fixture(bytes: Vec<u8>) -> (App, [Dex; 1], ZipArchive<File>) {
+        let (mut app, dexes, mut z) = first_fixture(bytes);
+        app.first_page(&dexes, &mut z).unwrap();
+        let Reg::IntArray(ids) = &app.objects[&2] else {
+            panic!()
+        };
+        ids.borrow_mut()[1] = 0x7f030000;
+        app.layout = Some(0x7f010000);
+        let pager = app.pending_root.take().unwrap();
+        let xml_view = |name: &str, id, children| Node {
+            name: name.into(),
+            attrs: HashMap::from([("id".into(), Value::Ref(id))]),
+            children,
+        };
+        app.pending_root = Some(xml_view(
+            "FrameLayout",
+            9,
+            vec![pager, xml_view("Button", 8, vec![])],
+        ));
+        let callback = radio_object(ENTRY, HashMap::from([(0, Reg::Pending(8))]));
+        app.pager.as_mut().unwrap().page_listeners.push(callback);
+        app.code
+            .insert((ENTRY.into(), "onPageSelected(I)V".into()), 3120);
+        install_layout(&mut app, &dexes, &mut z).unwrap();
+        let click = "onClick(Landroid/view/View;)V";
+        app.code.insert((ENTRY.into(), click.into()), 3056);
+        app.holds.entry(8).or_default().click =
+            Some(radio_object(ENTRY, HashMap::from([(0, Reg::Pending(7))])));
+        (app, dexes, z)
+    }
+    #[test]
+    fn pager_next_click_reinflates_selected_xml() {
+        let (saved, dexes, mut z) = next_fixture(next_dex());
+        let (mut app, mut caller) = device::clone_activities(&saved, &None);
+        pager_click(&mut app, &mut caller, &dexes, &mut z, 1)
+            .expect("DEX get, set, destroy, instantiate")
+            .expect("new image set");
+        assert_eq!(saved.pager.as_ref().unwrap().current, 0);
+        assert_ne!(saved.widgets[1].text, "Selected");
+        assert_eq!(app.pager.as_ref().unwrap().current, 1);
+        assert_eq!(saved.widgets[0].text, "Destination");
+        assert_eq!(app.widgets[0].text, "Second XML");
+        assert_eq!(app.widgets[1].text, "Selected");
+    }
+
+    #[test]
+    fn pager_next_click_rejects_invalid_transitions_atomically() {
+        for (offset, word) in [
+            (3016, 0xeu16), // destroy returns without removeView
+            (3024, 0x21),   // remove position instead of the attached page
+            (3086, 0x200),  // not the first adjacent position
+            (3150, 0x1112), // unsupported visibility after the text change
+            (3094, 0xff),   // click fails after callback and reinflation
+        ] {
+            let mut bytes = next_dex();
+            bytes[offset..offset + 2].copy_from_slice(&word.to_le_bytes());
+            let (mut app, dexes, mut z) = next_fixture(bytes);
+            assert!(
+                pager_click(&mut app, &mut None, &dexes, &mut z, 1).is_none(),
+                "{offset}"
+            );
+            assert_eq!(app.pager.as_ref().unwrap().current, 0);
+            assert_ne!(app.widgets[1].text, "Selected");
+            assert!(app.pager.as_ref().unwrap().root.is_some());
+        }
+    }
+
+    #[test]
+    fn pager_next_click_missing_resource_keeps_original_and_can_retry() {
+        let (mut app, dexes, mut z) = next_fixture(next_dex());
+        let Reg::IntArray(ids) = app.objects[&2].clone() else {
+            panic!()
+        };
+        ids.borrow_mut()[1] = 0x7f030001;
+        assert!(pager_click(&mut app, &mut None, &dexes, &mut z, 1).is_none());
+        assert_eq!(app.widgets[0].text, "Destination");
+        assert_eq!(app.pager.as_ref().unwrap().current, 0);
+        ids.borrow_mut()[1] = 0x7f030000;
+        pager_click(&mut app, &mut None, &dexes, &mut z, 1)
+            .unwrap()
+            .unwrap();
+        let (mut restored, _) = device::clone_activities(&app, &None);
+        assert_eq!(restored.widgets[0].text, "Second XML");
+        assert!(pager_click(&mut restored, &mut None, &dexes, &mut z, 1).is_none());
+        assert_eq!(restored.pager.as_ref().unwrap().current, 1);
+        restored.widgets[0].src = Some("missing.png".into());
+        assert!(load_images(&restored, &mut z).is_none());
+    }
+
     fn first_fixture(bytes: Vec<u8>) -> (App, [Dex; 1], ZipArchive<File>) {
         let (mut app, dexes, adapter) = pager_fixture(bytes);
         app.exec(
@@ -4724,7 +5206,7 @@ mod trampoline_tests {
             panic!()
         };
         ids.borrow_mut()[0] = 0x7f010000;
-        let path = archive(&dexes[0]);
+        let path = archive_pages(&dexes[0], &[], None, true);
         let z = ZipArchive::new(File::open(&path).unwrap()).unwrap();
         std::fs::remove_file(path).unwrap();
         (app, dexes, z)
@@ -5712,6 +6194,14 @@ mod trampoline_tests {
         archive_page(d, types, None)
     }
     fn archive_page(d: &Dex, types: &[u8], custom: Option<Vec<u8>>) -> std::path::PathBuf {
+        archive_pages(d, types, custom, false)
+    }
+    fn archive_pages(
+        d: &Dex,
+        types: &[u8],
+        custom: Option<Vec<u8>>,
+        second: bool,
+    ) -> std::path::PathBuf {
         let mut ty = chunk(
             0x201,
             28,
@@ -5720,10 +6210,21 @@ mod trampoline_tests {
         for (i, v) in [(8, 1), (12, 1), (16, 32), (20, 8)] {
             put(&mut ty, i, v);
         }
+        if second {
+            let mut next = ty.clone();
+            put(&mut next, 8, 3);
+            put(&mut next, 44, 1);
+            ty.extend(next);
+        }
         ty.extend(types);
         let mut pkg = chunk(0x200, 288, &ty);
         put(&mut pkg, 8, 127);
-        let mut table = chunk(2, 12, &[pool(&["page.xml"]), pkg].concat());
+        let paths = if second {
+            pool(&["page.xml", "second.xml"])
+        } else {
+            pool(&["page.xml"])
+        };
+        let mut table = chunk(2, 12, &[paths, pkg].concat());
         put(&mut table, 8, 1);
         let layout = chunk(
             3,
@@ -5790,6 +6291,20 @@ mod trampoline_tests {
             zip.start_file(name, zip::write::SimpleFileOptions::default())
                 .unwrap();
             zip.write_all(bytes).unwrap();
+        }
+        if second {
+            let next = chunk(
+                3,
+                8,
+                &[
+                    pool(&["TextView", "text", "Second XML"]),
+                    element(0, &[(1, 2)], &[]),
+                ]
+                .concat(),
+            );
+            zip.start_file("second.xml", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&next).unwrap();
         }
         zip.finish().unwrap();
         path
@@ -7065,6 +7580,23 @@ mod static_encoding {
             attrs: HashMap::from([("id".into(), Value::Ref(id))]),
             children,
         }
+    }
+
+    #[test]
+    fn manifest_theme_matches_destination_before_application() {
+        let mut activity = xml_view("activity", 1, vec![]);
+        activity
+            .attrs
+            .insert("name".into(), Value::Text(".Second".into()));
+        activity.attrs.insert("theme".into(), Value::Ref(2));
+        let mut app = xml_view("application", 2, vec![activity]);
+        app.attrs.insert("theme".into(), Value::Ref(1));
+        let mut manifest = xml_view("manifest", 3, vec![app]);
+        manifest
+            .attrs
+            .insert("package".into(), Value::Text("org.test".into()));
+        assert_eq!(manifest_theme(&manifest, "Lorg/test/Second;"), Some(2));
+        assert_eq!(manifest_theme(&manifest, "Lorg/test/First;"), Some(1));
     }
 
     #[test]

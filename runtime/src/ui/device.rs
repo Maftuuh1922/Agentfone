@@ -510,6 +510,11 @@ impl Device {
         .ok_or_else(|| Failure::Refused("Could not reopen the app for rewind".into()))?;
         if let Some(app) = &shot.app {
             (session.app, session.caller) = clone_activities(app, &shot.caller);
+            // Reopening loads the initial page, not necessarily the saved page.
+            if session.app.pager.is_some() {
+                session.images = load_images(&session.app, &mut session.archive)
+                    .ok_or_else(|| Failure::Refused("Could not reload saved page images".into()))?;
+            }
         }
         session.focus = shot.focus;
         session.clock = shot.clock;

@@ -8,6 +8,8 @@ use std::{
 pub enum Value {
     Text(String),
     Ref(u32),
+    Attr(u32),
+    Bag(u32, std::sync::Arc<HashMap<u32, Value>>),
     Float(f32),
     Dim(f32, u8),
     Int(i32),
@@ -165,6 +167,7 @@ fn typed(b: &[u8], pool: &mut Pool<'_>) -> Option<Value> {
 fn decode(kind: u8, data: u32, pool: &mut Pool<'_>) -> Option<Value> {
     Some(match kind {
         1 | 7 => Value::Ref(data),
+        2 => Value::Attr(data),
         3 => Value::Text(pool.text(data)?),
         4 => Value::Float(f32::from_bits(data)),
         5 => {
@@ -185,6 +188,44 @@ fn decode(kind: u8, data: u32, pool: &mut Pool<'_>) -> Option<Value> {
 #[derive(Clone)]
 pub struct Resources(HashMap<u32, Value>);
 impl Resources {
+    pub fn apply_theme(&self, root: &mut Node, theme: u32) {
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            pending.extend(&mut node.children);
+            for key in ["background", "textColor"] {
+                if let Some(value @ Value::Attr(_)) = node.attrs.get_mut(key) {
+                    if let Some(color) = self.theme_color(theme, value) {
+                        *value = Value::Color(color);
+                    }
+                }
+            }
+        }
+    }
+
+    fn theme_color<'a>(&'a self, theme: u32, mut value: &'a Value) -> Option<u32> {
+        // One bound for parent, attribute and resource cycles. Each ?attr restarts
+        // at the child so overrides also affect aliases inherited from a parent.
+        let mut style = theme;
+        for _ in 0..64 {
+            match value {
+                Value::Attr(key) => match self.0.get(&style)? {
+                    Value::Ref(id) => style = *id,
+                    Value::Bag(parent, items) => match items.get(key) {
+                        Some(item) => {
+                            value = item;
+                            style = theme;
+                        }
+                        None => style = *parent,
+                    },
+                    _ => return None,
+                },
+                Value::Ref(id) => value = self.lookup(*id)?,
+                Value::Color(color) => return Some(*color),
+                _ => return None,
+            }
+        }
+        None
+    }
     pub fn parse(bytes: &[u8]) -> Option<Self> {
         let root = Chunk::root(bytes, 2)?;
         if root.header < 12 {
@@ -194,6 +235,7 @@ impl Resources {
         let mut body = root.body();
         let mut pool = Pool::read(Chunk::take(&mut body)?)?;
         let mut result = Self(HashMap::new());
+        let mut bag_budget = 524288usize;
         while !body.is_empty() {
             let pkg = Chunk::take(&mut body)?;
             if pkg.kind != 0x200 {
@@ -213,7 +255,7 @@ impl Resources {
             while !parts.is_empty() {
                 let ty = Chunk::take(&mut parts)?;
                 if ty.kind == 0x201 {
-                    result.read_type(ty, id, offset, &mut pool)?;
+                    result.read_type(ty, id, offset, &mut pool, &mut bag_budget)?;
                 }
             }
         }
@@ -225,6 +267,7 @@ impl Resources {
         package: u8,
         offset: u32,
         pool: &mut Pool<'_>,
+        bag_budget: &mut usize,
     ) -> Option<()> {
         let b = ty.bytes;
         if ty.header < 24 || b[8] == 0 {
@@ -261,15 +304,31 @@ impl Resources {
                 }
                 let body = entry.get(size..)?;
                 if flags & 1 != 0 {
-                    // Arrays become lists. Other bags, such as styles, are not read.
+                    // Charge repeated offsets too: multiple entries may share a bag.
                     if size < 16 || long(entry, 12)? as usize > body.len() / 12 {
                         return None;
                     }
                     let count = long(entry, 12)? as usize;
-                    if long(entry, 8)? == 0 {
-                        list(body, count, pool)?.unwrap_or(Value::Other)
+                    *bag_budget = bag_budget.checked_sub(count + 1)?;
+                    let parent = long(entry, 8)?;
+                    let array = if parent == 0 {
+                        list(body, count, pool)?
                     } else {
-                        Value::Other // Inherited bags are not arrays.
+                        None
+                    };
+                    if let Some(array) = array {
+                        array
+                    } else {
+                        // Only keep color candidates. An unsupported child still masks its parent.
+                        let mut items = HashMap::new();
+                        for item in body.as_chunks::<12>().0.iter().take(count) {
+                            let value = match item[7] {
+                                1 | 2 | 7 | 28..=31 => typed(&item[4..], pool)?,
+                                _ => Value::Other,
+                            };
+                            items.insert(long(item, 0)?, value);
+                        }
+                        Value::Bag(parent, items.into())
                     }
                 } else {
                     typed(body, pool)?
@@ -319,8 +378,14 @@ impl Resources {
             })
             .collect()
     }
+    fn lookup(&self, id: u32) -> Option<&Value> {
+        match id {
+            0x0106000b => Some(&Value::Color(0xffffffff)), // android.R.color.white
+            _ => self.0.get(&id),
+        }
+    }
     pub fn value(&self, id: u32) -> Option<Value> {
-        self.0.get(&id).cloned()
+        self.lookup(id).cloned()
     }
 }
 
@@ -512,6 +577,67 @@ mod tests {
         put(&mut ty, 16, 32);
         put(&mut ty, 20, 8);
         ty
+    }
+    #[test]
+    fn framework_white_resolves_without_app_entry() {
+        let res = Resources::parse(&table(&[])).unwrap();
+        assert_eq!(res.value(0x0106000b), Some(Value::Color(0xffffffff)));
+        assert_eq!(res.value(0x0106000c), None);
+    }
+    #[test]
+    fn inherited_theme_uses_default_bag_and_child_aliases() {
+        let base = 0x7f010000;
+        let key = 0x7f020000;
+        let mut ty = group(0, &[0; 76]);
+        // Parent: background -> ?accent, accent -> white. Child overrides accent.
+        for (at, value) in [
+            (12, 2),
+            (16, 36),
+            (32, 40),
+            (36, 0x10010),
+            (48, 2),
+            (52, key),
+            (56, 0x02000008),
+            (60, key + 1),
+            (64, key + 1),
+            (68, 0x01000008),
+            (72, 0x0106000b),
+            (76, 0x10010),
+            (84, base),
+            (88, 1),
+            (92, key + 1),
+            (96, 0x1c000008),
+            (100, 0xff123456),
+        ] {
+            put(&mut ty, at, value);
+        }
+        let mut qualified = ty.clone();
+        put(&mut qualified, 24, 1);
+        put(&mut qualified, 100, 0xff654321);
+        let res = Resources::parse(&table(&[qualified, ty].concat())).unwrap();
+        let attr = decode(
+            2,
+            key,
+            &mut Pool::read(Chunk::root(&pool(), 1).unwrap()).unwrap(),
+        )
+        .unwrap();
+        let mut node = Node {
+            name: "TextView".into(),
+            attrs: HashMap::from([
+                ("background".into(), attr.clone()),
+                ("textColor".into(), attr),
+            ]),
+            children: vec![],
+        };
+        let mut child = node.clone();
+        res.apply_theme(&mut node, base);
+        res.apply_theme(&mut child, base + 1);
+        assert_eq!(node.attrs["textColor"], Value::Color(0xffffffff));
+        assert_eq!(child.attrs["background"], Value::Color(0xff123456));
+
+        let mut cyclic = res;
+        cyclic.0.insert(base, Value::Ref(base + 1));
+        assert_eq!(cyclic.theme_color(base, &Value::Attr(key)), None);
     }
     fn array_group() -> Vec<u8> {
         // Two entries: an array of signed integer + color reference, and its target.
