@@ -1,0 +1,9 @@
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+ android:layout_width="match_parent" android:layout_height="match_parent" android:background="#F6F8FC">
+ <LinearLayout android:orientation="vertical" android:layout_width="match_parent" android:layout_height="match_parent" android:padding="20dp">
+  <ImageView android:layout_width="40dp" android:layout_height="40dp" android:src="@drawable/mark" />
+  <TextView android:layout_width="match_parent" android:layout_height="104dp" android:id="@+id/status" android:text="@string/welcome" android:textSize="24sp" />
+  <EditText android:layout_width="match_parent" android:layout_height="52dp" android:hint="Type here" />
+  <Button android:layout_width="match_parent" android:layout_height="60dp" android:onClick="change" android:text="Tap to start" />
+ </LinearLayout>
+</FrameLayout>

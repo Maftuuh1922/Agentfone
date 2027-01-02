@@ -16,13 +16,13 @@ Formerly Gawai. Source, binaries, and paths in this tree still use the Gawai nam
 
 **Status: preview / v0.1 not released yet.**
 
-MCP support is coming soon. This tree does not include an MCP server.
+The lite runtime on this branch includes an MCP server. See [runtime](runtime/README.md).
 
 If Agentfone looks useful, a star on GitHub helps other developers find it.
 
 ## Why Agentfone
 
-Agentfone is a small host for LineageOS 24 (Android 17, x86_64), aimed at Android developers and at AI agents. MCP support is coming soon.
+Agentfone is a small host for LineageOS 24 (Android 17, x86_64), aimed at Android developers and at AI agents. The lite runtime MCP server is documented in [runtime](runtime/README.md).
 
 On this `main` tree the working host is the Intel Mac app. It uses AppKit and Apple Virtualization.framework. A Rust module builds the read-only USB image used to send an APK into the guest. Mac, Windows, and Linux hosts for x86_64 and ARM64 are the project direction. They are not all present on `main`.
 
@@ -33,7 +33,7 @@ The guest stays offline by default: no network, no ADB, and no shared folder. A 
 Agentfone is being built as one phone with two engines:
 
 - **VM engine** (on `main`): boots the full Android 17 system in a virtual machine. This is the Intel Mac app described below.
-- **Lite runtime** (in progress, [PR #8](https://github.com/Maftuuh1922/Agentfone/pull/8), not on `main` yet): a Rust runtime that runs app code directly against the real Android 17 framework, without booting Android. In early prototype tests it runs a simple open-source APK at about 35 MiB RSS (Intel Mac, headless). It does not support Binder, JNI, GPU rendering, or general apps yet.
+- **Lite runtime** (in progress, [PR #8](https://github.com/Maftuuh1922/Agentfone/pull/8), not on `main` yet): a Rust runtime that runs app code directly against the real Android 17 framework, without booting Android. In early prototype tests it runs a simple open-source APK at about 35 MiB RSS (Intel Mac, headless). It does not support Binder, JNI, GPU rendering, or general apps yet. On the `lite/runtime` branch, the runtime notes are in [runtime](runtime/README.md).
 
 ## Supported platforms
 
