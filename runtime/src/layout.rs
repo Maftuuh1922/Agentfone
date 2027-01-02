@@ -1,9 +1,10 @@
 //! Measure decoded XML nodes, then emit widgets in paint order.
+use crate::screen::vector::Vector;
 use crate::{
     resources::{Node, Resources, Value},
-    screen::{H, W},
+    screen::{text_advance, H, W},
 };
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 #[derive(Debug, Clone)]
 pub struct Widget {
     pub kind: String,
@@ -14,6 +15,7 @@ pub struct Widget {
     pub color: u32,
     pub background: Option<u32>,
     pub src: Option<String>,
+    pub vector: Option<Arc<Vector>>,
     pub click: Option<String>,
 }
 impl Widget {
@@ -175,6 +177,7 @@ impl Screen {
                 && visible.is_some()
                 && matches!(branch.view, Shape::Painted(_))
                 && (widget.src.is_some()
+                    || widget.vector.is_some()
                     || !widget.text.trim().is_empty() && widget.color >> 24 != 0)
             {
                 content = true;
@@ -208,6 +211,7 @@ impl Screen {
 }
 struct Style<'a> {
     node: &'a Node,
+    vector: &'a dyn Fn(&str) -> Option<Arc<Vector>>,
     resolve: &'a dyn Fn(u32) -> Option<Value>,
     density: f32,
     scaled: f32,
@@ -252,6 +256,25 @@ impl Style<'_> {
         n.is_finite().then_some(n)
     }
     fn widget(&self) -> Widget {
+        let image = self.node.name.rsplit('.').next() == Some("ImageView");
+        let mut src = None;
+        let mut vector = None;
+        for key in ["src", "srcCompat", "background"] {
+            if key == "background" && !image {
+                break;
+            }
+            let Some(path) = self.text(key) else { continue };
+            if path.ends_with(".png") {
+                src = Some(path);
+                break;
+            }
+            if image && key != "background" && path.ends_with(".xml") {
+                vector = (self.vector)(&path);
+                if vector.is_some() {
+                    break;
+                }
+            }
+        }
         Widget {
             kind: self.node.name.rsplit('.').next().unwrap_or_default().into(),
             id: match self.node.attrs.get("id") {
@@ -267,12 +290,8 @@ impl Style<'_> {
                 Some(Value::Ref(0)) => Some(0),
                 _ => self.color("background"),
             },
-            src: ["src", "srcCompat", "background"]
-                .into_iter()
-                .filter(|key| {
-                    *key != "background" || self.node.name.rsplit('.').next() == Some("ImageView")
-                })
-                .find_map(|key| self.text(key).filter(|path| path.ends_with(".png"))),
+            src,
+            vector,
             click: self.text("onClick"),
         }
     }
@@ -284,6 +303,7 @@ pub fn inflate(
     h: usize,
     density: f32,
     font_scale: f32,
+    vector: &dyn Fn(&str) -> Option<Arc<Vector>>,
 ) -> Option<Screen> {
     let resolve = |id| {
         res.string(id)
@@ -292,6 +312,7 @@ pub fn inflate(
     };
     Style {
         node: root,
+        vector,
         resolve: &resolve,
         density,
         scaled: density * font_scale,
@@ -299,7 +320,7 @@ pub fn inflate(
     .layout(w, h)
 }
 type Pair = [f32; 2];
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 struct Insets {
     before: Pair,
     after: Pair,
@@ -324,6 +345,7 @@ struct View {
     scroll: Option<usize>,
     stretch: bool,
     hidden: bool,
+    gone: bool,
     above: Option<u32>,
     wrap_height: bool,
 }
@@ -438,7 +460,18 @@ impl Style<'_> {
         for node in &self.node.children {
             let style = Style { node, ..*self };
             let mut child = style.measure(false)?;
-            if widget.kind == "ViewPager" {
+            // Keep the branch for ID lookups and later reinflation, but unlike
+            // INVISIBLE, GONE contributes nothing to its parent's measurement.
+            if matches!(style.get("visibility"), Some(Value::Int(2 | 8)))
+                || style.text("visibility").as_deref() == Some("gone")
+            {
+                child.gone = true;
+                child.size = [0.; 2];
+                child.fill = [false; 2];
+                child.margin = Insets::default();
+                child.weight = 0.;
+                child.wrap_height = false;
+            } else if widget.kind == "ViewPager" {
                 child.fill = [true; 2];
             } else if widget.kind == "RelativeLayout" {
                 let flag = |key| matches!(style.get(key),Some(Value::Int(n)) if n != 0);
@@ -465,10 +498,12 @@ impl Style<'_> {
         } else {
             axis
         };
-        // Approximate intrinsic sizes: the layout layer has no glyph or bitmap metrics.
         let lines = widget.text.lines();
-        let width =
-            lines.clone().map(|s| s.chars().count()).max().unwrap_or(0) as f32 * widget.size * 0.56;
+        let size = widget.size.clamp(1., 128.);
+        let width = lines
+            .clone()
+            .map(|line| line.chars().map(|c| text_advance(c, size)).sum())
+            .fold(0., f32::max);
         let height = lines.count().max(1) as f32 * widget.size * 1.3;
         let natural = match widget.kind.as_str() {
             "TextView" => [width, height],
@@ -480,7 +515,10 @@ impl Style<'_> {
                 width.max(96. * self.density),
                 height.max(48. * self.density),
             ],
-            "ImageView" => [48. * self.density; 2],
+            "ImageView" => widget
+                .vector
+                .as_ref()
+                .map_or([48. * self.density; 2], |v| v.size),
             _ => [0.; 2],
         };
         let mut size = [0.; 2];
@@ -513,6 +551,7 @@ impl Style<'_> {
             align: self.gravity("layout_gravity"),
             enabled: self.enabled(),
             scroll,
+            gone: false,
             above: None,
             wrap_height: self
                 .number("layout_height")
@@ -561,6 +600,7 @@ impl Style<'_> {
                     color: 0xff212121,
                     background: None,
                     src: None,
+                    vector: None,
                     click: None,
                 },
                 children: vec![],
@@ -577,6 +617,7 @@ impl Style<'_> {
                 stretch: false,
                 hidden: false,
                 wrap_height: false,
+                gone: false,
                 above: None,
             })
         };
@@ -708,7 +749,8 @@ impl View {
         if self.widget.kind == "TextView" && inner > 0. {
             let size = self.widget.size.clamp(1., 128.);
             let rows =
-                crate::screen::wrapped_lines(&self.widget.text, inner, |_| size * 0.56).len();
+                crate::screen::wrapped_lines(&self.widget.text, inner, |c| text_advance(c, size))
+                    .len();
             self.size[1] = self.size[1].max((size * 1.3).round() * rows as f32 + self.pad.total(1));
         } else if !self.children.is_empty() {
             let heights = self.children.iter().map(|c| c.size[1] + c.margin.total(1));
@@ -799,7 +841,7 @@ impl View {
     }
     fn arrange(self, mut pos: Pair, mut inner: Pair, this: Option<usize>, out: &mut Screen) {
         let Some(main) = self.axis else {
-            let first = out.tree.len();
+            let mut anchors = std::collections::HashMap::new();
             for mut child in self.children {
                 if self.widget.kind == "ViewPager" {
                     child.reflow_page(inner[0]);
@@ -808,15 +850,24 @@ impl View {
                 // Resolve backward anchors against direct siblings, including
                 // unpainted bars, without changing XML paint order.
                 if let Some(id) = child.above.filter(|id| *id != 0) {
-                    if let Some(anchor) = out.tree[first..]
-                        .iter()
-                        .filter(|b| b.parent == this)
-                        .filter_map(|b| b.widget(&out.widgets))
-                        .find(|v| v.id == id)
-                    {
-                        available[1] = (anchor.rect[1] as f32 - pos[1]).clamp(0., inner[1]);
+                    if let Some(&top) = anchors.get(&id) {
+                        available[1] = (top as f32 - pos[1]).clamp(0., inner[1]);
                         child.align = (child.align & !0x70) | 80;
                     }
+                }
+                if !child.gone && child.widget.id != 0 {
+                    // INVISIBLE retains its logical position even though paint bounds are empty.
+                    let limit = (available[1] - child.margin.total(1)).max(0.);
+                    let length = if child.fill[1] {
+                        limit
+                    } else {
+                        child.size[1].min(limit)
+                    };
+                    let top =
+                        pos[1] + child.margin.before[1] + offset(child.align, 1, limit - length);
+                    anchors
+                        .entry(child.widget.id)
+                        .or_insert(top.round() as usize);
                 }
                 child.place(pos, available, this, out);
             }
@@ -897,6 +948,7 @@ mod tests {
     fn screen(n: &Node) -> Option<Screen> {
         Style {
             node: n,
+            vector: &|_| None,
             resolve: &|id| (id == 42).then(|| Text("res/drawable/a.png".into())),
             density: 2.,
             scaled: 3.,
@@ -1024,6 +1076,28 @@ mod tests {
         assert_eq!(s.widgets[4].rect, [95, 88, 25, 12]);
         assert_eq!(s.widgets[4].background, Some(0));
         assert!(s.pages_ready_for(7));
+    }
+    #[test]
+    fn wrap_content_title_fits_wide_glyphs_on_one_line() {
+        let label = node(
+            "TextView",
+            &[("textSize", Int(30)), ("text", Text("WWW".into()))],
+            vec![],
+        );
+        let page = node("RelativeLayout", &[], vec![label]);
+        let widgets = layout(&node(PAGER_TAG, &[], vec![page])).unwrap();
+        let title = &widgets[1];
+        let [x, y, width, height] = title.rect;
+        assert_eq!(height, 39);
+        let mut frame = crate::screen::Frame::new().unwrap();
+        let mut reference = title.clone();
+        reference.rect = [x, y, 120, height];
+        frame.draw(&[reference], &[], &Default::default()).unwrap();
+        let ink = |column| {
+            (y..y + height).any(|row| frame.pixels[row * W + column] == (title.color & 0xffffff))
+        };
+        let columns: Vec<_> = (0..120).filter(|&col| ink(col)).collect();
+        assert!(width > columns.last().unwrap() - columns.first().unwrap());
     }
     #[test]
     fn page_wraps_text_before_centering_column() {
@@ -1273,6 +1347,62 @@ mod tests {
         let port = Port::new(s.scrolls.iter());
         assert_eq!(port.show([0, 96, 40, 96]), Some([0, 0, 10, 60]));
     }
+    #[test]
+    fn gone_relative_anchor_is_not_a_positioning_target() {
+        for (visibility, y) in [(8, 0), (4, 75)] {
+            let bar = node(
+                "Button",
+                &[
+                    ("id", Ref(9)),
+                    ("visibility", Int(visibility)),
+                    ("layout_height", Int(15)),
+                    ("layout_alignParentBottom", Int(-1)),
+                ],
+                vec![],
+            );
+            let label = node(
+                "Button",
+                &[("layout_above", Ref(9)), ("layout_height", Int(10))],
+                vec![],
+            );
+            let s = screen(&node("RelativeLayout", &[], vec![bar, label])).unwrap();
+            assert_eq!(s.widgets[2].rect[3], 10);
+            assert_eq!(s.widgets[2].rect[1], y);
+        }
+    }
+
+    #[test]
+    fn gone_button_releases_space_margin_and_weight_but_invisible_does_not() {
+        for visibility in [8, 4] {
+            let widgets = layout(&node(
+                "LinearLayout",
+                &[],
+                vec![
+                    node(
+                        "Button",
+                        &[
+                            ("visibility", Int(visibility)),
+                            ("layout_width", Int(20)),
+                            ("layout_margin", Int(3)),
+                            ("layout_weight", Int(1)),
+                        ],
+                        vec![],
+                    ),
+                    node("Button", &[("layout_width", Int(30))], vec![]),
+                ],
+            ))
+            .unwrap();
+            assert!(shown(&[], 0, widgets[0].rect).is_none());
+            if visibility == 8 {
+                assert_eq!(widgets[1].rect[0], 0);
+                assert_eq!(hit(&widgets, &[], 0, 0), Some(1));
+            } else {
+                assert_eq!(widgets[1].rect[0], 90);
+                assert_eq!(hit(&widgets, &[], 0, 0), None);
+            }
+        }
+    }
+
     #[test]
     fn vertical_weights_share_space_after_margins() {
         let row = |weight| {

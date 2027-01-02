@@ -211,6 +211,7 @@ impl Adapter {
                     text: text.clone(),
                     click: Some("row".into()),
                     src: None,
+                    vector: None,
                 })
                 .collect(),
         )

@@ -192,7 +192,7 @@ impl Resources {
         let mut pending = vec![root];
         while let Some(node) = pending.pop() {
             pending.extend(&mut node.children);
-            for key in ["background", "textColor"] {
+            for key in ["background", "textColor", "fillColor", "strokeColor"] {
                 if let Some(value @ Value::Attr(_)) = node.attrs.get_mut(key) {
                     if let Some(color) = self.theme_color(theme, value) {
                         *value = Value::Color(color);
@@ -625,6 +625,8 @@ mod tests {
             name: "TextView".into(),
             attrs: HashMap::from([
                 ("background".into(), attr.clone()),
+                ("fillColor".into(), attr.clone()),
+                ("strokeColor".into(), attr.clone()),
                 ("textColor".into(), attr),
             ]),
             children: vec![],
@@ -634,6 +636,8 @@ mod tests {
         res.apply_theme(&mut child, base + 1);
         assert_eq!(node.attrs["textColor"], Value::Color(0xffffffff));
         assert_eq!(child.attrs["background"], Value::Color(0xff123456));
+        assert_eq!(child.attrs["fillColor"], Value::Color(0xff123456));
+        assert_eq!(child.attrs["strokeColor"], Value::Color(0xff123456));
 
         let mut cyclic = res;
         cyclic.0.insert(base, Value::Ref(base + 1));

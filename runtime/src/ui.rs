@@ -749,8 +749,8 @@ impl App {
         fuel: &mut usize,
     ) -> Option<()> {
         let binding = self.pager.as_mut()?;
-        if binding.current != 0
-            || next != 1
+        if binding.current < 0
+            || next != binding.current.checked_add(1)?
             || next as usize >= binding.count
             || self.tree.is_empty()
             || self.modal.is_some()
@@ -1184,6 +1184,7 @@ impl App {
                 color: 0xff111111,
                 background: bg,
                 src: None,
+                vector: None,
                 click: None,
             });
         }
@@ -2030,6 +2031,9 @@ impl App {
                             ("setVisibility(I)V", Reg::Int(0)) => {
                                 button.attrs.remove("visibility");
                             }
+                            ("setVisibility(I)V", Reg::Int(8)) => {
+                                button.attrs.insert("visibility".into(), Value::Int(8));
+                            }
                             _ => return None,
                         }
                         continue;
@@ -2750,7 +2754,7 @@ impl App {
                      (0x71,"Landroid/widget/Toast;","makeText(Landroid/content/Context;II)Landroid/widget/Toast;",3,Reg::Context,Reg::Int(id),Reg::Int(_))=>{result=Some(Reg::Toast(self.strings.as_ref()?.string(*id as u32)?.into()));continue},
                      (0x6e,"Landroid/widget/Toast;","show()V",1,Reg::Toast(text),_,_)=>{
                         if self.widgets.last()?.kind=="Toast" {self.widgets.pop();}
-                        self.widgets.push(Widget{kind:"Toast".into(),rect:[16,H-74,W-32,48],text:text.clone(),size:14.,color:0xffffffff,background:Some(0xff303030),id:0,src:None,click:None});continue},
+                        self.widgets.push(Widget{kind:"Toast".into(),rect:[16,H-74,W-32,48],text:text.clone(),size:14.,color:0xffffffff,background:Some(0xff303030),id:0,src:None,vector:None,click:None});continue},
                      (0x6e,o,_,2,Reg::This,Reg::Text(s),_) if o==self.owner && matches!(d.method(id)?,(_,_,"Ljava/lang/String;"))=>{self.run(dexes,d.method(id)?.1,"Ljava/lang/String;",Reg::Text(s.clone()),(depth+1,fuel),apk.as_deref_mut())?;continue},
                      (0x71,"Landroid/util/Log;","d(Ljava/lang/String;Ljava/lang/String;)I"|"i(Ljava/lang/String;Ljava/lang/String;)I"|"w(Ljava/lang/String;Ljava/lang/String;)I"|"e(Ljava/lang/String;Ljava/lang/String;)I",2,Reg::Text(tag),Reg::Text(text),_)=>{self.watch.log(format!("{tag}: {text}"));continue},
                      (0x71,"Ljava/lang/System;","currentTimeMillis()J",0,_,_,_)=>{result=Some(Reg::Wide(self.watch.now_ms() as i64));continue},
@@ -3708,6 +3712,7 @@ fn coordinator(
                 text: String::new(),
                 click: None,
                 src: None,
+                vector: None,
             },
         );
         for row in a.rows(res, z)? {
@@ -3715,7 +3720,7 @@ fn coordinator(
         }
         screen
     } else {
-        layout::inflate(&inner, res, W, H - 56, 1., 1.)?
+        layout::inflate(&inner, res, W, H - 56, 1., 1., &|_| None)?
     };
     let rows: Vec<usize> = screen
         .widgets
@@ -3766,6 +3771,7 @@ fn coordinator(
         text: String::new(),
         click: None,
         src: None,
+        vector: None,
     };
     // The included layout was inflated as a root of its own.
     let inner = screen.tree.iter().position(|b| b.parent.is_none())?;
@@ -3790,6 +3796,7 @@ fn coordinator(
         },
         click: None,
         src: None,
+        vector: None,
     };
     screen.paint(bars, true, toolbar);
     screen.paint(
@@ -3805,6 +3812,7 @@ fn coordinator(
             text: "+".into(),
             click: None,
             src: None,
+            vector: None,
         },
     );
     Some(screen)
@@ -4520,7 +4528,22 @@ fn install_layout(app: &mut App, dexes: &[Dex], z: &mut ZipArchive<File>) -> Opt
         };
         coordinator(&root, &res, z, app.bar?, app.fab?, adapter)?
     } else {
-        layout::inflate(&root, &res, W, H, 1., 1.)?
+        // Parse before measurement so wrap_content uses intrinsic dimensions.
+        let archive = RefCell::new(z);
+        let remaining = std::cell::Cell::new(32usize);
+        let vector = |path: &str| {
+            remaining.set(remaining.get().checked_sub(1)?);
+            let mut archive = archive.borrow_mut();
+            if archive.by_name(path).ok()?.size() > 64 * 1024 {
+                return None;
+            }
+            let mut node = resources::xml(&entry(&mut archive, path)?)?;
+            if let Some(theme) = app.theme {
+                res.apply_theme(&mut node, theme);
+            }
+            crate::screen::vector::Vector::parse(&node, 1.).map(std::sync::Arc::new)
+        };
+        layout::inflate(&root, &res, W, H, 1., 1., &vector)?
     };
     // XML siblings can be unpainted containers. Resolve by direct branch ordinal,
     // not by assuming the new children occupy the tail of the widget list.
@@ -5144,6 +5167,66 @@ mod trampoline_tests {
         assert_eq!(saved.widgets[0].text, "Destination");
         assert_eq!(app.widgets[0].text, "Second XML");
         assert_eq!(app.widgets[1].text, "Selected");
+    }
+
+    #[test]
+    fn pager_next_click_advances_again_from_snapshot_and_rolls_back_on_error() {
+        let mut bytes = next_dex();
+        // onPageSelected: hide the button only when position == 2.
+        let tail = [0x2112u16, 0x1333, 7, 0x0113, 8, 0x206e, 17, 0x10, 0xe];
+        put(&mut bytes, 3132, 7 + tail.len() as u32);
+        for (slot, word) in bytes[3150..].chunks_exact_mut(2).zip(tail) {
+            slot.copy_from_slice(&word.to_le_bytes());
+        }
+        let (mut saved, dexes, mut z) = next_fixture(bytes);
+        pager_click(&mut saved, &mut None, &dexes, &mut z, 1)
+            .unwrap()
+            .unwrap();
+        let (mut app, mut caller) = device::clone_activities(&saved, &None);
+        // Unresolved third layout: even after destroyItem the old page is intact.
+        assert!(pager_click(&mut app, &mut caller, &dexes, &mut z, 1).is_none());
+        assert_eq!(app.pager.as_ref().unwrap().current, 1);
+        assert_eq!(app.widgets[0].text, "Second XML");
+        let Reg::IntArray(ids) = &app.objects[&2] else {
+            panic!()
+        };
+        ids.borrow_mut()[2] = 0x7f010000;
+        pager_click(&mut app, &mut caller, &dexes, &mut z, 1)
+            .expect("second DEX transition")
+            .expect("reinflated image set");
+        assert_eq!(app.pager.as_ref().unwrap().current, 2);
+        assert_eq!(app.widgets[0].text, "Destination");
+        assert!(layout::shown(&app.scrolls, 1, app.widgets[1].rect).is_none());
+        assert_eq!(saved.pager.as_ref().unwrap().current, 1);
+        assert_eq!(saved.widgets[0].text, "Second XML");
+        assert!(layout::shown(&saved.scrolls, 1, saved.widgets[1].rect).is_some());
+        assert!(pager_click(&mut app, &mut caller, &dexes, &mut z, 1).is_none());
+        assert_eq!(app.pager.as_ref().unwrap().current, 2);
+    }
+
+    #[test]
+    fn pager_next_click_gone_survives_reinflation_without_a_hit_target() {
+        let mut bytes = next_dex();
+        // Replace const/4 v1, 0 with const/16 v1, 8 in onPageSelected.
+        bytes.copy_within(3152..3160, 3154);
+        put(&mut bytes, 3132, 13);
+        put(&mut bytes, 3150, 0x0008_0113);
+        let (mut app, dexes, mut z) = next_fixture(bytes);
+        let [x, y, ..] = app.widgets[1].rect;
+        assert_eq!(layout::hit(&app.widgets, &app.scrolls, x, y), Some(1));
+        pager_click(&mut app, &mut None, &dexes, &mut z, 1)
+            .expect("GONE callback")
+            .expect("new page");
+        assert_eq!(app.widgets[0].text, "Second XML");
+        let assert_gone = |app: &App| {
+            assert_eq!(app.widgets[1].id, 8);
+            assert!(layout::shown(&app.scrolls, 1, app.widgets[1].rect).is_none());
+            assert_eq!(layout::hit(&app.widgets, &app.scrolls, x, y), None);
+        };
+        assert_gone(&app);
+        app.pending_root = app.pager.as_ref().unwrap().root.clone();
+        install_layout(&mut app, &dexes, &mut z).unwrap();
+        assert_gone(&app);
     }
 
     #[test]
@@ -6960,6 +7043,90 @@ mod trampoline_tests {
     }
 
     #[test]
+    fn vector_src_compat_measures_and_paints_compiled_paths() {
+        fn typed(name: u32, attrs: &[(u32, u32, u32)], children: &[u8]) -> Vec<u8> {
+            let mut e = element(
+                name,
+                &attrs.iter().map(|&(k, _, v)| (k, v)).collect::<Vec<_>>(),
+                children,
+            );
+            for (i, &(_, ty, _)) in attrs.iter().enumerate() {
+                put(&mut e, 48 + 20 * i, 8 | (ty << 24));
+            }
+            e
+        }
+        let paths = [
+            typed(1, &[(6, 3, 10), (7, 0x1d, 0xff336699)], &[]),
+            typed(
+                1,
+                &[(6, 3, 11), (8, 0x1f, 0xff000000), (9, 4, 0.75f32.to_bits())],
+                &[],
+            ),
+        ]
+        .concat();
+        let vector = chunk(
+            3,
+            8,
+            &[
+                pool(&[
+                    "vector",
+                    "path",
+                    "width",
+                    "height",
+                    "viewportWidth",
+                    "viewportHeight",
+                    "pathData",
+                    "fillColor",
+                    "strokeColor",
+                    "strokeWidth",
+                    "M1,1l6,0 0,6L1,7z",
+                    "M4,0v8",
+                ]),
+                typed(
+                    0,
+                    &[
+                        (2, 5, 0x1001),
+                        (3, 5, 0x1001),
+                        (4, 4, 8f32.to_bits()),
+                        (5, 4, 8f32.to_bits()),
+                    ],
+                    &paths,
+                ),
+            ]
+            .concat(),
+        );
+        let dexes = [dex(FORWARD, CONTENT)];
+        let path = archive_page(&dexes[0], &[], Some(vector));
+        let mut z = package(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let (mut app, _) = start(FORWARD, CONTENT).unwrap();
+        let xml_view = |name: &str, children| Node {
+            name: name.into(),
+            attrs: HashMap::new(),
+            children,
+        };
+        let mut image = xml_view("ImageView", vec![]);
+        image
+            .attrs
+            .insert("srcCompat".into(), Value::Ref(0x7f010000));
+        app.pending_root = Some(xml_view("FrameLayout", vec![image]));
+        install_layout(&mut app, &dexes, &mut z).unwrap();
+        let [x, y, w, h] = app.widgets.last().unwrap().rect;
+        assert_eq!([w, h], [16, 16]);
+        let mut frame = Frame::new().unwrap();
+        frame
+            .draw(
+                &app.widgets,
+                &app.scrolls,
+                &load_images(&app, &mut z).unwrap(),
+            )
+            .unwrap();
+        let row = &frame.pixels[(y + 5) * W + x..];
+        assert_eq!(row[0], 0xfafafa);
+        assert_eq!(row[4], 0x336699);
+        assert!(row[8] < row[4]);
+    }
+    #[test]
     fn layoutless_launcher_draws_destination() {
         let (app, images) = start(FORWARD, CONTENT).unwrap();
         assert_eq!(app.owner, PAGE);
@@ -7977,6 +8144,7 @@ mod static_encoding {
                     color: 0,
                     background: None,
                     src: None,
+                    vector: None,
                     click: None,
                 });
             }

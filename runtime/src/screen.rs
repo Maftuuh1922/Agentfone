@@ -1,3 +1,337 @@
+pub(crate) mod vector {
+    //! Flat VectorDrawable subset. Validate the whole drawable before painting.
+    use super::{Port, W};
+    use crate::resources::{Node, Value};
+
+    type Point = [f32; 2];
+    #[derive(Debug, PartialEq)]
+    pub(crate) struct Vector {
+        pub size: Point,
+        viewport: Point,
+        polygons: Vec<(u32, Vec<Point>)>,
+    }
+
+    fn positive(n: f32) -> Option<f32> {
+        (0.001..=16384.).contains(&n).then_some(n)
+    }
+    fn number(s: &mut &str) -> Option<f32> {
+        *s = s.trim_start();
+        if let Some(rest) = s.strip_prefix(',') {
+            *s = rest.trim_start();
+        }
+        let mut len = usize::from(s.starts_with(['+', '-']));
+        let mut dot = false;
+        for b in s.bytes().skip(len) {
+            if b == b'.' && !dot {
+                dot = true;
+            } else if !b.is_ascii_digit() {
+                break;
+            }
+            len += 1;
+        }
+        let value = s[..len].parse::<f32>().ok()?;
+        *s = &s[len..];
+        Some(value)
+    }
+
+    // One contour, absolute/relative lines, implicit repetitions and optional close.
+    fn contour(mut s: &str, left: &mut usize) -> Option<Vec<Point>> {
+        let mut points = Vec::new();
+        let mut cmd = b' ';
+        let mut p = [0., 0.];
+        loop {
+            s = s.trim_start();
+            let Some(&b) = s.as_bytes().first() else {
+                break;
+            };
+            if b.is_ascii_alphabetic() {
+                cmd = b;
+                s = s[1..].trim_start();
+                if s.starts_with(',') {
+                    return None;
+                }
+            }
+            let op = cmd.to_ascii_uppercase();
+            if points.is_empty() != (op == b'M') {
+                return None;
+            }
+            if op == b'Z' && s.trim().is_empty() {
+                break;
+            }
+            let axes = match op {
+                b'M' | b'L' => 0..2,
+                b'H' => 0..1,
+                b'V' => 1..2,
+                _ => return None,
+            };
+            *left = left.checked_sub(1)?;
+            for i in axes {
+                let n = number(&mut s)?;
+                p[i] = if cmd.is_ascii_lowercase() {
+                    p[i] + n
+                } else {
+                    n
+                };
+                if !(-65536. ..=65536.).contains(&p[i]) {
+                    return None;
+                }
+            }
+            points.push(p);
+            cmd = match cmd {
+                b'M' => b'L',
+                b'm' => b'l',
+                _ => cmd,
+            };
+        }
+        Some(points)
+    }
+
+    impl Vector {
+        pub fn parse(root: &Node, density: f32) -> Option<Self> {
+            if root.name != "vector"
+                || !(1..=64).contains(&root.children.len())
+                || root.attrs.keys().any(|k| {
+                    !matches!(
+                        k.as_str(),
+                        "width" | "height" | "viewportWidth" | "viewportHeight" | "name"
+                    )
+                })
+            {
+                return None;
+            }
+            let dim = |key: &str| match root.attrs.get(key)? {
+                Value::Dim(n, 1) => positive(n * density),
+                Value::Dim(n, 0) => positive(*n),
+                _ => None,
+            };
+            let float = |node: &Node, key: &str| match node.attrs.get(key)? {
+                Value::Float(n) => positive(*n),
+                _ => None,
+            };
+            let size = [dim("width")?, dim("height")?];
+            let viewport = [
+                float(root, "viewportWidth")?,
+                float(root, "viewportHeight")?,
+            ];
+            let mut polygons = Vec::new();
+            let mut left = 512usize;
+            for path in &root.children {
+                if path.name != "path"
+                    || !path.children.is_empty()
+                    || path.attrs.keys().any(|k| {
+                        !matches!(
+                            k.as_str(),
+                            "name" | "pathData" | "fillColor" | "strokeColor" | "strokeWidth"
+                        )
+                    })
+                {
+                    return None;
+                }
+                let Value::Text(data) = path.attrs.get("pathData")? else {
+                    return None;
+                };
+                let points = contour(data, &mut left)?;
+                let (color, polygon) =
+                    match (path.attrs.get("fillColor"), path.attrs.get("strokeColor")) {
+                        (Some(Value::Color(c)), None) if points.len() >= 3 => (*c, points),
+                        // A single butt-capped line is a rectangle in viewport space.
+                        (None, Some(Value::Color(c))) => {
+                            let &[a, b] = points.as_slice() else {
+                                return None;
+                            };
+                            let half = float(path, "strokeWidth")? * 0.5;
+                            let dx = b[0] - a[0];
+                            let dy = b[1] - a[1];
+                            let len = positive(dx.hypot(dy))?;
+                            let offset =
+                                |p: Point, k: f32| [p[0] - dy / len * k, p[1] + dx / len * k];
+                            (
+                                *c,
+                                vec![
+                                    offset(a, half),
+                                    offset(b, half),
+                                    offset(b, -half),
+                                    offset(a, -half),
+                                ],
+                            )
+                        }
+                        _ => return None,
+                    };
+                if color >> 24 != 0 {
+                    polygons.push((color, polygon));
+                }
+            }
+            (!polygons.is_empty()).then_some(Self {
+                size,
+                viewport,
+                polygons,
+            })
+        }
+
+        pub fn draw(&self, pixels: &mut [u32], port: &Port, rect: [usize; 4]) -> Option<()> {
+            let [x, y, w, h] = rect;
+            let [l, t, width, height] = port.cut(rect)?;
+            if width > W {
+                return None;
+            }
+            let scale = (w as f32 / self.size[0]).min(h as f32 / self.size[1]);
+            let axis = |i: usize, n: usize, start: usize| {
+                let span = self.size[i] * scale;
+                (
+                    span / self.viewport[i],
+                    (n as f32 - span) * 0.5 - start as f32,
+                )
+            };
+            let (sx, tx) = axis(0, w, l - x);
+            let (sy, ty) = axis(1, h, t - y);
+            let mut crossings = Vec::new();
+            for (color, polygon) in &self.polygons {
+                let points: Vec<_> = polygon
+                    .iter()
+                    .map(|[u, v]| [u * sx + tx, v * sy + ty])
+                    .collect();
+                let top = points.iter().map(|p| p[1] as usize).min()?;
+                let bottom = points
+                    .iter()
+                    .map(|p| p[1].ceil() as usize)
+                    .max()?
+                    .min(height);
+                for j in top..bottom {
+                    let mut coverage = [0f32; W];
+                    // Nonzero winding. Integrate horizontal coverage on four subrows.
+                    for sample in 0..4 {
+                        let row = j as f32 + (sample as f32 + 0.5) * 0.25;
+                        crossings.clear();
+                        let mut a = *points.last()?;
+                        for &b in &points {
+                            if (a[1] > row) != (b[1] > row) {
+                                let at = a[0] + (b[0] - a[0]) * ((row - a[1]) / (b[1] - a[1]));
+                                crossings.push((
+                                    at.clamp(0., width as f32),
+                                    if b[1] > a[1] { 1 } else { -1 },
+                                ));
+                            }
+                            a = b;
+                        }
+                        crossings.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                        let mut winding = 0;
+                        let mut start = 0f32;
+                        for &(end, step) in &crossings {
+                            if winding == 0 {
+                                start = end;
+                            }
+                            winding += step;
+                            if winding == 0 {
+                                for (i, pixel) in coverage
+                                    .iter_mut()
+                                    .enumerate()
+                                    .take(end.ceil() as usize)
+                                    .skip(start as usize)
+                                {
+                                    *pixel += end.min(i as f32 + 1.) - start.max(i as f32);
+                                }
+                            }
+                        }
+                    }
+                    let base = (t + j - port.shift[1]) * W + (l - port.shift[0]);
+                    for (pixel, c) in pixels
+                        .get_mut(base..base + width)?
+                        .iter_mut()
+                        .zip(coverage.iter())
+                    {
+                        if *c == 0. {
+                            continue;
+                        }
+                        let alpha = (*c * 0.25 * (color >> 24) as f32).round().min(255.) as u32;
+                        *pixel = [0, 8, 16]
+                            .into_iter()
+                            .map(|k| {
+                                (((color >> k & 255) * alpha + (*pixel >> k & 255) * (255 - alpha))
+                                    / 255)
+                                    << k
+                            })
+                            .sum();
+                    }
+                }
+            }
+            Some(())
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::collections::HashMap;
+        fn fixture(data: &str) -> Node {
+            Node {
+                name: "vector".into(),
+                attrs: HashMap::from([
+                    ("width".into(), Value::Dim(12., 1)),
+                    ("height".into(), Value::Dim(12., 1)),
+                    ("viewportWidth".into(), Value::Float(12.)),
+                    ("viewportHeight".into(), Value::Float(12.)),
+                ]),
+                children: vec![Node {
+                    name: "path".into(),
+                    attrs: HashMap::from([
+                        ("pathData".into(), Value::Text(data.into())),
+                        ("fillColor".into(), Value::Color(0x80ff0000)),
+                    ]),
+                    children: vec![],
+                }],
+            }
+        }
+        #[test]
+        fn rejects_partial_or_excessive_drawables() {
+            for data in [
+                "M0,0h12v12zM1,1",
+                "M0,,0h12v12z",
+                "M0,0L5,5 6",
+                "M0,0h5v4Q1,2 3,4",
+                "M1,1L999999,0 0,1",
+            ] {
+                assert!(Vector::parse(&fixture(data), 1.).is_none(), "{data}");
+            }
+            assert!(Vector::parse(&fixture(&format!("M0,0{}", "h1".repeat(512))), 1.).is_none());
+            let mut n = fixture("M0,0h12v12z");
+            n.children.resize(65, n.children[0].clone());
+            assert!(Vector::parse(&n, 1.).is_none());
+            n.children.truncate(1);
+            n.attrs
+                .insert("viewportWidth".into(), Value::Float(f32::NAN));
+            assert!(Vector::parse(&n, 1.).is_none());
+        }
+        #[test]
+        fn thin_grid_scales_and_blends_inside_scroll_clip() {
+            let mut n = fixture("M0,0h12v12h-12z");
+            for data in ["M0,6.000000001h12", "M6,0v12"] {
+                n.children.push(Node {
+                    name: "path".into(),
+                    attrs: HashMap::from([
+                        ("pathData".into(), Value::Text(data.into())),
+                        ("strokeColor".into(), Value::Color(0xff000000)),
+                        ("strokeWidth".into(), Value::Float(0.75)),
+                    ]),
+                    children: vec![],
+                });
+            }
+            let v = Vector::parse(&n, 2.).unwrap();
+            assert_eq!(v.size, [24., 24.]);
+            let mut pixels = vec![0xffffff; W * 8];
+            let port = Port {
+                shift: [2, 3],
+                clip: [3, 4, 9, 9],
+            };
+            v.draw(&mut pixels, &port, [2, 3, 6, 6]).unwrap();
+            assert_eq!(pixels[W + 1], 0xff7f7f);
+            assert_eq!(pixels[W], 0xffffff);
+            assert_eq!(pixels[1], 0xffffff);
+            assert_eq!(pixels[W + 6], 0xffffff);
+            assert!(pixels[W + 3] < pixels[W + 1]);
+            assert!(pixels[3 * W + 1] < pixels[W + 1]);
+            assert!(pixels[3 * W + 3] < pixels[3 * W + 1]);
+        }
+    }
+}
 use crate::layout::{Port, Scroll, Widget};
 use fontdue::{Font, FontSettings};
 pub const W: usize = 360;
@@ -5,6 +339,7 @@ pub const H: usize = 640;
 #[derive(PartialEq)]
 struct Place {
     text: String,
+    vector: Option<std::sync::Arc<vector::Vector>>,
     port: Port,
     shown: Option<[usize; 4]>,
 }
@@ -19,7 +354,7 @@ pub struct Frame {
     font: Option<Box<Font>>,
 }
 // Borrow UTF-8 lines without changing the text used by the app or hit tests.
-// Layout uses estimated advances; paint can use cached glyph metrics.
+// Layout and paint use the same font advances.
 pub(crate) fn wrapped_lines(text: &str, width: f32, advance: impl Fn(char) -> f32) -> Vec<&str> {
     let mut lines = Vec::new();
     for paragraph in text.split('\n') {
@@ -48,6 +383,45 @@ pub(crate) fn wrapped_lines(text: &str, width: f32, advance: impl Fn(char) -> f3
     }
     lines
 }
+fn load_font() -> Option<Font> {
+    let path = if cfg!(target_os = "macos") {
+        "/System/Library/Fonts/Supplemental/Arial.ttf"
+    } else if cfg!(windows) {
+        "C:\\Windows\\Fonts\\arial.ttf"
+    } else {
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    };
+    Font::from_bytes(
+        std::fs::read(path).ok()?,
+        FontSettings {
+            scale: 26.,
+            load_substitutions: false,
+            ..FontSettings::default()
+        },
+    )
+    .ok()
+}
+
+// Keep advances in em units, not the parsed font or rasterized glyphs.
+pub(crate) fn text_advance(c: char, size: f32) -> f32 {
+    static WIDTHS: std::sync::OnceLock<Option<std::collections::HashMap<char, f32>>> =
+        std::sync::OnceLock::new();
+    let widths = WIDTHS.get_or_init(|| {
+        let font = load_font()?;
+        let mut widths: std::collections::HashMap<_, _> = font
+            .chars()
+            .keys()
+            .map(|&ch| (ch, font.metrics(ch, 1.).advance_width))
+            .collect();
+        widths.insert('\u{fffd}', font.metrics('\u{fffd}', 1.).advance_width);
+        Some(widths)
+    });
+    match widths {
+        Some(map) => map.get(&c).unwrap_or_else(|| &map[&'\u{fffd}']) * size,
+        None => size * 0.56,
+    }
+}
+
 impl Frame {
     pub fn new() -> Option<Self> {
         Some(Self {
@@ -69,24 +443,9 @@ impl Frame {
             return Some(());
         }
         if self.font.is_none() {
-            let path = if cfg!(target_os = "macos") {
-                "/System/Library/Fonts/Supplemental/Arial.ttf"
-            } else if cfg!(windows) {
-                "C:\\Windows\\Fonts\\arial.ttf"
-            } else {
-                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-            };
             #[cfg(feature = "heap-profile")]
             crate::heap_phase("before-font");
-            let font = Font::from_bytes(
-                std::fs::read(path).ok()?,
-                FontSettings {
-                    scale: 26.,
-                    load_substitutions: false,
-                    ..FontSettings::default()
-                },
-            )
-            .ok()?;
+            let font = load_font()?;
             self.font = Some(Box::new(font));
             #[cfg(feature = "heap-profile")]
             crate::heap_phase("parsed-font");
@@ -202,6 +561,7 @@ impl Frame {
                 let port = Port::new(scrolls.iter().filter(|s| s.widgets.contains(&i)));
                 Place {
                     text: v.text.clone(),
+                    vector: v.vector.clone(),
                     port,
                     shown: port.show(v.rect),
                 }
@@ -287,6 +647,9 @@ impl Frame {
                     );
                 }
                 continue;
+            }
+            if let Some(vector) = &v.vector {
+                vector.draw(&mut self.pixels, port, v.rect)?;
             }
             if let Some(path) = &v.src {
                 self.image(port, images.get(path)?, v.rect)?;
@@ -387,6 +750,7 @@ mod tests {
             color: 0xff000000,
             background: None,
             src: None,
+            vector: None,
             click: None,
         };
         f.draw(&[v], &[], &Default::default()).unwrap();
@@ -408,6 +772,7 @@ mod tests {
             color: 0,
             background: None,
             src: None,
+            vector: None,
             click: None,
         };
         f.draw(&[v], &[], &Default::default()).unwrap();
@@ -427,6 +792,7 @@ mod tests {
             color: 0,
             background: None,
             src: None,
+            vector: None,
             click: None,
         };
         f.draw(std::slice::from_ref(&v), &[], &images).unwrap();
