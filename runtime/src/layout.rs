@@ -96,24 +96,40 @@ impl Port {
         Some([x - self.shift[0], y - self.shift[1], w, h])
     }
 }
-pub fn scroll_field(tree: &[Branch], widgets: &[Widget], id: u32) -> bool {
+pub const PAGER_TAG: &str = "androidx.viewpager.widget.ViewPager";
+
+pub fn container_field(tree: &[Branch], widgets: &[Widget], id: u32, kind: &str) -> bool {
     let mut found = false;
     for branch in tree {
-        let view = match &branch.view {
-            Shape::Container(w) => w,
-            Shape::Painted(i) => match widgets.get(*i) {
-                Some(w) => w,
-                None => return false,
-            },
+        let Some(view) = branch.widget(widgets) else {
+            return false;
         };
         if view.id == id {
-            if found || id == 0 || view.kind != "ScrollView" {
+            if found || id == 0 || view.kind != kind {
                 return false;
             }
             found = true;
         }
     }
     found
+}
+impl Branch {
+    fn widget<'a>(&'a self, widgets: &'a [Widget]) -> Option<&'a Widget> {
+        match &self.view {
+            Shape::Container(w) => Some(w),
+            Shape::Painted(i) => widgets.get(*i),
+        }
+    }
+}
+
+// An XML shell (even with a background or controls) is not an adapter page.
+// Until PagerAdapter can supply one, do not publish a session containing a pager.
+pub fn pages_ready(tree: &[Branch], widgets: &[Widget]) -> bool {
+    tree.iter().all(|branch| {
+        branch
+            .widget(widgets)
+            .is_some_and(|w| w.kind != "ViewPager")
+    })
 }
 impl Screen {
     fn add(&mut self, parent: Option<usize>, enabled: bool, view: Shape) -> Option<usize> {
@@ -294,6 +310,7 @@ impl Style<'_> {
     fn measure(&self, root: bool) -> Option<View> {
         let mut widget = self.widget();
         widget.kind = match widget.kind.as_str() {
+            "ViewPager" if self.node.name == PAGER_TAG => widget.kind,
             "RadioGroup" => "LinearLayout".into(),
             "RadioButton" | "CheckBox" | "Switch" | "ToggleButton" | "ImageButton"
             | "CheckedTextView" => "Button".into(),
@@ -338,6 +355,7 @@ impl Style<'_> {
                 | "ScrollView"
                 | "NestedScrollView"
                 | "HorizontalScrollView"
+                | "ViewPager"
                 | "ListView"
         ) {
             return None;
@@ -603,7 +621,8 @@ impl View {
             inner[i] = (length - self.pad.total(i)).max(0.);
             pos[i] += self.pad.before[i];
         }
-        let plain = self.scroll.is_some() || self.widget.kind == "FrameLayout";
+        let plain = self.scroll.is_some()
+            || matches!(self.widget.kind.as_str(), "FrameLayout" | "ViewPager");
         let painted = (self.axis.is_none() && !plain)
             || self.widget.background.is_some()
             || self.widget.click.is_some();
@@ -810,6 +829,85 @@ mod tests {
         assert!(matches!(&s.tree[1].view, Shape::Container(w) if w.rect == [0, 0, 50, 20]));
     }
     #[test]
+    fn view_pager_is_a_container_not_a_painted_page() {
+        let pager = node(
+            "androidx.viewpager.widget.ViewPager",
+            &[
+                ("id", Ref(7)),
+                ("layout_width", Int(-1)),
+                ("layout_height", Int(-1)),
+            ],
+            vec![],
+        );
+        let s = screen(&node("RelativeLayout", &[], vec![pager])).unwrap();
+        assert!(matches!(&s.tree[1].view, Shape::Container(w)
+            if w.id == 7 && w.kind == "ViewPager" && w.rect == [0, 0, 120, 100]));
+        assert!(!s.widgets.iter().any(|w| w.id == 7));
+        assert!(s.scrolls.is_empty());
+        assert!(container_field(&s.tree, &s.widgets, 7, "ViewPager"));
+        assert!(!container_field(&s.tree, &s.widgets, 8, "ViewPager"));
+        assert!(!container_field(&s.tree, &s.widgets, 7, "ScrollView"));
+        for name in [PAGER_TAG, "Button"] {
+            let root = node(
+                "FrameLayout",
+                &[],
+                vec![
+                    node(PAGER_TAG, &[("id", Ref(7))], vec![]),
+                    node(name, &[("id", Ref(7))], vec![]),
+                ],
+            );
+            let duplicate = screen(&root).unwrap();
+            assert!(!container_field(
+                &duplicate.tree,
+                &duplicate.widgets,
+                7,
+                "ViewPager"
+            ));
+        }
+    }
+
+    #[test]
+    fn view_pager_and_sibling_controls_are_not_a_rendered_page() {
+        for attrs in [vec![], vec![("onClick", Text("click".into()))]] {
+            let pager = node(PAGER_TAG, &attrs, vec![]);
+            let button = node("Button", &[], vec![]);
+            let s = screen(&node("RelativeLayout", &[], vec![pager, button])).unwrap();
+            assert!(!pages_ready(&s.tree, &s.widgets));
+        }
+        let s = screen(&node("ScrollView", &[], vec![])).unwrap();
+        assert!(pages_ready(&s.tree, &s.widgets));
+    }
+
+    #[test]
+    fn deferred_linear_layout_and_buttons_resolve_beside_pager() {
+        for tag in ["LinearLayout", "android.widget.LinearLayout"] {
+            let root = node(
+                "RelativeLayout",
+                &[],
+                vec![
+                    node(PAGER_TAG, &[("id", Ref(2))], vec![]),
+                    node(tag, &[("id", Ref(7))], vec![]),
+                    node("Button", &[("id", Ref(8))], vec![]),
+                    node("android.widget.Button", &[("id", Ref(9))], vec![]),
+                ],
+            );
+            let s = screen(&root).unwrap();
+            assert!(!s.widgets.iter().any(|w| w.id == 7));
+            let resolves = |id, kind| container_field(&s.tree, &s.widgets, id, kind);
+            assert!(resolves(7, "LinearLayout"));
+            assert!(resolves(9, "Button"));
+            assert!(resolves(8, "Button"));
+            assert!(!resolves(8, "LinearLayout"));
+            assert!(!resolves(10, "LinearLayout"));
+            assert!(!pages_ready(&s.tree, &s.widgets));
+            let mut duplicate = s.tree.clone();
+            duplicate.extend(s.tree.iter().cloned());
+            assert!(!container_field(&duplicate, &s.widgets, 7, "LinearLayout"));
+            assert!(!container_field(&duplicate, &s.widgets, 8, "Button"));
+        }
+    }
+
+    #[test]
     fn deferred_scroll_field_survives_unpainted_container() {
         let root = node(
             "ScrollView",
@@ -818,13 +916,18 @@ mod tests {
         );
         let s = screen(&root).unwrap();
         assert!(!s.widgets.iter().any(|w| w.id == 7));
-        assert!(scroll_field(&s.tree, &s.widgets, 7));
-        assert!(!scroll_field(&s.tree, &s.widgets, 8));
+        assert!(container_field(&s.tree, &s.widgets, 7, "ScrollView"));
+        assert!(!container_field(&s.tree, &s.widgets, 8, "ScrollView"));
         let wrong = screen(&node("FrameLayout", &[("id", Ref(7))], vec![])).unwrap();
-        assert!(!scroll_field(&wrong.tree, &wrong.widgets, 7));
+        assert!(!container_field(
+            &wrong.tree,
+            &wrong.widgets,
+            7,
+            "ScrollView"
+        ));
         let mut duplicate = s.tree.clone();
         duplicate.push(s.tree[0].clone());
-        assert!(!scroll_field(&duplicate, &s.widgets, 7));
+        assert!(!container_field(&duplicate, &s.widgets, 7, "ScrollView"));
     }
     #[test]
     fn scrolled_content_is_clipped_and_shifted() {

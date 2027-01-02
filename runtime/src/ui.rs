@@ -21,6 +21,10 @@ const FAB: &str = "Landroid/support/design/widget/FloatingActionButton;";
 #[path = "recycler.rs"]
 mod recycler;
 const LINEAR: &str = "Landroid/support/v7/widget/LinearLayoutManager;";
+const BUTTON: &str = "Landroid/widget/Button;";
+const LINEAR_LAYOUT: &str = "Landroid/widget/LinearLayout;";
+const PAGER: &str = "Landroidx/viewpager/widget/ViewPager;";
+const SCROLL: &str = "Landroid/widget/ScrollView;";
 const RECYCLER: &str = "Landroid/support/v7/widget/RecyclerView;";
 const BAR: &str = "Landroid/support/v7/widget/Toolbar;";
 const BUILDER: &str = "Landroid/support/v7/app/AlertDialog$Builder;";
@@ -99,6 +103,7 @@ struct PreferenceEditor {
 
 #[derive(Clone)]
 enum Reg {
+    IntArray(Rc<RefCell<Vec<i32>>>),
     Preferences(BoolStore),
     Editor(Rc<PreferenceEditor>),
     Nil,
@@ -930,6 +935,10 @@ impl App {
             let insn = p;
             let ins = d.u16(p)?;
             let op = ins & 255;
+            // An array result can only be consumed by the next move-result-object.
+            if op != 0x0c && matches!(result, Some(Reg::IntArray(_))) {
+                result = None;
+            }
             let a = ins >> 8;
             let lo = a & 15;
             let hi = a >> 4;
@@ -1139,9 +1148,115 @@ impl App {
                             Reg::Pending(*id)
                         };
                 }
+                0x21 => {
+                    let Reg::IntArray(array) = r.get(hi)? else {
+                        return None;
+                    };
+                    let len = array.try_borrow().ok()?.len();
+                    *r.get_mut(lo)? = Reg::Int(len as i32);
+                }
+                0x23 => {
+                    let Reg::Int(size) = r.get(hi)? else {
+                        return None;
+                    };
+                    let len = usize::try_from(*size).ok()?;
+                    if d.ty(word()?)? != "[I" || len > 4096 {
+                        return None;
+                    }
+                    // Charge one extra step per cache line of bulk work.
+                    *fuel = fuel.checked_sub(len.div_ceil(16))?;
+                    *r.get_mut(lo)? = Reg::IntArray(Rc::new(RefCell::new(vec![0; len])));
+                }
+                0x26 => {
+                    let Reg::IntArray(array) = r.get(a)? else {
+                        return None;
+                    };
+                    let delta = (word()? | (word()? << 16)) as i32;
+                    let at = insn.checked_add_signed((delta as isize).checked_mul(2)?)?;
+                    if at < code + 16
+                        || at % 4 != 0
+                        || at.checked_add(8)? > end
+                        || d.u16(at)? != 0x0300
+                        || d.u16(at + 2)? != 4
+                    {
+                        return None;
+                    }
+                    let count = d.u32(at + 4)?;
+                    let mut values = array.try_borrow_mut().ok()?;
+                    let prefix = values.get_mut(..count)?;
+                    if count > (end - at - 8) / 4 {
+                        return None;
+                    }
+                    *fuel = fuel.checked_sub(count.div_ceil(16))?;
+                    for (i, value) in prefix.iter_mut().enumerate() {
+                        *value = d.u32(at + 8 + i * 4)? as i32;
+                    }
+                }
+                0x24 | 0x25 => {
+                    if d.ty(word()?)? != "[I" {
+                        return None;
+                    }
+                    let packed = word()?;
+                    let count = if op == 0x24 { hi } else { a };
+                    if (op == 0x24 && count > 5) || (op == 0x25 && packed + count > n) {
+                        return None;
+                    }
+                    let mut values = Vec::with_capacity(count);
+                    for i in 0..count {
+                        let src = if op == 0x25 {
+                            packed + i
+                        } else if i == 4 {
+                            lo
+                        } else {
+                            (packed >> (4 * i)) & 15
+                        };
+                        let Reg::Int(value) = r.get(src)? else {
+                            return None;
+                        };
+                        values.push(*value);
+                    }
+                    result = Some(Reg::IntArray(Rc::new(RefCell::new(values))));
+                }
+                0x44 => {
+                    let pair = word()?;
+                    let Reg::IntArray(array) = r.get(pair & 255)? else {
+                        return None;
+                    };
+                    let Reg::Int(index) = r.get(pair >> 8)? else {
+                        return None;
+                    };
+                    let value = *array
+                        .try_borrow()
+                        .ok()?
+                        .get(usize::try_from(*index).ok()?)?;
+                    *r.get_mut(a)? = Reg::Int(value);
+                }
                 0x22 => *r.get_mut(a)? = Reg::New(d.ty(word()?)?.into()),
                 0x5b => {
                     let key = word()?;
+                    if let value @ Reg::IntArray(_) = r.get(lo)? {
+                        let field = d.row(80, 8, key)?;
+                        let owner = d.ty(d.u16(field)?)?;
+                        if d.ty(d.u16(field + 2)?)? != "[I" {
+                            return None;
+                        }
+                        match r.get(hi)? {
+                            Reg::This if owner == self.owner => {
+                                self.instance_ids.binary_search(&key).ok()?;
+                                self.objects.insert(key, value.clone());
+                            }
+                            Reg::Object(obj) => {
+                                let mut obj = obj.try_borrow_mut().ok()?;
+                                if obj.class != owner {
+                                    return None;
+                                }
+                                declared_instance(d, owner, key)?;
+                                obj.fields.insert(key, value.clone());
+                            }
+                            _ => return None,
+                        }
+                        continue;
+                    }
                     // const/4 zero denotes null in a reference context only.
                     if let Reg::Int(value) = r.get(lo)? {
                         let field = d.row(80, 8, key)?;
@@ -1227,12 +1342,12 @@ impl App {
                 }
                 0x1f if matches!(r.get(a)?, Reg::Pending(_)) => {
                     match d.ty(word()?)? {
-                        "Landroid/widget/ScrollView;" => {
+                        ty if deferred_kind(ty).is_some() => {
                             let Reg::Pending(id) = r.get(a)? else {
                                 return None;
                             };
                             let (_, root) = read_layout(apk.as_deref_mut()?, self.layout?)?;
-                            if !unique_scroll_view(&root, *id) {
+                            if !unique_container(&root, *id, ty) {
                                 return None;
                             }
                         }
@@ -2484,17 +2599,29 @@ fn read_layout(z: &mut ZipArchive<File>, id: u32) -> Option<(Resources, Node)> {
     let root = resources::xml(&entry(z, res.string(id)?)?)?;
     Some((res, root))
 }
-fn unique_scroll_view(root: &Node, id: u32) -> bool {
+fn deferred_kind(ty: &str) -> Option<&'static str> {
+    match ty {
+        SCROLL => Some("ScrollView"),
+        PAGER => Some("ViewPager"),
+        LINEAR_LAYOUT => Some("LinearLayout"),
+        BUTTON => Some("Button"),
+        _ => None,
+    }
+}
+fn unique_container(root: &Node, id: u32, ty: &str) -> bool {
     let mut nodes = vec![root];
     let mut found = false;
     while let Some(node) = nodes.pop() {
         if node.attrs.get("id") == Some(&Value::Ref(id)) {
-            if found
-                || !matches!(
-                    node.name.as_str(),
-                    "ScrollView" | "android.widget.ScrollView"
-                )
-            {
+            // Inflation normalizes aliases such as RadioGroup and ImageButton.
+            // Validate the original tag before trusting the inflated kind.
+            let exact = match ty {
+                PAGER => node.name == layout::PAGER_TAG,
+                _ => deferred_kind(ty).is_some_and(|kind| {
+                    node.name == kind || node.name.strip_prefix("android.widget.") == Some(kind)
+                }),
+            };
+            if found || id == 0 || !exact {
                 return false;
             }
             found = true;
@@ -2509,6 +2636,22 @@ fn included_content(root: &Node, res: &Resources, z: &mut ZipArchive<File>) -> O
         return None;
     };
     resources::xml(&entry(z, res.string(*id)?)?)
+}
+// Projection drops siblings, so validate both source trees before projecting.
+fn coordinator_sources_ready(root: &Node, inner: &Node) -> bool {
+    let mut nodes = vec![root, inner];
+    let mut includes = 0;
+    while let Some(node) = nodes.pop() {
+        if node.name == layout::PAGER_TAG {
+            return false;
+        }
+        if node.name == "include" {
+            includes += 1;
+        }
+        nodes.extend(&node.children);
+    }
+    // Only the first direct include was resolved by included_content.
+    includes == 1
 }
 fn coordinator(
     root: &Node,
@@ -2532,6 +2675,9 @@ fn coordinator(
         return None;
     }
     let inner = included_content(root, res, z)?;
+    if !coordinator_sources_ready(root, &inner) {
+        return None;
+    }
     let mut screen = if let Some(a) = adapter {
         let mut screen = Screen::default();
         let parent = screen.contain(
@@ -3234,9 +3380,9 @@ fn create(
         if ty == RECYCLER && app.recycler == Some(*id) && app.linear && app.adapter.is_some() {
             continue;
         }
-        if ty == "Landroid/widget/ScrollView;" {
-            if !unique_scroll_view(&root, *id)
-                || !layout::scroll_field(&app.tree, &app.widgets, *id)
+        if let Some(kind) = deferred_kind(ty) {
+            if !unique_container(&root, *id, ty)
+                || !layout::container_field(&app.tree, &app.widgets, *id, kind)
             {
                 return None;
             }
@@ -3254,6 +3400,9 @@ fn create(
         {
             return None;
         }
+    }
+    if !layout::pages_ready(&app.tree, &app.widgets) {
+        return None;
     }
     if app.bar.is_some()
         || dexes
@@ -4522,19 +4671,119 @@ mod static_encoding {
     }
 
     #[test]
+    fn coordinator_sources_reject_hidden_pagers() {
+        let mut root = xml_view(
+            "android.support.design.widget.CoordinatorLayout",
+            1,
+            vec![xml_view("include", 2, vec![])],
+        );
+        let mut inner = xml_view(
+            "LinearLayout",
+            3,
+            vec![xml_view(
+                "android.support.v7.widget.RecyclerView",
+                4,
+                vec![],
+            )],
+        );
+        assert!(coordinator_sources_ready(&root, &inner));
+        root.children.push(xml_view(layout::PAGER_TAG, 5, vec![]));
+        let sibling = coordinator_sources_ready(&root, &inner);
+        inner.children.push(root.children.pop().unwrap());
+        let projected = coordinator_sources_ready(&root, &inner);
+        assert_eq!((sibling, projected), (false, false));
+    }
+    #[test]
+    fn deferred_linear_layout_requires_unique_literal_id() {
+        let ty = "Landroid/widget/LinearLayout;";
+        for tag in ["LinearLayout", "android.widget.LinearLayout"] {
+            let mut root = xml_view(
+                "RelativeLayout",
+                1,
+                vec![
+                    xml_view(layout::PAGER_TAG, 2, vec![]),
+                    xml_view(tag, 7, vec![]),
+                    xml_view("Button", 8, vec![]),
+                ],
+            );
+            assert!(unique_container(&root, 7, ty));
+            assert!(!unique_container(&root, 9, ty));
+            assert!(!unique_container(&root, 2, ty));
+            for duplicate in [tag, "Button"] {
+                root.children[0].children = vec![xml_view(duplicate, 7, vec![])];
+                assert!(!unique_container(&root, 7, ty));
+            }
+        }
+        for tag in ["custom.LinearLayout", "RadioGroup", "Button"] {
+            assert!(!unique_container(&xml_view(tag, 7, vec![]), 7, ty));
+        }
+        assert!(!unique_container(
+            &xml_view("LinearLayout", 0, vec![]),
+            0,
+            ty
+        ));
+    }
+
+    #[test]
+    fn deferred_button_requires_literal_button_not_normalized_kind() {
+        let ty = "Landroid/widget/Button;";
+        let mut root = xml_view(
+            "RelativeLayout",
+            1,
+            vec![
+                xml_view("Button", 7, vec![]),
+                xml_view("android.widget.Button", 8, vec![]),
+            ],
+        );
+        assert!(unique_container(&root, 7, ty));
+        assert!(unique_container(&root, 8, ty));
+        assert!(!unique_container(&root, 9, ty));
+        for tag in ["ImageButton", "custom.Button", "CheckBox", "LinearLayout"] {
+            assert!(!unique_container(&xml_view(tag, 7, vec![]), 7, ty));
+        }
+        root.children.push(xml_view("Button", 7, vec![]));
+        assert!(!unique_container(&root, 7, ty));
+    }
+
+    #[test]
+    fn deferred_view_pager_requires_unique_exact_xml_type() {
+        let tag = "androidx.viewpager.widget.ViewPager";
+        let ty = "Landroidx/viewpager/widget/ViewPager;";
+        let root = xml_view("RelativeLayout", 1, vec![xml_view(tag, 7, vec![])]);
+        assert!(unique_container(&root, 7, ty));
+        assert!(!unique_container(&root, 8, ty));
+        assert!(!unique_container(&xml_view(tag, 0, vec![]), 0, ty));
+        assert!(!unique_container(&root, 7, SCROLL));
+        for name in [
+            "ViewPager",
+            "custom.ViewPager",
+            "android.support.v4.view.ViewPager",
+            "ScrollView",
+            "TextView",
+        ] {
+            assert!(!unique_container(&xml_view(name, 7, vec![]), 7, ty));
+        }
+        for name in [tag, "Button"] {
+            let group = xml_view("FrameLayout", 8, vec![xml_view(name, 7, vec![])]);
+            let root = xml_view("RelativeLayout", 1, vec![xml_view(tag, 7, vec![]), group]);
+            assert!(!unique_container(&root, 7, ty));
+        }
+    }
+
+    #[test]
     fn deferred_scroll_cast_accepts_unique_nested_id() {
         for name in ["ScrollView", "android.widget.ScrollView"] {
             let scroll = xml_view(name, 7, vec![]);
             let group = xml_view("FrameLayout", 2, vec![scroll]);
             let root = xml_view("LinearLayout", 1, vec![group]);
-            assert!(unique_scroll_view(&root, 7));
+            assert!(unique_container(&root, 7, SCROLL));
         }
     }
 
     #[test]
     fn deferred_scroll_cast_rejects_wrong_type_or_missing_id() {
         let root = xml_view("ScrollView", 8, vec![]);
-        assert!(!unique_scroll_view(&root, 7));
+        assert!(!unique_container(&root, 7, SCROLL));
         for name in [
             "TextView",
             "WebView",
@@ -4542,7 +4791,7 @@ mod static_encoding {
             "HorizontalScrollView",
         ] {
             let root = xml_view(name, 7, vec![xml_view("ScrollView", 8, vec![])]);
-            assert!(!unique_scroll_view(&root, 7));
+            assert!(!unique_container(&root, 7, SCROLL));
         }
     }
 
@@ -4551,7 +4800,7 @@ mod static_encoding {
         for name in ["ScrollView", "TextView"] {
             let nested = xml_view("FrameLayout", 8, vec![xml_view(name, 7, vec![])]);
             let root = xml_view("ScrollView", 7, vec![nested]);
-            assert!(!unique_scroll_view(&root, 7));
+            assert!(!unique_container(&root, 7, SCROLL));
         }
     }
 
@@ -4704,7 +4953,11 @@ mod static_encoding {
     }
 
     fn execute_field(ty: &str, values: &[u8], words: &[u16], receiver: Option<Reg>) -> Option<Reg> {
-        let scalar = if matches!(ty, "I" | "Z") { ty } else { "D" };
+        let scalar = if matches!(ty, "I" | "Z" | "[I") {
+            ty
+        } else {
+            "D"
+        };
         let types = [scalar, "F", "J", ACT, "Ljava/lang/Class;", OWNER];
         let mut bytes = vec![0u8; 200];
         for (at, value) in [
@@ -4746,7 +4999,13 @@ mod static_encoding {
         }
         let code = bytes.len().next_multiple_of(4);
         bytes.resize(code + 16, 0);
-        bytes[code] = if wide_instance { 3 } else { 2 };
+        bytes[code] = if ty == "[I" {
+            6
+        } else if wide_instance {
+            3
+        } else {
+            2
+        };
         bytes[code + 2] = u8::from(instance);
         bytes[code + 12] = u8::try_from(words.len()).unwrap();
         for word in words {
@@ -4767,7 +5026,97 @@ mod static_encoding {
         app.code.insert((OWNER.into(), desc.clone()), code);
         let input = [receiver.unwrap_or(Reg::This)];
         let args: &[Reg] = if instance { &input } else { &[] };
-        app.exec(&dexes, OWNER, &desc, args, 0, &mut 10, None)
+        let mut fuel = if ty == "[I" { 20 } else { 10 };
+        app.exec(&dexes, OWNER, &desc, args, 0, &mut fuel, None)
+    }
+
+    #[test]
+    fn int_array_filled_layouts_roundtrip() {
+        // Nonconsecutive source registers, then overwrite the result register.
+        let words = [
+            0x414, 0x9a, 0x7f0c, 0x14, 0x9b, 0x7f0c, 0x114, 0x98, 0x7f0c, 0x214, 0x99, 0x7f0c,
+            0x4024, 0, 0x0421, 0x40c, 0x545b, 0, 0x2412, 0x5354, 0, 0x44, 0x0403, 0xf,
+        ];
+        for receiver in [Reg::This, radio_object(OWNER, HashMap::new())] {
+            assert!(matches!(
+                execute_field("[I", &[], &words, Some(receiver)),
+                Some(Reg::Int(0x7f0c009a))
+            ));
+        }
+    }
+
+    #[test]
+    fn int_array_payload_updates_field_alias() {
+        let mut words = [
+            0x2212, 0x2223, 0, 0x525b, 0, 0x226, 9, 0, 0x5154, 0, 0x1012, 0x44, 1, 0xf, 0x300, 4,
+            2, 0, 0x9a, 0x7f0c, 0xfffe, 0xffff,
+        ];
+        let run = |code: &[u16]| execute_field("[I", &[], code, Some(Reg::This));
+        assert!(matches!(run(&words), Some(Reg::Int(-2))));
+        words[10] = 0x0012;
+        assert!(matches!(run(&words), Some(Reg::Int(0x7f0c009a))));
+        words[10] = 0x2012;
+        assert!(run(&words).is_none());
+        words[10] = 0x1012;
+        for (index, bad) in [(6, 8), (6, 0xffff), (14, 0), (15, 2), (16, 3), (17, 1)] {
+            let mut invalid = words;
+            invalid[index] = bad;
+            assert!(run(&invalid).is_none());
+        }
+        assert!(run(&words[..21]).is_none());
+        assert!(matches!(
+            run(&[0x2212, 0x2223, 0, 0x2021, 0xf]),
+            Some(Reg::Int(2))
+        ));
+    }
+
+    #[test]
+    fn int_array_snapshot_detaches_shared_fields() {
+        let (mut app, _) = named_fixture();
+        let data = Rc::new(RefCell::new(vec![17]));
+        app.objects.insert(0, Reg::IntArray(data.clone()));
+        let mut caller = app.clone();
+        caller.objects.insert(
+            0,
+            radio_object(OWNER, HashMap::from([(1, Reg::IntArray(data.clone()))])),
+        );
+        let saved = device::clone_activities(&app, &Some((caller, Images::new(), 1)));
+        data.borrow_mut()[0] = 18;
+        for _ in 0..2 {
+            let (active, caller) = device::clone_activities(&saved.0, &saved.1);
+            let Reg::IntArray(a) = &active.objects[&0] else {
+                panic!()
+            };
+            let Reg::Object(obj) = &caller.as_ref().unwrap().0.objects[&0] else {
+                panic!()
+            };
+            let Reg::IntArray(b) = &obj.borrow().fields[&1] else {
+                panic!()
+            };
+            assert!(Rc::ptr_eq(a, b));
+            assert_eq!(a.borrow()[0], 17);
+            b.borrow_mut()[0] = 19;
+        }
+    }
+
+    #[test]
+    fn int_array_rejects_invalid_operands_and_stale_results() {
+        let run = |code: &[u16]| execute_field("[I", &[], code, Some(Reg::This));
+        for code in [
+            &[0xf012, 0x23, 0, 0x11][..],
+            &[0x13, 4097, 0x23, 0, 0x11],
+            &[0x1012, 0x23, 1, 0x11],
+            &[0x1012, 0x6024, 0, 0, 0xc, 0x11],
+            &[0x1024, 0, 5, 0xc, 0x11],
+            &[0x1012, 0x1024, 0, 0, 0xa, 0x11],
+            &[0x1012, 0x1024, 0, 0, 0x12, 0xc, 0x11],
+        ] {
+            assert!(run(code).is_none(), "{code:x?}");
+        }
+        assert!(matches!(
+            run(&[0x1012, 0x2112, 0x225, 0, 0, 0xc, 0x21, 0xf]),
+            Some(Reg::Int(2))
+        ));
     }
 
     #[test]
