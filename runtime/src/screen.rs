@@ -18,6 +18,36 @@ pub struct Frame {
     glyphs: std::collections::HashMap<(char, u32), (fontdue::Metrics, Vec<u8>)>,
     font: Option<Box<Font>>,
 }
+// Borrow UTF-8 lines without changing the text used by the app or hit tests.
+// Layout uses estimated advances; paint can use cached glyph metrics.
+pub(crate) fn wrapped_lines(text: &str, width: f32, advance: impl Fn(char) -> f32) -> Vec<&str> {
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut start = 0;
+        let mut used = 0.;
+        let mut end = 0;
+        for word in paragraph.split_inclusive(char::is_whitespace) {
+            let ink: f32 = word.trim_end().chars().map(&advance).sum();
+            if ink > 0. && used + ink > width && end > start {
+                lines.push(paragraph[start..end].trim_end());
+                start = end;
+                used = 0.;
+            }
+            for c in word.chars() {
+                let step = advance(c);
+                if !c.is_whitespace() && used + step > width && end > start {
+                    lines.push(&paragraph[start..end]);
+                    start = end;
+                    used = 0.;
+                }
+                used += step;
+                end += c.len_utf8();
+            }
+        }
+        lines.push(paragraph[start..].trim_end());
+    }
+    lines
+}
 impl Frame {
     pub fn new() -> Option<Self> {
         Some(Self {
@@ -279,42 +309,19 @@ impl Frame {
             for a in v.text.chars() {
                 self.ensure_glyph(a, size)?;
             }
-            if v.text.contains(' ')
-                && v.text.is_ascii()
-                && !v.text.contains(['\n', '\t', '\r'])
-                && v.kind == "TextView"
-                && h >= 54
-                && v.text.len() > w / 8
-                && size == 14.
-            {
-                let mut row = 0;
-                let mut line = String::new();
-                for word in v.text.split_whitespace() {
-                    if !line.is_empty() && line.len() + 1 + word.len() > w / 8 {
-                        self.text(
-                            port,
-                            &line,
-                            size,
-                            [x, y + row * 18, w, 18],
-                            v.color & 0xffffff,
-                        );
-                        row += 1;
-                        line.clear();
-                    }
-                    if row >= h / 18 {
-                        break;
-                    }
-                    if !line.is_empty() {
-                        line.push(' ')
-                    }
-                    line.push_str(word);
-                }
-                if !line.is_empty() {
+            let step = (size * 1.3).round().max(1.) as usize;
+            if v.kind == "TextView" && h >= step * 2 {
+                let lines = wrapped_lines(&v.text, w as f32, |a| {
+                    self.glyphs[&(a, size.to_bits())].0.advance_width
+                });
+                let count = lines.len().min(h / step);
+                let top = y + (h - count * step) / 2;
+                for (row, line) in lines.into_iter().take(count).enumerate() {
                     self.text(
                         port,
-                        &line,
+                        line,
                         size,
-                        [x, y + row * 18, w, 18],
+                        [x, top + row * step, w, step],
                         v.color & 0xffffff,
                     );
                 }
@@ -368,6 +375,27 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wraps_unicode_at_non_default_size() {
+        let mut f = Frame::new().unwrap();
+        let v = Widget {
+            kind: "TextView".into(),
+            id: 0,
+            rect: [0, 0, 70, 52],
+            text: "café café".into(),
+            size: 20.,
+            color: 0xff000000,
+            background: None,
+            src: None,
+            click: None,
+        };
+        f.draw(&[v], &[], &Default::default()).unwrap();
+        for rows in [0..18, 34..52] {
+            assert!(f.pixels[rows.start * W..rows.end * W]
+                .iter()
+                .any(|&p| p != 0xfafafa));
+        }
+    }
     #[test]
     fn small_text_primes_input_before_releasing_font() {
         let mut f = Frame::new().unwrap();

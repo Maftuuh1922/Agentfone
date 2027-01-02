@@ -123,7 +123,7 @@ impl Branch {
 }
 
 // An XML shell (even with a background or controls) is not an adapter page.
-// Until PagerAdapter can supply one, do not publish a session containing a pager.
+// Without a verified adapter identity, reject every pager.
 pub fn pages_ready(tree: &[Branch], widgets: &[Widget]) -> bool {
     tree.iter().all(|branch| {
         branch
@@ -132,6 +132,58 @@ pub fn pages_ready(tree: &[Branch], widgets: &[Widget]) -> bool {
     })
 }
 impl Screen {
+    /// The caller must have attached the adapter result to the original empty
+    /// AndroidX pager. Only PAGER_TAG is normalized to ViewPager by measure.
+    pub fn pages_ready_for(&self, pager_id: u32) -> bool {
+        if !container_field(&self.tree, &self.widgets, pager_id, "ViewPager") {
+            return false;
+        }
+        let mut pager = None;
+        let mut page = None;
+        let mut content = false;
+        // Branches are emitted parent first. Keep the visible intersection and
+        // page membership per branch, never crediting sibling controls.
+        let mut bounds: Vec<(Option<[usize; 4]>, bool)> = Vec::new();
+        for (i, branch) in self.tree.iter().enumerate() {
+            let Some(widget) = branch.widget(&self.widgets) else {
+                return false;
+            };
+            let (clip, mut inside) = match branch.parent {
+                Some(p) if p < i => bounds[p],
+                None if i == 0 => (Some([0, 0, W, H]), false),
+                _ => return false,
+            };
+            if widget.kind == "ViewPager" {
+                if widget.id != pager_id || pager.replace(i).is_some() {
+                    return false;
+                }
+            } else if pager.is_some() && branch.parent == pager {
+                if page.replace(i).is_some() {
+                    return false;
+                }
+                inside = true;
+            }
+            let port = Port::new(self.scrolls.iter().filter(|s| s.branches.contains(&i)));
+            let visible = clip.and_then(|[x, y, w, h]| {
+                Port {
+                    shift: [0, 0],
+                    clip: [x, y, x + w, y + h],
+                }
+                .cut(port.show(widget.rect)?)
+            });
+            if inside
+                && visible.is_some()
+                && matches!(branch.view, Shape::Painted(_))
+                && (widget.src.is_some()
+                    || !widget.text.trim().is_empty() && widget.color >> 24 != 0)
+            {
+                content = true;
+            }
+            bounds.push((visible, inside));
+        }
+        content
+    }
+
     fn add(&mut self, parent: Option<usize>, enabled: bool, view: Shape) -> Option<usize> {
         self.tree.push(Branch {
             parent,
@@ -211,11 +263,16 @@ impl Style<'_> {
             text: self.text("text").unwrap_or_default(),
             size: self.number("textSize").unwrap_or(14. * self.scaled),
             color: self.color("textColor").unwrap_or(0xff212121),
-            background: self.color("background"),
-            src: self
-                .text("src")
-                .or_else(|| self.text("srcCompat"))
-                .filter(|path| path.ends_with(".png")),
+            background: match self.node.attrs.get("background") {
+                Some(Value::Ref(0)) => Some(0),
+                _ => self.color("background"),
+            },
+            src: ["src", "srcCompat", "background"]
+                .into_iter()
+                .filter(|key| {
+                    *key != "background" || self.node.name.rsplit('.').next() == Some("ImageView")
+                })
+                .find_map(|key| self.text(key).filter(|path| path.ends_with(".png"))),
             click: self.text("onClick"),
         }
     }
@@ -266,6 +323,9 @@ struct View {
     enabled: bool,
     scroll: Option<usize>,
     stretch: bool,
+    hidden: bool,
+    above: Option<u32>,
+    wrap_height: bool,
 }
 impl Style<'_> {
     fn edges(&self, prefix: &str) -> Insets {
@@ -378,12 +438,23 @@ impl Style<'_> {
         for node in &self.node.children {
             let style = Style { node, ..*self };
             let mut child = style.measure(false)?;
-            if widget.kind == "RelativeLayout" {
-                if matches!(style.get("layout_alignParentBottom"),Some(Value::Int(n)) if n!=0) {
-                    child.align |= 80;
-                }
-                if matches!(style.get("layout_centerHorizontal"),Some(Value::Int(n)) if n!=0) {
+            if widget.kind == "ViewPager" {
+                child.fill = [true; 2];
+            } else if widget.kind == "RelativeLayout" {
+                let flag = |key| matches!(style.get(key),Some(Value::Int(n)) if n != 0);
+                let center = flag("layout_centerInParent");
+                if flag("layout_alignParentEnd") || flag("layout_alignParentRight") {
+                    child.align |= 5;
+                } else if center || flag("layout_centerHorizontal") {
                     child.align |= 1;
+                }
+                if flag("layout_alignParentBottom") {
+                    child.align |= 80;
+                } else if center || flag("layout_centerVertical") {
+                    child.align |= 16;
+                }
+                if let Some(Value::Ref(id)) = node.attrs.get("layout_above") {
+                    child.above = Some(*id);
                 }
             }
             children.push(child);
@@ -442,6 +513,17 @@ impl Style<'_> {
             align: self.gravity("layout_gravity"),
             enabled: self.enabled(),
             scroll,
+            above: None,
+            wrap_height: self
+                .number("layout_height")
+                .unwrap_or(if root { -1. } else { -2. })
+                == -2.,
+            hidden: matches!(self.get("visibility"), Some(Value::Int(1 | 2 | 4 | 8)))
+                || matches!(
+                    self.text("visibility").as_deref(),
+                    Some("invisible" | "gone")
+                )
+                || self.number("alpha") == Some(0.),
             stretch: matches!(self.get("fillViewport"), Some(Value::Int(n)) if n != 0),
         })
     }
@@ -493,6 +575,9 @@ impl Style<'_> {
                 enabled: true,
                 scroll: None,
                 stretch: false,
+                hidden: false,
+                wrap_height: false,
+                above: None,
             })
         };
         items.iter().map(row).collect()
@@ -605,7 +690,39 @@ fn offset(bits: i32, i: usize, space: f32) -> f32 {
     }
 }
 impl View {
+    // A wrap-content column needs its final line count before parent centering.
+    fn reflow_page(&mut self, available: f32) {
+        let limit = (available - self.margin.total(0)).max(0.);
+        let width = if self.fill[0] {
+            limit
+        } else {
+            limit.min(self.size[0])
+        };
+        let inner = (width - self.pad.total(0)).max(0.);
+        for child in &mut self.children {
+            child.reflow_page(inner);
+        }
+        if !self.wrap_height || self.fill[1] {
+            return;
+        }
+        if self.widget.kind == "TextView" && inner > 0. {
+            let size = self.widget.size.clamp(1., 128.);
+            let rows =
+                crate::screen::wrapped_lines(&self.widget.text, inner, |_| size * 0.56).len();
+            self.size[1] = self.size[1].max((size * 1.3).round() * rows as f32 + self.pad.total(1));
+        } else if !self.children.is_empty() {
+            let heights = self.children.iter().map(|c| c.size[1] + c.margin.total(1));
+            let height = if self.axis == Some(1) {
+                heights.sum()
+            } else {
+                heights.fold(0., f32::max)
+            };
+            self.size[1] = height.ceil() + self.pad.total(1);
+        }
+    }
+
     fn place(mut self, mut pos: Pair, available: Pair, parent: Option<usize>, out: &mut Screen) {
+        let available = if self.hidden { [0.; 2] } else { available };
         let mut inner = [0.; 2];
         for i in 0..2 {
             let limit = (available[i] - self.margin.total(i)).max(0.);
@@ -682,8 +799,26 @@ impl View {
     }
     fn arrange(self, mut pos: Pair, mut inner: Pair, this: Option<usize>, out: &mut Screen) {
         let Some(main) = self.axis else {
-            for child in self.children {
-                child.place(pos, inner, this, out);
+            let first = out.tree.len();
+            for mut child in self.children {
+                if self.widget.kind == "ViewPager" {
+                    child.reflow_page(inner[0]);
+                }
+                let mut available = inner;
+                // Resolve backward anchors against direct siblings, including
+                // unpainted bars, without changing XML paint order.
+                if let Some(id) = child.above.filter(|id| *id != 0) {
+                    if let Some(anchor) = out.tree[first..]
+                        .iter()
+                        .filter(|b| b.parent == this)
+                        .filter_map(|b| b.widget(&out.widgets))
+                        .find(|v| v.id == id)
+                    {
+                        available[1] = (anchor.rect[1] as f32 - pos[1]).clamp(0., inner[1]);
+                        child.align = (child.align & !0x70) | 80;
+                    }
+                }
+                child.place(pos, available, this, out);
             }
             return;
         };
@@ -767,6 +902,156 @@ mod tests {
             scaled: 3.,
         }
         .layout(120, 100)
+    }
+    #[test]
+    fn attached_page_requires_visible_content_and_one_unique_pager() {
+        let ready = |children, siblings: Vec<Node>, id| {
+            let mut views = vec![node(
+                PAGER_TAG,
+                &[
+                    ("id", Ref(7)),
+                    ("layout_width", Int(-1)),
+                    ("layout_height", Int(-1)),
+                ],
+                children,
+            )];
+            views.extend(siblings);
+            let screen = screen(&node("FrameLayout", &[], views)).unwrap();
+            assert!(!pages_ready(&screen.tree, &screen.widgets));
+            screen.pages_ready_for(id)
+        };
+        let label = || node("TextView", &[("text", Text("Page".into()))], vec![]);
+        let page = || node("FrameLayout", &[], vec![label()]);
+        assert!(ready(vec![page()], vec![], 7));
+        assert!(!ready(vec![page()], vec![], 0));
+        assert!(!ready(vec![page()], vec![], 8));
+        assert!(!ready(vec![], vec![label()], 7));
+        assert!(!ready(vec![page(), page()], vec![], 7));
+        assert!(!ready(vec![page()], vec![node(PAGER_TAG, &[], vec![])], 7));
+        assert!(!ready(
+            vec![page()],
+            vec![node("View", &[("id", Ref(7))], vec![])],
+            7
+        ));
+        assert!(!ready(
+            vec![node(
+                "RelativeLayout",
+                &[("background", Color(0xff000000))],
+                vec![]
+            )],
+            vec![label()],
+            7
+        ));
+        assert!(!ready(
+            vec![node(
+                "FrameLayout",
+                &[("visibility", Int(4))],
+                vec![label()]
+            )],
+            vec![],
+            7
+        ));
+        assert!(!ready(
+            vec![node(
+                "FrameLayout",
+                &[("paddingTop", Int(101))],
+                vec![label()]
+            )],
+            vec![],
+            7
+        ));
+    }
+    #[test]
+    fn page_and_overlays_use_inner_bounds_in_paint_order() {
+        let page = node(
+            "RelativeLayout",
+            &[("layout_width", Int(-2)), ("layout_height", Int(-2))],
+            vec![node(
+                "ImageView",
+                &[
+                    ("layout_width", Int(20)),
+                    ("layout_height", Int(10)),
+                    ("background", Ref(42)),
+                    ("layout_centerInParent", Int(-1)),
+                ],
+                vec![],
+            )],
+        );
+        let pager = node(
+            PAGER_TAG,
+            &[
+                ("layout_width", Int(-1)),
+                ("layout_height", Int(-1)),
+                ("padding", Int(5)),
+                ("id", Ref(7)),
+            ],
+            vec![page],
+        );
+        let bar = node(
+            "LinearLayout",
+            &[
+                ("id", Ref(9)),
+                ("layout_height", Int(15)),
+                ("layout_alignParentBottom", Int(-1)),
+            ],
+            vec![],
+        );
+        let rule = node(
+            "View",
+            &[
+                ("layout_above", Ref(9)),
+                ("layout_height", Int(1)),
+                ("layout_width", Int(-1)),
+            ],
+            vec![],
+        );
+        let button = node(
+            "Button",
+            &[
+                ("layout_alignParentEnd", Int(-1)),
+                ("layout_alignParentBottom", Int(-1)),
+                ("layout_width", Int(25)),
+                ("layout_height", Int(12)),
+                ("background", Ref(0)),
+            ],
+            vec![],
+        );
+        let s = screen(&node("RelativeLayout", &[], vec![pager, bar, rule, button])).unwrap();
+        assert_eq!(s.widgets[1].rect, [5, 5, 110, 90]);
+        assert_eq!(s.widgets[2].rect, [50, 45, 20, 10]);
+        assert_eq!(s.widgets[2].src.as_deref(), Some("res/drawable/a.png"));
+        assert_eq!(s.widgets[3].rect, [0, 84, 120, 1]);
+        assert_eq!(s.widgets[4].rect, [95, 88, 25, 12]);
+        assert_eq!(s.widgets[4].background, Some(0));
+        assert!(s.pages_ready_for(7));
+    }
+    #[test]
+    fn page_wraps_text_before_centering_column() {
+        let label = node(
+            "TextView",
+            &[
+                ("textSize", Int(16)),
+                ("text", Text("alpha beta gamma delta".into())),
+                ("paddingHorizontal", Int(6)),
+            ],
+            vec![],
+        );
+        let column = node(
+            "LinearLayout",
+            &[("orientation", Int(1)), ("layout_centerInParent", Int(-1))],
+            vec![
+                label,
+                node("ImageView", &[("layout_height", Int(10))], vec![]),
+            ],
+        );
+        let s = screen(&node(
+            PAGER_TAG,
+            &[],
+            vec![node("RelativeLayout", &[], vec![column])],
+        ))
+        .unwrap();
+        assert_eq!(s.widgets[1].rect, [0, 24, 120, 42]);
+        assert_eq!(s.widgets[2].rect[1], 66);
     }
     #[test]
     fn frame_places_image_above_button() {

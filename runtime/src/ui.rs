@@ -23,6 +23,8 @@ mod recycler;
 const LINEAR: &str = "Landroid/support/v7/widget/LinearLayoutManager;";
 const BUTTON: &str = "Landroid/widget/Button;";
 const LINEAR_LAYOUT: &str = "Landroid/widget/LinearLayout;";
+const INSTANTIATE: &str = "instantiateItem(Landroid/view/ViewGroup;I)Ljava/lang/Object;";
+const INFLATER: &str = "Landroid/view/LayoutInflater;";
 const PAGER: &str = "Landroidx/viewpager/widget/ViewPager;";
 const PAGER_ADAPTER: &str = "Landroidx/viewpager/widget/PagerAdapter;";
 const DATA_SET_OBSERVABLE: &str = "Landroid/database/DataSetObservable;";
@@ -136,6 +138,8 @@ fn numeric_entity(s: &str) -> Option<String> {
 
 #[derive(Clone)]
 enum Reg {
+    Inflater,
+    Page(Rc<Node>),
     DynamicText(usize),
     TextViewArray(Rc<TextViewSlots>),
     IntArray(Rc<RefCell<Vec<i32>>>),
@@ -658,6 +662,40 @@ impl App {
             other => other,
         }
     }
+    fn first_page(&mut self, dexes: &[Dex], apk: &mut ZipArchive<File>) -> Option<()> {
+        let binding = self.pager.as_ref()?;
+        let id = binding.id;
+        let Reg::Object(adapter) = &binding.adapter else {
+            return None;
+        };
+        let class = adapter.try_borrow().ok()?.class.clone();
+        let d = Self::dex(dexes, &class, &self.homes)?;
+        let code = pager_method(d, &class, INSTANTIATE)?;
+        if binding.count == 0
+            || !self.tree.is_empty()
+            || !unique_container(self.pending_root.as_ref()?, id, PAGER)
+            || self.code.get(&(class.clone(), INSTANTIATE.into())) != Some(&code)
+        {
+            return None;
+        }
+        let args = [binding.adapter.clone(), Reg::Pending(id), Reg::Int(0)];
+        let Reg::Page(page) =
+            self.exec(dexes, &class, INSTANTIATE, &args, 0, &mut 4096, Some(apk))?
+        else {
+            return None;
+        };
+        if self.finished || self.launch.is_some() || self.fault {
+            return None;
+        }
+        let root = self.pending_root.as_mut()?;
+        let parent = pending_container(root, id, PAGER)?;
+        if !parent.children.is_empty() {
+            return None;
+        }
+        require_absent_id(&page, id)?;
+        parent.children.push(Rc::try_unwrap(page).ok()?);
+        Some(())
+    }
     fn pending_linear(&mut self, id: u32, apk: Option<&mut ZipArchive<File>>) -> Option<&mut Node> {
         if !self.tree.is_empty() {
             return None;
@@ -665,18 +703,7 @@ impl App {
         if self.pending_root.is_none() {
             self.pending_root = Some(read_layout(apk?, self.layout?)?.1);
         }
-        let root = self.pending_root.as_mut()?;
-        if !unique_container(root, id, LINEAR_LAYOUT) {
-            return None;
-        }
-        let mut nodes = vec![root];
-        while let Some(node) = nodes.pop() {
-            if node.attrs.get("id") == Some(&Value::Ref(id)) {
-                return Some(node);
-            }
-            nodes.extend(&mut node.children);
-        }
-        None
+        pending_container(self.pending_root.as_mut()?, id, LINEAR_LAYOUT)
     }
     fn view_id(&self, view: &Reg) -> Option<u32> {
         match view {
@@ -1135,6 +1162,25 @@ impl App {
         if self.watch.on {
             self.watch.method(class, desc);
         }
+        // Only the top-level adapter callback owns this detached tree. Commit it
+        // to the pending XML only after addView and return-object agree.
+        let page_id = if desc == INSTANTIATE {
+            let [Reg::Object(receiver), Reg::Pending(id), Reg::Int(0)] = args else {
+                return None;
+            };
+            let binding = self.pager.as_ref()?;
+            let Reg::Object(adapter) = &binding.adapter else {
+                return None;
+            };
+            if depth != 0 || *id != binding.id || !Rc::ptr_eq(adapter, receiver) {
+                return None;
+            }
+            Some(*id)
+        } else {
+            None
+        };
+        let mut inflated = None;
+        let mut added = false;
         let mut dialog = [0; 4];
         let mut result = None;
         let mut p = code + 16;
@@ -1146,8 +1192,13 @@ impl App {
             let insn = p;
             let ins = d.u16(p)?;
             let op = ins & 255;
-            // An array result can only be consumed by the next move-result-object.
-            if op != 0x0c && matches!(result, Some(Reg::IntArray(_) | Reg::TextViewArray(_))) {
+            // Typed object results require an immediate move-result-object.
+            if op != 0x0c
+                && matches!(
+                    result,
+                    Some(Reg::IntArray(_) | Reg::TextViewArray(_) | Reg::Inflater | Reg::Page(_))
+                )
+            {
                 result = None;
             }
             let a = ins >> 8;
@@ -1198,6 +1249,13 @@ impl App {
                         }
                     }
                     return Some(Reg::Nil);
+                }
+                0x0f..=0x11 if page_id.is_some() => {
+                    let Reg::Page(page) = r.get(a)? else {
+                        return None;
+                    };
+                    return (op == 0x11 && added && Rc::ptr_eq(page, inflated.as_ref()?))
+                        .then(|| Reg::Page(page.clone()));
                 }
                 0x10 | 0x11 if desc == "getCount()I" => return None,
                 0x0f..=0x11 => return Some(r.get(a)?.clone()),
@@ -1504,10 +1562,19 @@ impl App {
                 0x22 => *r.get_mut(a)? = Reg::New(d.ty(word()?)?.into()),
                 0x5b => {
                     let key = word()?;
-                    if let value @ (Reg::IntArray(_) | Reg::TextViewArray(_)) = r.get(lo)? {
+                    if let value @ (Reg::IntArray(_) | Reg::TextViewArray(_) | Reg::Inflater) =
+                        r.get(lo)?
+                    {
                         let field = d.row(80, 8, key)?;
                         let owner = d.ty(d.u16(field)?)?;
-                        let expected = if matches!(value, Reg::IntArray(_)) {
+                        let expected = if matches!(value, Reg::Inflater) {
+                            if page_id.is_none()
+                                || !matches!((r.get(hi)?, args.first()?), (Reg::Object(a), Reg::Object(b)) if Rc::ptr_eq(a, b))
+                            {
+                                return None;
+                            }
+                            INFLATER
+                        } else if matches!(value, Reg::IntArray(_)) {
                             "[I"
                         } else {
                             TEXT_VIEW_ARRAY
@@ -1653,6 +1720,7 @@ impl App {
                     let want = d.ty(word()?)?;
                     match r.get(a)? {
                         Reg::Nil if want.starts_with(['L', '[']) => {}
+                        Reg::Inflater if want == INFLATER => {}
                         Reg::Text(_) if want == "Ljava/lang/String;" => {}
                         Reg::Object(obj)
                             if obj.try_borrow().ok().is_some_and(|obj| {
@@ -1795,6 +1863,81 @@ impl App {
                     let owner = d.ty(d.u16(d.row(88, 8, id)?)?)?;
                     let sig = call_descriptor(d, id)?;
                     let third = if count >= 3 { reg(2)? } else { Reg::Nil };
+                    if let Some(id) = page_id {
+                        match (op, owner, sig.as_str(), count, &first, &second, &third) {
+                            (
+                                0x6e,
+                                o,
+                                "getSystemService(Ljava/lang/String;)Ljava/lang/Object;",
+                                2,
+                                Reg::This,
+                                Reg::Text(service),
+                                _,
+                            ) if o == self.owner
+                                && service == "layout_inflater"
+                                && !self.code.contains_key(&(o.into(), sig.clone())) =>
+                            {
+                                result = Some(Reg::Inflater);
+                                continue;
+                            }
+                            (
+                                0x6e,
+                                o,
+                                "findViewById(I)Landroid/view/View;",
+                                2,
+                                Reg::This,
+                                Reg::Int(want),
+                                _,
+                            ) if o == self.owner && added => {
+                                // Pending views cannot be operated on as live widgets. Only
+                                // resolve a proven miss in the combined activity/page tree.
+                                if self.code.contains_key(&(o.into(), sig.clone())) {
+                                    return None;
+                                }
+                                require_absent_id(self.pending_root.as_ref()?, *want as u32)?;
+                                require_absent_id(inflated.as_deref()?, *want as u32)?;
+                                result = Some(Reg::Nil);
+                                continue;
+                            }
+                            (
+                                0x6e,
+                                INFLATER,
+                                "inflate(ILandroid/view/ViewGroup;Z)Landroid/view/View;",
+                                4,
+                                Reg::Inflater,
+                                Reg::Int(layout),
+                                Reg::Pending(parent),
+                            ) => {
+                                if *parent != id
+                                    || !matches!(reg(3)?, Reg::Int(0))
+                                    || inflated.is_some()
+                                {
+                                    return None;
+                                }
+                                let (_, node) = read_layout(apk.as_deref_mut()?, *layout as u32)?;
+                                let page = Rc::new(node);
+                                inflated = Some(page.clone());
+                                result = Some(Reg::Page(page));
+                                continue;
+                            }
+                            (
+                                0x6e,
+                                "Landroid/view/ViewGroup;",
+                                "addView(Landroid/view/View;)V",
+                                2,
+                                Reg::Pending(parent),
+                                Reg::Page(page),
+                                _,
+                            ) => {
+                                if *parent != id || added || !Rc::ptr_eq(page, inflated.as_ref()?) {
+                                    return None;
+                                }
+                                added = true;
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
                     if owner == BUTTON
                         && sig == "setOnClickListener(Landroid/view/View$OnClickListener;)V"
                     {
@@ -3178,6 +3321,35 @@ fn deferred_kind(ty: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+fn require_absent_id(root: &Node, id: u32) -> Option<()> {
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        if node.name == "include" {
+            return None;
+        }
+        match node.attrs.get("id") {
+            None => {}
+            Some(Value::Ref(found)) if *found != id => {}
+            _ => return None,
+        }
+        nodes.extend(&node.children);
+    }
+    Some(())
+}
+
+fn pending_container<'a>(root: &'a mut Node, id: u32, ty: &str) -> Option<&'a mut Node> {
+    if !unique_container(root, id, ty) {
+        return None;
+    }
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        if node.attrs.get("id") == Some(&Value::Ref(id)) {
+            return Some(node);
+        }
+        nodes.extend(&mut node.children);
+    }
+    None
+}
 fn unique_container(root: &Node, id: u32, ty: &str) -> bool {
     let mut nodes = vec![root];
     let mut found = false;
@@ -3450,6 +3622,7 @@ fn pager_method(d: &Dex, owner: &str, desc: &str) -> Option<usize> {
             let valid = match desc {
                 // Public instance method, not native, abstract or a constructor.
                 "getCount()I"
+                | INSTANTIATE
                 | "onClick(Landroid/view/View;)V"
                 | "onPageScrolled(IFI)V"
                 | "onPageSelected(I)V"
@@ -4020,6 +4193,9 @@ fn create(
         redirects += 1;
     }
 
+    if app.pager.is_some() {
+        app.first_page(dexes, z)?;
+    }
     let cached = app.strings.is_some();
     let res = match app.strings.take() {
         Some(res) => res,
@@ -4075,6 +4251,13 @@ fn create(
         }
         app.dynamic_text.get_mut(i)?.painted = Some(index);
     }
+    let ready = match &app.pager {
+        Some(binding) => screen.pages_ready_for(binding.id),
+        None => layout::pages_ready(&screen.tree, &screen.widgets),
+    };
+    if !ready {
+        return None;
+    }
     app.widgets = screen.widgets;
     app.tree = screen.tree;
     app.scrolls = screen.scrolls;
@@ -4108,10 +4291,6 @@ fn create(
         {
             return None;
         }
-    }
-    // Binding and counting do not instantiate or paint a page.
-    if app.pager.is_some() || !layout::pages_ready(&app.tree, &app.widgets) {
-        return None;
     }
     if cached
         || app.bar.is_some()
@@ -4443,6 +4622,204 @@ mod trampoline_tests {
     }
 
     // Extend the constructor fixture with a virtual count and a static array accessor.
+    fn pager_first_dex() -> Vec<u8> {
+        let mut b = pager_bind_dex();
+        b.resize(2200, 0);
+        for (header, old, len, new, count) in [
+            (56, 800, 68, 1400, 29),
+            (64, 872, 40, 1520, 16),
+            (72, 912, 60, 1600, 10),
+            (80, 1040, 24, 1720, 4),
+            (88, 980, 56, 1760, 12),
+        ] {
+            b.copy_within(old..old + len, new);
+            put(&mut b, header, count);
+            put(&mut b, header + 4, new as u32);
+        }
+        for (i, s) in [
+            "Landroid/view/LayoutInflater;",
+            "Landroid/view/ViewGroup;",
+            OBJECT,
+            "Ljava/lang/String;",
+            "Z",
+            "Landroid/widget/CheckBox;",
+            "instantiateItem",
+            "getSystemService",
+            "inflate",
+            "addView",
+            "layout_inflater",
+            "findViewById",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = b.len() as u32;
+            put(&mut b, 1468 + 4 * i, at);
+            if i < 6 {
+                put(&mut b, 1560 + 4 * i, 17 + i as u32);
+            }
+            b.push(s.len() as u8);
+            b.extend(s.bytes());
+            b.push(0);
+        }
+        // Keep descriptor lookup for the original class definitions intact.
+        put(&mut b, 1552, 21); // Z
+        put(&mut b, 1576, 11); // I
+        put(&mut b, 1640, 14); // getCount()I
+        for (i, (owner, name, ret, params)) in [
+            (5, 23, 3, &[11u16, 14][..]),
+            (4, 24, 3, &[13]),
+            (10, 25, 12, &[14, 11, 8]),
+            (11, 26, 6, &[12]),
+            (4, 28, 12, &[14]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let list = 1860 + 12 * i;
+            put(&mut b, 1664 + 12 * i, ret);
+            put(&mut b, 1668 + 12 * i, list as u32);
+            put(&mut b, list, params.len() as u32);
+            for (j, v) in params.iter().enumerate() {
+                b[list + 4 + j * 2..list + 6 + j * 2].copy_from_slice(&v.to_le_bytes());
+            }
+            put(&mut b, 1816 + i * 8, owner | ((5 + i as u32) << 16));
+            put(&mut b, 1820 + i * 8, name);
+        }
+        put(&mut b, 1744, 5 | (10 << 16));
+        put(&mut b, 1748, 27);
+        put(&mut b, 316, 1920);
+        b.copy_within(372..388, 1920);
+        b.copy_within(1926..1936, 1928);
+        b[1921] = 2;
+        b[1923] = 2;
+        b[1926..1928].copy_from_slice(&[3, 2]);
+        b[1938..1942].copy_from_slice(&[2, 1, 0xd0, 15]); // method 7, code at 2000
+        let words: [u16; 29] = [
+            0x2054, 0, 0x11a, 27, 0x206e, 8, 0x10, 0xc, 0x1f, 10, 0x205b, 3, 0x2154, 0, 0x1071, 6,
+            1, 0x10c, 0x444, 0x401, 0x112, 0x406e, 9, 0x1340, 0x40c, 0x206e, 10, 0x43, 0x411,
+        ];
+        put(&mut b, 2000, 0x30005);
+        put(&mut b, 2004, 4);
+        put(&mut b, 2012, words.len() as u32);
+        for (i, w) in words.iter().enumerate() {
+            b[2016 + 2 * i..2018 + 2 * i].copy_from_slice(&w.to_le_bytes());
+        }
+        b
+    }
+
+    fn first_fixture(bytes: Vec<u8>) -> (App, [Dex; 1], ZipArchive<File>) {
+        let (mut app, dexes, adapter) = pager_fixture(bytes);
+        app.exec(
+            &dexes,
+            ENTRY,
+            "bind()V",
+            &[Reg::Pending(7), adapter],
+            0,
+            &mut 64,
+            None,
+        )
+        .unwrap();
+        let Reg::IntArray(ids) = &app.objects[&2] else {
+            panic!()
+        };
+        ids.borrow_mut()[0] = 0x7f010000;
+        let path = archive(&dexes[0]);
+        let z = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        (app, dexes, z)
+    }
+
+    #[test]
+    fn pager_first_executes_adapter_and_attaches_xml() {
+        let (mut app, dexes, mut z) = first_fixture(pager_first_dex());
+        let pager = app.pending_root.take().unwrap();
+        app.pending_root = Some(Node {
+            name: "FrameLayout".into(),
+            attrs: HashMap::new(),
+            children: vec![pager],
+        });
+        app.first_page(&dexes, &mut z).expect("instantiateItem");
+        let root = app.pending_root.as_ref().unwrap();
+        assert_eq!(root.children.len(), 1);
+        let children = &root.children[0].children;
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].name, "TextView");
+        assert_eq!(children[0].attrs["text"], Value::Text("Destination".into()));
+    }
+
+    #[test]
+    fn pager_first_checks_activity_lookup_after_add() {
+        // Optional check box: the adapter must take its null branch only if
+        // neither the activity nor the attached page contains the requested ID.
+        for id in [99, 7] {
+            let mut b = pager_first_dex();
+            let tail: [u16; 14] = [
+                0x2354, 0, 0x13, id, 0x206e, 11, 3, 0x30c, 0x31f, 15, 0x338, 3, 0xff, 0x411,
+            ];
+            put(&mut b, 2012, 28 + tail.len() as u32);
+            for (i, w) in tail.iter().enumerate() {
+                b[2072 + 2 * i..2074 + 2 * i].copy_from_slice(&w.to_le_bytes());
+            }
+            let (mut app, dexes, mut z) = first_fixture(b);
+            assert_eq!(app.first_page(&dexes, &mut z).is_some(), id == 99);
+        }
+    }
+
+    #[test]
+    fn pager_first_rejects_invalid_page_contracts() {
+        for (pc, word) in [
+            (3, 26),      // wrong service
+            (9, 11),      // invalid cast
+            (11, 0),      // mismatched inflater field
+            (20, 0x1112), // attachToRoot=true
+            (23, 0x1240), // wrong inflate parent
+            (25, 0x411),  // no addView
+            (27, 0x42),   // wrong addView receiver
+            (27, 0x23),   // not the page
+            (28, 0x311),  // returns container
+            (28, 0x40f),  // wrong return opcode
+            (28, 0xff),   // unsupported after addView
+        ] {
+            let mut b = pager_first_dex();
+            b[2016 + 2 * pc..2018 + 2 * pc].copy_from_slice(&u16::to_le_bytes(word));
+            let (mut app, dexes, mut z) = first_fixture(b);
+            assert!(app.first_page(&dexes, &mut z).is_none(), "pc={pc}");
+            assert!(app.pending_root.unwrap().children.is_empty());
+        }
+    }
+
+    #[test]
+    fn pager_first_requires_resolved_method_layout_and_unique_target() {
+        for case in 0..5 {
+            let mut b = pager_first_dex();
+            if case == 0 {
+                b[1939] = 9;
+            } // static instantiateItem
+            let (mut app, dexes, mut z) = first_fixture(b);
+            let root = app.pending_root.as_mut().unwrap();
+            match case {
+                1 => app.pager.as_mut().unwrap().count = 0,
+                2 => root.name = "custom.ViewPager".into(),
+                3 => {
+                    *root = Node {
+                        name: "FrameLayout".into(),
+                        attrs: HashMap::new(),
+                        children: vec![root.clone(), root.clone()],
+                    }
+                }
+                4 => {
+                    let Reg::IntArray(ids) = &app.objects[&2] else {
+                        panic!()
+                    };
+                    ids.borrow_mut()[0] = 123;
+                }
+                _ => {}
+            }
+            assert!(app.first_page(&dexes, &mut z).is_none(), "case={case}");
+        }
+    }
+
     fn pager_bind_dex() -> Vec<u8> {
         let mut b = pager_ctor_dex();
         b.resize(1200, 0);
