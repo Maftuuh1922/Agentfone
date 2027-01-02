@@ -1145,6 +1145,7 @@ impl App {
                 0x1f => {
                     let want = d.ty(word()?)?;
                     match r.get(a)? {
+                        Reg::Nil if want.starts_with(['L', '[']) => {}
                         Reg::Text(_) if want == "Ljava/lang/String;" => {}
                         Reg::Object(obj)
                             if obj.try_borrow().ok().is_some_and(|obj| {
@@ -1525,6 +1526,11 @@ impl App {
                      (0x71,"Landroid/preference/PreferenceManager;","getDefaultSharedPreferences(Landroid/content/Context;)Landroid/content/SharedPreferences;",1,Reg::This,_,_)=>{result=Some(Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(Object{class:"Landroid/content/SharedPreferences;".into(),fields:HashMap::new()}))));continue},
                      (0x72,"Landroid/content/SharedPreferences;","getBoolean(Ljava/lang/String;Z)Z",3,Reg::Object(_),Reg::Text(_),Reg::Int(default))=>{result=Some(Reg::Int(default));continue},
                      (0x72,"Landroid/content/SharedPreferences;","getInt(Ljava/lang/String;I)I",3,Reg::Object(_),Reg::Text(_),Reg::Int(default))=>{result=Some(Reg::Int(default));continue},
+                     (0x72,"Landroid/content/SharedPreferences;","getLong(Ljava/lang/String;J)J",4,Reg::Object(prefs),Reg::Text(_),Reg::Wide(default))
+                        if prefs.try_borrow().ok()?.class == owner && args >> 12 == ((args >> 8) & 15) + 1 && args >> 12 < n => {
+                            result = Some(Reg::Wide(default));
+                            continue
+                        },
                      (0x72,"Landroid/content/SharedPreferences;","getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",3,Reg::Object(_),Reg::Text(_),Reg::Text(default))=>{result=Some(Reg::Text(default.clone()));continue},
                      (0x72,"Landroid/content/SharedPreferences;","getString(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",3,Reg::Object(_),Reg::Text(_),Reg::Nil)=>{result=Some(Reg::Nil);continue},
                      (0x6e,o,"setTheme(I)V",2,Reg::This,Reg::Int(_),_) if o==self.owner||o==self.parent||o==ACT||o==COMPAT||o==ANDROIDX=>{continue},
@@ -1628,8 +1634,14 @@ impl App {
                         {
                             self.layout = Some(id as u32)
                         }
+                        (0x6e, o, "findViewById", "I", OBJECT, Reg::This, Reg::Int(0))
+                            if o == self.owner =>
+                        {
+                            // A failed resource lookup returns zero, not a widget ID.
+                            result = Some(Reg::Nil)
+                        }
                         (0x6e, o, "findViewById", "I", OBJECT, Reg::This, Reg::Int(id))
-                            if o == self.owner && id != 0 =>
+                            if o == self.owner =>
                         {
                             result = Some(Reg::View(
                                 self.widgets.iter().position(|w| w.id == id as u32)?,
@@ -3139,6 +3151,79 @@ mod static_encoding {
 
     const OWNER: &str = "Ltest/Main;";
 
+    // Synthetic method reference: SharedPreferences.getLong(String, long): long.
+    fn pref_long(default: Reg, invoke: u16, registers: u16) -> Option<Reg> {
+        let prefs = "Landroid/content/SharedPreferences;";
+        let strings = ["J", ACT, prefs, "Ljava/lang/String;", OWNER, "getLong"];
+        let mut bytes = vec![0u8; 236];
+        for (at, value) in [
+            (56, 6u32),
+            (60, 112), // strings
+            (64, 5),
+            (68, 136), // types
+            (72, 1),
+            (76, 156),
+            (164, 176), // proto returning type 0
+            (88, 1),
+            (92, 168),
+            (168, 2),
+            (172, 5), // method
+            (176, 2),
+            (180, 3), // parameter types 3, 0
+            (96, 1),
+            (100, 184),
+            (184, 4),
+            (192, 1),
+            (208, 216), // class
+            (220, 4 | (4 << 16)),
+            (224, 4),
+            (232, 5), // code header
+        ] {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for word in [invoke, 0, registers, 0x000b, 0x0010] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        for (i, text) in strings.iter().enumerate() {
+            let at = 112 + 4 * i;
+            let offset = bytes.len() as u32;
+            bytes[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+            if i < 5 {
+                bytes[136 + 4 * i] = i as u8;
+            }
+            bytes.push(text.len() as u8);
+            bytes.extend_from_slice(text.as_bytes());
+            bytes.push(0);
+        }
+        let dexes = [Dex(crate::Storage::Heap(bytes))];
+        let mut app = App::load(&dexes, OWNER.into())?;
+        let desc = "read(Landroid/content/SharedPreferences;Ljava/lang/String;J)J";
+        app.code.insert((OWNER.into(), desc.into()), 220);
+        let args = [
+            radio_object(prefs, HashMap::new()),
+            Reg::Text("key".into()),
+            default,
+            Reg::Nil,
+        ];
+        app.exec(&dexes, OWNER, desc, &args, 0, &mut 10, None)
+    }
+
+    #[test]
+    fn pref_long_preserves_wide_default() {
+        for value in [0x00dc_6acf_ac00, i64::MIN, -1, i64::MAX] {
+            assert!(
+                matches!(pref_long(Reg::Wide(value), 0x4072, 0x3210), Some(Reg::Wide(v)) if v == value)
+            );
+        }
+    }
+
+    #[test]
+    fn pref_long_rejects_invalid_arguments() {
+        assert!(pref_long(Reg::Int(1), 0x4072, 0x3210).is_none());
+        assert!(pref_long(Reg::Wide(1), 0x3072, 0x0210).is_none());
+        assert!(pref_long(Reg::Wide(1), 0x4072, 0x1210).is_none());
+    }
+
     #[test]
     fn const_wide_high16() {
         assert!(matches!(
@@ -3226,6 +3311,78 @@ mod static_encoding {
         assert!(decode(3, "…\0".as_bytes()).is_none());
         assert!(decode(3, b"a\0b\0").is_none());
         assert!(decode(1, b"a").is_none());
+    }
+
+    #[test]
+    fn find_view_zero_returns_null_before_inflation() {
+        // Synthetic Activity with a single method reference: findViewById(I)View.
+        let mut bytes = vec![0u8; 246];
+        for (at, value) in [
+            (56, 5u32),
+            (60, 112),
+            (64, 4),
+            (68, 136),
+            (72, 1),
+            (76, 156),
+            (88, 1),
+            (92, 168),
+            (96, 1),
+            (100, 176),
+            (160, 2),
+            (164, 208),
+            (168, 3),
+            (172, 4),
+            (176, 3),
+            (184, 1),
+            (200, 216),
+            (208, 1),
+        ] {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (i, s) in ["I", ACT, OBJECT, OWNER, "findViewById"].iter().enumerate() {
+            let at = 112 + 4 * i;
+            let offset = bytes.len() as u32;
+            bytes[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+            if i < 4 {
+                bytes[136 + 4 * i] = i as u8;
+            }
+            bytes.push(s.len() as u8);
+            bytes.extend_from_slice(s.as_bytes());
+            bytes.push(0);
+        }
+        let words = [0x206eu16, 0, 0x10, 0x0c, 0x11];
+        bytes[220] = 2;
+        bytes[222] = 2;
+        bytes[224] = 2;
+        bytes[232] = words.len() as u8;
+        for (slot, word) in bytes[236..246].as_chunks_mut::<2>().0.iter_mut().zip(words) {
+            slot.copy_from_slice(&word.to_le_bytes());
+        }
+        let dexes = [Dex(crate::Storage::Heap(bytes))];
+        let mut app = App::load(&dexes, OWNER.into()).unwrap();
+        app.layout = Some(1);
+        let desc = "lookup(I)Landroid/view/View;";
+        app.code.insert((OWNER.into(), desc.into()), 220);
+        let mut lookup = |id| {
+            app.exec(
+                &dexes,
+                OWNER,
+                desc,
+                &[Reg::This, Reg::Int(id)],
+                0,
+                &mut 10,
+                None,
+            )
+        };
+        assert!(matches!(lookup(7), Some(Reg::Pending(7))));
+        assert!(matches!(lookup(0), Some(Reg::Nil)));
+    }
+
+    #[test]
+    fn check_cast_accepts_null_only_for_reference_types() {
+        let cast = |target| execute_getter(ACT, &[], &[0x1054, 0, 0x1f, target, 0x11]);
+        assert!(cast(2).is_none()); // long
+        assert!(matches!(cast(3), Some(Reg::Nil))); // Activity
     }
 
     #[test]
