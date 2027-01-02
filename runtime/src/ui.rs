@@ -1115,6 +1115,32 @@ impl App {
                 0x22 => *r.get_mut(a)? = Reg::New(d.ty(word()?)?.into()),
                 0x5b => {
                     let key = word()?;
+                    // const/4 zero denotes null in a reference context only.
+                    if let Reg::Int(value) = r.get(lo)? {
+                        let field = d.row(80, 8, key)?;
+                        let owner = d.ty(d.u16(field)?)?;
+                        if *value != 0 || !d.ty(d.u16(field + 2)?)?.starts_with(['L', '[']) {
+                            return None;
+                        }
+                        match r.get(hi)? {
+                            Reg::This if class == self.owner && owner == self.owner => {
+                                self.instance_ids.binary_search(&key).ok()?;
+                                self.collections.remove(&key);
+                                self.objects.remove(&key);
+                                self.refs.remove(&key);
+                            }
+                            Reg::Object(obj) => {
+                                let mut obj = obj.try_borrow_mut().ok()?;
+                                if obj.class != owner {
+                                    return None;
+                                }
+                                declared_instance(d, owner, key)?;
+                                obj.fields.insert(key, Reg::Nil);
+                            }
+                            _ => return None,
+                        }
+                        continue;
+                    }
                     if let Reg::Object(obj) = r.get(hi)? {
                         obj.try_borrow_mut()
                             .ok()?
@@ -1274,6 +1300,18 @@ impl App {
                             self.fields.insert(key, bits);
                         }
                         continue;
+                    }
+                    if kind == "I" && op == 0x59 {
+                        if let Reg::Object(obj) = r.get(hi)? {
+                            let Reg::Int(v) = r.get(lo)? else { return None };
+                            let mut obj = obj.try_borrow_mut().ok()?;
+                            if obj.class != d.ty(d.u16(f)?)? {
+                                return None;
+                            }
+                            declared_instance(d, &obj.class, key)?;
+                            obj.fields.insert(key, Reg::Int(*v));
+                            continue;
+                        }
                     }
                     if matches!(kind, "I" | "Z") {
                         if let Reg::Object(obj) = r.get(hi)? {
@@ -2148,7 +2186,14 @@ impl Session {
             }
             let target = intent.target.clone()?;
             let watch = self.app.watch.clone();
-            let (app, images) = create(&self.dexes, target, intent, &mut self.archive, watch)?;
+            let (app, images) = create(
+                &self.dexes,
+                target,
+                intent,
+                &mut self.archive,
+                watch,
+                req == i32::MIN,
+            )?;
             self.caller = Some((
                 std::mem::replace(&mut self.app, app),
                 std::mem::replace(&mut self.images, images),
@@ -2522,6 +2567,32 @@ fn framework_static(class: &str, name: &str) -> Option<Reg> {
     };
     Some(Reg::Text(text.into()))
 }
+// Field indices are local to the defining DEX. Do not infer an instance
+// declaration from the field_id table (which includes static references).
+fn declared_instance(d: &Dex, owner: &str, key: usize) -> Option<()> {
+    let mut p = d.u32(d.definition(owner)? + 24)?;
+    if p == 0 {
+        return None;
+    }
+    let statics = d.leb(&mut p)?;
+    let instances = d.leb(&mut p)?;
+    d.leb(&mut p)?;
+    d.leb(&mut p)?;
+    for _ in 0..statics {
+        d.leb(&mut p)?;
+        d.leb(&mut p)?;
+    }
+    let mut id = 0usize;
+    for _ in 0..instances {
+        id = id.checked_add(d.leb(&mut p)?)?;
+        let flags = d.leb(&mut p)?;
+        if id >= key {
+            return (id == key && flags & 8 == 0).then_some(());
+        }
+    }
+    None
+}
+
 fn radio_object(class: &str, fields: HashMap<usize, Reg>) -> Reg {
     Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(Object {
         class: class.into(),
@@ -2941,6 +3012,7 @@ fn create(
     incoming: Intent,
     z: &mut ZipArchive<File>,
     watch: watch::Watch,
+    allow_redirect: bool,
 ) -> Option<(App, Images)> {
     let mut app = App::load(dexes, owner)?;
     app.watch = watch;
@@ -2959,20 +3031,52 @@ fn create(
                 )
         });
     }
-    if app.code_for(dexes, "<clinit>", "").is_some() {
-        // A failed static initializer still leaves the activity able to inflate.
-        let _ = app.run(dexes, "<clinit>", "", Reg::Nil, (0, &mut 4096), None);
+    // A finished layoutless Activity has no frame to keep on the back stack.
+    // Bound even acyclic chains; each hop gets fresh interpreter fuel.
+    const MAX_REDIRECTS: usize = 8;
+    let mut redirects = 0;
+    loop {
+        let initialized = app.code_for(dexes, "<clinit>", "").is_none()
+            || app
+                .run(dexes, "<clinit>", "", Reg::Nil, (0, &mut 4096), None)
+                .is_some();
+        app.run(dexes, "<init>", "", Reg::Nil, (0, &mut 4096), None)?;
+        let created = app.run(
+            dexes,
+            "onCreate",
+            BUNDLE,
+            Reg::Bundle,
+            (0, &mut 4096),
+            Some(z),
+        );
+        // Preserve partial inflation for ordinary screens only, never for a redirect.
+        if redirects == 0 && app.layout.is_some() {
+            break;
+        }
+        created?;
+        if !initialized {
+            return None;
+        }
+        if app.layout.is_some() {
+            if app.finished || app.launch.is_some() {
+                return None;
+            }
+            break;
+        }
+        if !allow_redirect || !app.finished || redirects == MAX_REDIRECTS {
+            return None;
+        }
+        let (intent, i32::MIN) = app.launch.take()? else {
+            return None;
+        };
+        let mut next = App::load(dexes, intent.target.clone()?)?;
+        next.incoming = intent;
+        next.watch = app.watch;
+        next.internet = app.internet;
+        next.location = app.location;
+        app = next;
+        redirects += 1;
     }
-    app.run(dexes, "<init>", "", Reg::Nil, (0, &mut 4096), None)?;
-    app.run(
-        dexes,
-        "onCreate",
-        BUNDLE,
-        Reg::Bundle,
-        (0, &mut 4096),
-        Some(z),
-    )
-    .or_else(|| app.layout.map(|_| ()))?;
 
     let res = Resources::parse(&entry(z, "resources.arsc")?)?;
     let path = res.string(app.layout?)?;
@@ -3165,7 +3269,7 @@ fn open_with(
     #[cfg(feature = "heap-profile")]
     crate::heap_phase("apk-dex");
     let owner = launch(resources::xml(&entry(&mut z, "AndroidManifest.xml")?)?)?;
-    let (app, images) = create(&dexes, owner, Intent::default(), &mut z, watch)?;
+    let (app, images) = create(&dexes, owner, Intent::default(), &mut z, watch, true)?;
     let mut s = Session {
         archive: z,
         caller: None,
@@ -3241,6 +3345,320 @@ fn compact_activity_index() {
     }
     let (a, b) = app.methods.first().unwrap();
     assert!(pair_size(a, b) <= 2 * std::mem::size_of::<usize>());
+}
+
+#[cfg(test)]
+mod trampoline_tests {
+    use super::*;
+
+    const ENTRY: &str = "Ltest/Entry;";
+    const PAGE: &str = "Ltest/Page;";
+    fn put(b: &mut [u8], i: usize, v: u32) {
+        b[i..i + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    // Minimal interpreter fixture: two Activity classes with separate onCreate bodies.
+    fn dex(entry: &[u16], page: &[u16]) -> Dex {
+        let strings = [
+            "I",
+            ACT,
+            "Landroid/content/Context;",
+            "Landroid/content/Intent;",
+            BUNDLE,
+            "Ljava/lang/Class;",
+            ENTRY,
+            PAGE,
+            "V",
+            "<init>",
+            "onCreate",
+            "startActivity",
+            "finish",
+            "setContentView",
+        ];
+        let mut b = vec![0; 512];
+        for (i, v) in [
+            (56, 14),
+            (60, 112),
+            (64, 9),
+            (68, 168),
+            (72, 5),
+            (76, 204),
+            (88, 10),
+            (92, 304),
+            (96, 2),
+            (100, 384),
+        ] {
+            put(&mut b, i, v);
+        }
+        for (i, s) in strings.iter().enumerate() {
+            let pos = b.len() as u32;
+            put(&mut b, 112 + 4 * i, pos);
+            if i < 9 {
+                put(&mut b, 168 + 4 * i, i as u32);
+            }
+            b.push(s.len() as u8);
+            b.extend(s.bytes());
+            b.push(0);
+        }
+        for (i, params) in [vec![], vec![4], vec![2, 5], vec![3], vec![0]]
+            .iter()
+            .enumerate()
+        {
+            put(&mut b, 208 + 12 * i, 8);
+            if !params.is_empty() {
+                let pos = 264 + 8 * i;
+                put(&mut b, 212 + 12 * i, pos as u32);
+                put(&mut b, pos, params.len() as u32);
+                b[pos + 4..pos + 4 + 2 * params.len()]
+                    .chunks_mut(2)
+                    .zip(params)
+                    .for_each(|(dst, &ty)| dst[0] = ty);
+            }
+        }
+        // owner type, prototype, name
+        for (i, (ty, proto, name)) in [
+            (6, 0, 9),
+            (6, 1, 10),
+            (7, 0, 9),
+            (7, 1, 10),
+            (1, 1, 10),
+            (3, 2, 9),
+            (6, 3, 11),
+            (6, 0, 12),
+            (7, 4, 13),
+            (1, 0, 9),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            put(&mut b, 304 + 8 * i, ty | (proto << 16));
+            put(&mut b, 308 + 8 * i, name);
+        }
+        for (i, body) in [entry, page].into_iter().enumerate() {
+            let c = 384 + 32 * i;
+            put(&mut b, c, 6 + i as u32);
+            put(&mut b, c + 8, 1);
+            put(&mut b, c + 24, (448 + 16 * i) as u32);
+            let mut data = vec![0, 0, 1, 1];
+            for (j, words) in [&[0x1070, 9, 0, 0xe][..], body].into_iter().enumerate() {
+                let at = b.len();
+                data.extend([(2 * i + j) as u8, 1, at as u8 | 128, (at >> 7) as u8]);
+                b.resize(at + 16, 0);
+                put(&mut b, at, if j == 0 { 0x10001 } else { 0x20004 });
+                put(&mut b, at + 12, words.len() as u32);
+                for w in words {
+                    b.extend(w.to_le_bytes());
+                }
+            }
+            b[448 + 16 * i..448 + 16 * i + data.len()].copy_from_slice(&data);
+        }
+        b[..8].copy_from_slice(b"dex\n038\0");
+        let len = b.len();
+        put(&mut b, 32, len as u32);
+        Dex(crate::Storage::Heap(b))
+    }
+    fn chunk(kind: u16, h: usize, body: &[u8]) -> Vec<u8> {
+        let mut b = vec![0; h];
+        b.extend(body);
+        put(&mut b, 0, kind as u32 | ((h as u32) << 16));
+        put(&mut b, 4, (h + body.len()) as u32);
+        b
+    }
+    fn pool(strings: &[&str]) -> Vec<u8> {
+        let start = 4 * strings.len();
+        let mut b = vec![0; start];
+        for (i, s) in strings.iter().enumerate() {
+            let off = b.len() - start;
+            put(&mut b, 4 * i, off as u32);
+            b.extend([s.len() as u8; 2]);
+            b.extend(s.bytes());
+            b.push(0);
+        }
+        let mut p = chunk(1, 28, &b);
+        put(&mut p, 8, strings.len() as u32);
+        put(&mut p, 16, 256);
+        put(&mut p, 20, (28 + start) as u32);
+        p
+    }
+    fn element(name: u32, attrs: &[(u32, u32)], children: &[u8]) -> Vec<u8> {
+        let mut e = vec![0; 20 + 20 * attrs.len()];
+        put(&mut e, 4, name);
+        put(&mut e, 8, 20 | (20 << 16));
+        put(&mut e, 12, attrs.len() as u32);
+        for (i, &(key, value)) in attrs.iter().enumerate() {
+            put(&mut e, 24 + 20 * i, key);
+            put(&mut e, 32 + 20 * i, 8 | (3 << 24));
+            put(&mut e, 36 + 20 * i, value);
+        }
+        [
+            chunk(0x102, 16, &e),
+            children.to_vec(),
+            chunk(0x103, 16, &e[..8]),
+        ]
+        .concat()
+    }
+    fn archive(d: &Dex) -> std::path::PathBuf {
+        let mut ty = chunk(
+            0x201,
+            28,
+            &[0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 3, 0, 0, 0, 0],
+        );
+        for (i, v) in [(8, 1), (12, 1), (16, 32), (20, 8)] {
+            put(&mut ty, i, v);
+        }
+        let mut pkg = chunk(0x200, 288, &ty);
+        put(&mut pkg, 8, 127);
+        let mut table = chunk(2, 12, &[pool(&["page.xml"]), pkg].concat());
+        put(&mut table, 8, 1);
+        let layout = chunk(
+            3,
+            8,
+            &[
+                pool(&["TextView", "text", "Destination"]),
+                element(0, &[(1, 2)], &[]),
+            ]
+            .concat(),
+        );
+        let filter = element(
+            6,
+            &[],
+            &[element(7, &[(4, 8)], &[]), element(9, &[(4, 10)], &[])].concat(),
+        );
+        let application = element(
+            2,
+            &[],
+            &[element(3, &[(4, 5)], &filter), element(3, &[(4, 11)], &[])].concat(),
+        );
+        let manifest = chunk(
+            3,
+            8,
+            &[
+                pool(&[
+                    "manifest",
+                    "package",
+                    "application",
+                    "activity",
+                    "name",
+                    "Entry",
+                    "intent-filter",
+                    "action",
+                    "android.intent.action.MAIN",
+                    "category",
+                    "android.intent.category.LAUNCHER",
+                    "Page",
+                    "test",
+                ]),
+                element(0, &[(1, 12)], &application),
+            ]
+            .concat(),
+        );
+        let path = std::env::temp_dir().join(format!(
+            "launch-{}-{:?}.zip",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let f = File::options()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+
+        let mut zip = zip::ZipWriter::new(f);
+        for (name, bytes) in [
+            ("AndroidManifest.xml", &manifest[..]),
+            ("resources.arsc", &table),
+            ("page.xml", &layout),
+            ("classes.dex", &d.0),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    }
+    // super.onCreate; new Intent(this, Page.class); startActivity; finish; return
+    const FORWARD: &[u16] = &[
+        0x206f, 4, 0x32, 0x22, 3, 0x11c, 7, 0x3070, 5, 0x120, 0x206e, 6, 2, 0x106e, 7, 2, 0xe,
+    ];
+    const CONTENT: &[u16] = &[0x206f, 4, 0x32, 0x14, 0, 0x7f01, 0x206e, 8, 2, 0xe];
+    fn start(entry: &[u16], page: &[u16]) -> Option<(App, Images)> {
+        let path = archive(&dex(entry, page));
+        let mut z = package(&path).unwrap();
+        let dexes = load_dexes(&mut z).unwrap();
+        std::fs::remove_file(path).unwrap();
+        create(
+            &dexes,
+            ENTRY.into(),
+            Intent::default(),
+            &mut z,
+            watch::Watch::off(),
+            true,
+        )
+    }
+    #[test]
+    fn layoutless_launcher_draws_destination() {
+        let (app, images) = start(FORWARD, CONTENT).unwrap();
+        assert_eq!(app.owner, PAGE);
+        assert_eq!(app.incoming.target.as_deref(), Some(PAGE));
+        assert!(!app.finished && app.launch.is_none());
+        assert_eq!(app.widgets[0].text, "Destination");
+        let mut frame = Frame::new().unwrap();
+        frame.draw(&app.widgets, &app.scrolls, &images).unwrap();
+        assert!(frame.pixels.windows(2).any(|w| w[0] != w[1]));
+    }
+
+    #[test]
+    fn rejects_incomplete_redirects() {
+        assert!(start(&[0x206f, 4, 0x32, 0xe], CONTENT).is_none());
+        assert!(start(&[0x106e, 7, 2, 0xe], CONTENT).is_none());
+        assert!(start(&[&FORWARD[..13], &[0xe]].concat(), CONTENT).is_none());
+        let mut unknown = FORWARD.to_vec();
+        unknown[6] = 5;
+        assert!(start(&unknown, CONTENT).is_none());
+    }
+    #[test]
+    fn bounds_layoutless_cycle() {
+        let mut cycle = FORWARD.to_vec();
+        cycle[6] = 6;
+        assert!(start(&cycle, CONTENT).is_none());
+    }
+    #[test]
+    fn rejects_failed_on_create_even_after_finish_or_set_content() {
+        assert!(start(&FORWARD[..FORWARD.len() - 1], CONTENT).is_none());
+        assert!(start(FORWARD, &CONTENT[..CONTENT.len() - 1]).is_none());
+    }
+    #[test]
+    #[ignore = "requires local API 37 FRAMEWORK"]
+    fn result_request_cannot_follow_splash() {
+        let jar = std::path::PathBuf::from(std::env::var_os("FRAMEWORK").unwrap());
+        let getter = Rc::new(platform(&jar).unwrap());
+        let path = archive(&dex(FORWARD, CONTENT));
+        let mut session = open(getter, &path, false).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let intent = Intent {
+            target: Some(ENTRY.into()),
+            ..Intent::default()
+        };
+        session.app.launch = Some((intent, 42));
+        assert!(session.settle().is_none());
+        assert!(session.caller.is_none());
+        assert_eq!(session.app.owner, PAGE);
+    }
+    #[test]
+    #[ignore = "requires local API 37 FRAMEWORK"]
+    fn no_splash_caller_on_back() {
+        let jar = std::path::PathBuf::from(std::env::var_os("FRAMEWORK").unwrap());
+        let getter = Rc::new(platform(&jar).unwrap());
+        let path = archive(&dex(FORWARD, CONTENT));
+        let session = open(getter, &path, false);
+        std::fs::remove_file(path).unwrap();
+        let mut session = session.unwrap();
+        assert_eq!(session.app.owner, PAGE);
+        assert!(session.frame.pixels.windows(2).any(|w| w[0] != w[1]));
+        assert!(session.caller.is_none());
+        assert!(matches!(session.back(), Some(Back::Home)));
+    }
 }
 
 #[cfg(test)]
@@ -3363,6 +3781,39 @@ mod static_encoding {
             for len in 1..width {
                 assert!(execute_getter("J", &[0], &words[..len]).is_none());
             }
+        }
+    }
+
+    #[test]
+    fn object_instance_int_fields() {
+        let obj = radio_object(OWNER, HashMap::new());
+        let get = [0x1052, 0, 0x0f];
+        let put = [0x7012, 0x1059, 0, 0x0e];
+        let run = |words: &[u16]| execute_field("I", &[], words, Some(obj.clone()));
+        assert!(matches!(run(&get), Some(Reg::Int(0))));
+        assert!(run(&put).is_some());
+        assert!(matches!(run(&get), Some(Reg::Int(7))));
+        assert!(execute_field("Z", &[], &put, Some(obj.clone())).is_none());
+        let other = radio_object(OWNER, HashMap::new());
+        assert!(matches!(
+            execute_field("I", &[], &get, Some(other)),
+            Some(Reg::Int(0))
+        ));
+        assert!(run(&[0x0012, 0x1059, 0, 0x0e]).is_some());
+        assert!(matches!(run(&get), Some(Reg::Int(0))));
+        assert!(run(&[0x1059, 0, 0x0e]).is_none());
+        assert!(run(&[0x1012, 0x105c, 0, 0x0e]).is_none());
+        assert!(execute_field("I", &[], &put, Some(radio_object(ACT, HashMap::new()))).is_none());
+    }
+
+    #[test]
+    fn instance_reference_zero_is_null() {
+        let ops = [0x0012, 0x105b, 0, 0x1054, 0, 0x11];
+        for receiver in [Reg::This, radio_object(OWNER, HashMap::new())] {
+            let run = |ty, words: &[u16]| execute_field(ty, &[], words, Some(receiver.clone()));
+            assert!(matches!(run(ACT, &ops), Some(Reg::Nil)));
+            assert!(run("I", &ops).is_none());
+            assert!(run(ACT, &[0x1012, 0x105b, 0, 0x0e]).is_none());
         }
     }
 
@@ -3713,7 +4164,12 @@ mod static_encoding {
     }
 
     fn execute_getter(ty: &str, values: &[u8], words: &[u16]) -> Option<Reg> {
-        let types = ["D", "F", "J", ACT, "Ljava/lang/Class;", OWNER];
+        execute_field(ty, values, words, None)
+    }
+
+    fn execute_field(ty: &str, values: &[u8], words: &[u16], receiver: Option<Reg>) -> Option<Reg> {
+        let scalar = if matches!(ty, "I" | "Z") { ty } else { "D" };
+        let types = [scalar, "F", "J", ACT, "Ljava/lang/Class;", OWNER];
         let mut bytes = vec![0u8; 200];
         for (at, value) in [
             (56, 6u32),
@@ -3743,7 +4199,10 @@ mod static_encoding {
         let data = bytes.len() as u32;
         bytes[192..196].copy_from_slice(&data.to_le_bytes());
         let wide_instance = words.contains(&0x205a) || words.contains(&0x2053);
-        let instance = wide_instance || words.first() == Some(&0x1054) || words.contains(&0x1059);
+        let instance = receiver.is_some()
+            || wide_instance
+            || words.first() == Some(&0x1054)
+            || words.contains(&0x1059);
         if instance {
             bytes.extend_from_slice(&[0, 1, 0, 0, 0, 1]);
         } else {
@@ -3764,9 +4223,14 @@ mod static_encoding {
         bytes.extend_from_slice(values);
         let dexes = [Dex(crate::Storage::Heap(bytes))];
         let mut app = App::load(&dexes, OWNER.into())?;
-        let desc = format!("get(){ty}");
+        let desc = if words.last() == Some(&0x0e) {
+            "<init>()V".to_owned()
+        } else {
+            format!("get(){ty}")
+        };
         app.code.insert((OWNER.into(), desc.clone()), code);
-        let args: &[Reg] = if instance { &[Reg::This] } else { &[] };
+        let input = [receiver.unwrap_or(Reg::This)];
+        let args: &[Reg] = if instance { &input } else { &[] };
         app.exec(&dexes, OWNER, &desc, args, 0, &mut 10, None)
     }
 
