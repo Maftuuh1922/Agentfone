@@ -217,14 +217,14 @@ jobs:
             -framework QuartzCore -framework Cocoa -framework Virtualization \
             -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip \
             native/lineage24/enforcing/devfix/preview.m "$work/libdrop.a" \
-            -o "$work/GawaiPreview"
+            -o "$work/AgentfonePreview"
           clang -O2 -fobjc-arc -Wall -Wextra -Werror \
             -framework QuartzCore -framework Cocoa -framework Virtualization \
             -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip \
             native/lineage24/enforcing/devfix/test_phone_ui.m "$work/libdrop.a" \
             -o "$work/test-ui"
           "$work/test-ui"
-          "$work/GawaiPreview" --check-host || test "$?" -eq 71
+          "$work/AgentfonePreview" --check-host || test "$?" -eq 71
 
   macos-phone:
     runs-on: macos-latest
@@ -256,15 +256,15 @@ jobs:
             -framework QuartzCore -framework Cocoa -framework Virtualization \
             -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip \
             native/lineage24/enforcing/devfix/preview.m "$work/libdrop.a" \
-            -o "$work/GawaiPreview"
-          lipo -info "$work/GawaiPreview"
+            -o "$work/AgentfonePreview"
+          lipo -info "$work/AgentfonePreview"
           clang -O2 -fobjc-arc -Wall -Wextra -Werror \
             -framework QuartzCore -framework Cocoa -framework Virtualization \
             -framework UniformTypeIdentifiers -framework IOKit -Wl,-dead_strip \
             native/lineage24/enforcing/devfix/test_phone_ui.m "$work/libdrop-arm64.a" \
             -o "$work/test-ui"
           "$work/test-ui"
-          "$work/GawaiPreview" --check-host || test "$?" -eq 71
+          "$work/AgentfonePreview" --check-host || test "$?" -eq 71
           /bin/bash --version | grep -F 'version 3.2'
           if /bin/bash -c 'set -eu; empty=(); printf "%s\n" "${empty[@]}"'; then
             echo "stock /bin/bash did not reject an empty array under set -u" >&2

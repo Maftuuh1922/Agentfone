@@ -60,14 +60,14 @@ static VZVirtualMachine *vm;
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 extern int gw_write_usb(const char *source, const char *destination, const char *monitor);
 static NSURL *gpsAPK(void){
-    return [NSBundle.mainBundle URLForResource:@"Gawai-GPS-Test" withExtension:@"apk"];
+    return [NSBundle.mainBundle URLForResource:@"Agentfone-GPS-Test" withExtension:@"apk"];
 }
 #include "gps_pins.h"
 static BOOL validGPS(NSURL *url){return url && matches(url,gwGPSTestPin());}
-static NSURL *driveAPK(void){return [NSBundle.mainBundle URLForResource:@"Gawai-GPS-Drive" withExtension:@"apk"];}
+static NSURL *driveAPK(void){return [NSBundle.mainBundle URLForResource:@"Agentfone-GPS-Drive" withExtension:@"apk"];}
 static BOOL validDrive(NSURL *url){return url && matches(url,gwGPSDrivePin());}
 static NSURL *monitorAPK(void){
-    return [NSBundle.mainBundle URLForResource:@"Gawai-GPS-Monitor" withExtension:@"apk"];
+    return [NSBundle.mainBundle URLForResource:@"Agentfone-GPS-Monitor" withExtension:@"apk"];
 }
 static BOOL validMonitor(NSURL *url){return url && matches(url,gwGPSMonitorPin());}
 

@@ -1,6 +1,16 @@
 import unittest
 from pathlib import Path
 class Preview(unittest.TestCase):
+    def test_bundle_names(self):
+        build = Path('preview.sh').read_text()
+        self.assertIn('CFBundleExecutable -string AgentfonePreview', build)
+        self.assertIn('bin="$b/Contents/MacOS/AgentfonePreview"', build)
+        self.assertIn('ln -s AgentfonePreview "$b/Contents/MacOS/GawaiPreview"', build)
+        for helper in ('Test', 'Monitor', 'Drive'):
+            name = 'Agentfone-GPS-' + helper
+            self.assertIn('Resources/' + name + '.apk', build)
+            self.assertIn('URLForResource:@"' + name + '"', Path('preview.m').read_text())
+
     def test_isolated(self):
         src=Path('preview.m').read_text()
         for k in ('androidboot.selinux=enforcing','clonefile(', 'c.networkDevices=@[]','c.directorySharingDevices=@[]','VZUSBScreenCoordinatePointingDeviceConfiguration','initWithFileHandleForReading:nil','LOCK_EX|LOCK_NB','NSWindowWillCloseNotification'):

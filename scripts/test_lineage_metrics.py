@@ -27,6 +27,10 @@ class Metrics(unittest.TestCase):
         from lineage_metrics import isolated, PHONE, PHONE_ISO, PHONE_DATA, ISO
         rows=f'1 1 1024 {PHONE}\n2 2 3072 /System/Library/com.apple.Virtualization.VirtualMachine'
         files=[PHONE_ISO, PHONE_DATA]
+        self.assertTrue(PHONE.endswith('/Agentfone Phone.app/Contents/MacOS/AgentfonePreview'))
+        for name in ('AgentfonePreview', 'GawaiPreview'):
+            with self.assertRaises(ValueError):
+                isolated(rows+f'\n3 1 1024 /tmp/{name}',[1,2],files,phone=True)
         self.assertEqual(isolated(rows,[1,2],files,phone=True),(3,4))
         for bad in ([ISO,PHONE_DATA],[PHONE_ISO],[PHONE_DATA],[]):
             with self.assertRaises(ValueError): isolated(rows,[1,2],bad,phone=True)

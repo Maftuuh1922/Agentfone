@@ -57,7 +57,7 @@ ISO = os.path.expanduser('~/Library/Application Support/Gawai/native/lineage24/l
 HELPER = 'com.apple.Virtualization.VirtualMachine'
 
 
-PHONE = os.path.expanduser('~/Applications/Agentfone Phone.app/Contents/MacOS/GawaiPreview')
+PHONE = os.path.expanduser('~/Applications/Agentfone Phone.app/Contents/MacOS/AgentfonePreview')
 PHONE_ROOT = os.path.join(os.path.dirname(ISO), 'preview5')
 PHONE_ISO = os.path.join(PHONE_ROOT, 'phone-vz-v4.iso')
 PHONE_DATA = os.path.join(PHONE_ROOT, 'phone-v1', 'data.img')
@@ -71,7 +71,7 @@ def isolated(text, pids, files, *, phone=False):
             continue
         pid, cpu, rss, path = line.split(None, 3)
         name = os.path.basename(path)
-        if name in (HELPER, 'Gawai24Lab', 'GawaiNative', 'emulator', 'trial', 'GawaiPreview', 'vmware-vmx', 'VirtualBoxVM') or name.startswith('qemu-system-'):
+        if name in (HELPER, 'Gawai24Lab', 'GawaiNative', 'emulator', 'trial', 'AgentfonePreview', 'GawaiPreview', 'vmware-vmx', 'VirtualBoxVM') or name.startswith('qemu-system-'):
             names[int(pid)] = path
             records.append(f'{pid} {cpu} {rss}')
     expected = PHONE if phone else LAB

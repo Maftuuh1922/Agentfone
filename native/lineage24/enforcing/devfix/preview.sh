@@ -80,8 +80,12 @@ PY
 w=$(mktemp -d "$scratch/preview.XXXXXXXX")
 b="$w/Agentfone Phone.app"
 mkdir -p "$b/Contents/MacOS" "$b/Contents/Resources"
-bin="$b/Contents/MacOS/GawaiPreview"
-cp ../../gps/out/Gawai-GPS-Test.apk ../../gps/monitor/out/Gawai-GPS-Monitor.apk ../../gps/drive/out/Gawai-GPS-Drive.apk "$b/Contents/Resources/"
+bin="$b/Contents/MacOS/AgentfonePreview"
+# Older launchers resolve the executable directly instead of reading Info.plist.
+ln -s AgentfonePreview "$b/Contents/MacOS/GawaiPreview"
+cp ../../gps/out/Gawai-GPS-Test.apk "$b/Contents/Resources/Agentfone-GPS-Test.apk"
+cp ../../gps/monitor/out/Gawai-GPS-Monitor.apk "$b/Contents/Resources/Agentfone-GPS-Monitor.apk"
+cp ../../gps/drive/out/Gawai-GPS-Drive.apk "$b/Contents/Resources/Agentfone-GPS-Drive.apk"
 # Never leave arch empty. Stock macOS /bin/bash 3.2 treats "${arch[@]}" as
 # unbound under set -u when the array has no elements.
 host_arch=$(uname -m)
@@ -116,7 +120,7 @@ clang -O2 "${arch[@]}" -fobjc-arc -Wall -Wextra -Werror -framework QuartzCore -f
 p="$b/Contents/Info.plist"
 plutil -create xml1 "$p"
 plutil -insert CFBundleName -string 'Agentfone Phone' "$p"
-plutil -insert CFBundleExecutable -string GawaiPreview "$p"
+plutil -insert CFBundleExecutable -string AgentfonePreview "$p"
 plutil -insert CFBundleIdentifier -string local.gawai.enforcing.phone "$p"
 plutil -insert CFBundleVersion -string 8 "$p"
 plutil -insert CFBundlePackageType -string APPL "$p"
