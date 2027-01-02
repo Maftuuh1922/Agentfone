@@ -87,7 +87,9 @@ impl ActivityCopy {
         for value in app
             .objects
             .values_mut()
-            .chain(app.pager.iter_mut().map(|pager| &mut pager.adapter))
+            .chain(app.pager.iter_mut().flat_map(|pager| {
+                std::iter::once(&mut pager.adapter).chain(&mut pager.page_listeners)
+            }))
             .chain(app.statics.values_mut())
             .chain(app.holders.values_mut())
             .chain(&mut app.listeners)

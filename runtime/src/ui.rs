@@ -488,6 +488,7 @@ struct PagerBinding {
     id: u32,
     adapter: Reg,
     count: usize,
+    page_listeners: Vec<Reg>,
 }
 
 #[derive(Clone)]
@@ -894,6 +895,40 @@ impl App {
         }
         handled((!matches!(value, Reg::Nil)).then_some(value))
     }
+    fn validate_page_listener(&self, dexes: &[Dex], class: &str) -> Option<()> {
+        if !self.app_class(class) {
+            return None;
+        }
+        let d = Self::dex(dexes, class, &self.homes)?;
+        let def = d.definition(class)?;
+        let interfaces = d.u32(def + 12)?;
+        // Only concrete app objects directly implementing the observed interface.
+        if d.u32(def + 4)? & 0x600 != 0
+            || interfaces == 0
+            || d.u32(interfaces)? != 1
+            || d.ty(d.u16(interfaces + 4)?)?
+                != "Landroidx/viewpager/widget/ViewPager$OnPageChangeListener;"
+        {
+            return None;
+        }
+        for (desc, inputs) in [
+            ("onPageScrolled(IFI)V", 4),
+            ("onPageSelected(I)V", 2),
+            ("onPageScrollStateChanged(I)V", 2),
+        ] {
+            let code = pager_method(d, class, desc)?;
+            if self.code.get(&(class.into(), desc.into())) != Some(&code)
+                || d.u16(code + 2)? != inputs
+                || d.u16(code)? < inputs
+                || d.u32(code + 12)? == 0
+            {
+                return None;
+            }
+            d.0.get(code + 16..code + 16 + 2 * d.u32(code + 12)?)?;
+        }
+        Some(())
+    }
+
     fn app_class(&self, class: &str) -> bool {
         in_package(&self.owner, class)
     }
@@ -1760,6 +1795,23 @@ impl App {
                     let sig = call_descriptor(d, id)?;
                     let third = if count >= 3 { reg(2)? } else { Reg::Nil };
                     if owner == PAGER
+                        && sig == "addOnPageChangeListener(Landroidx/viewpager/widget/ViewPager$OnPageChangeListener;)V"
+                    {
+                        let (Reg::Pending(id), Reg::Object(listener)) = (&first, &second) else {
+                            return None;
+                        };
+                        if op != 0x6e || count != 2 || self.layout.is_none() || self.pager.as_ref()?.id != *id
+                            || !unique_container(self.pending_root.as_ref()?, *id, PAGER)
+                        {
+                            return None;
+                        }
+                        let class = listener.try_borrow().ok()?.class.clone();
+                        self.validate_page_listener(dexes, &class)?;
+                        // Registration only: keep insertion order and repeated references.
+                        self.pager.as_mut()?.page_listeners.push(second);
+                        continue;
+                    }
+                    if owner == PAGER
                         && sig == "setAdapter(Landroidx/viewpager/widget/PagerAdapter;)V"
                     {
                         let (Reg::Pending(id), Reg::Object(adapter)) = (&first, &second) else {
@@ -1814,6 +1866,7 @@ impl App {
                             id: *id,
                             adapter: second,
                             count: n as usize,
+                            page_listeners: Vec::new(),
                         };
                         if std::env::var_os("PHONE_TRACE").is_some() {
                             eprintln!(
@@ -3360,7 +3413,12 @@ fn pager_method(d: &Dex, owner: &str, desc: &str) -> Option<usize> {
             }
             let valid = match desc {
                 // Public instance method, not native, abstract or a constructor.
-                "getCount()I" => kind == 1 && flags & (0x10000 | 0x400 | 0x100 | 0xf) == 1,
+                "getCount()I"
+                | "onPageScrolled(IFI)V"
+                | "onPageSelected(I)V"
+                | "onPageScrollStateChanged(I)V" => {
+                    kind == 1 && flags & (0x10000 | 0x400 | 0x100 | 0xf) == 1
+                }
                 _ => kind == 0 && flags & 0x10008 == 0x10000,
             };
             if !valid
@@ -4446,6 +4504,225 @@ mod trampoline_tests {
         )
         .unwrap();
         (app, dexes, adapter)
+    }
+
+    const LISTENER: &str = "Ltest/ScrollListener;";
+
+    fn pager_listener_dex() -> Vec<u8> {
+        let mut b = pager_bind_dex();
+        b.resize(2200, 0);
+        // Extend the binding fixture with a listener class, interface and three virtuals.
+        for (header, old, len, new, count) in [
+            (56, 800, 68, 1500, 24),
+            (64, 872, 40, 1600, 13),
+            (72, 912, 60, 1660, 8),
+            (88, 980, 56, 1760, 11),
+            (96, 260, 96, 1850, 4),
+        ] {
+            b.copy_within(old..old + len, new);
+            put(&mut b, header, count);
+            put(&mut b, header + 4, new as u32);
+        }
+        for (i, s) in [
+            LISTENER,
+            "Landroidx/viewpager/widget/ViewPager$OnPageChangeListener;",
+            "F",
+            "addOnPageChangeListener",
+            "onPageScrollStateChanged",
+            "onPageScrolled",
+            "onPageSelected",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pos = b.len() as u32;
+            put(&mut b, 1568 + 4 * i, pos);
+            if i < 3 {
+                put(&mut b, 1640 + 4 * i, 17 + i as u32);
+            }
+            b.push(s.len() as u8);
+            b.extend(s.bytes());
+            b.push(0);
+        }
+        for (i, params) in [1980, 1988, 1996].into_iter().enumerate() {
+            put(&mut b, 1724 + i * 12, 10);
+            put(&mut b, 1728 + i * 12, params);
+        }
+        for (i, (owner, proto)) in [(7, 5), (6, 6), (6, 7), (6, 6)].into_iter().enumerate() {
+            put(&mut b, 1816 + 8 * i, owner | (proto << 16));
+            put(&mut b, 1820 + 8 * i, 20 + i as u32);
+        }
+        for (at, value) in [
+            // Keep the listener between Page and V for descriptor lookup.
+            (1624, 17),
+            (1640, 6),
+            (1664, 10),
+            (1676, 10),
+            (1688, 10),
+            (1946, 6),
+            (1954, 3),
+            (1958, 1980),
+            (1970, 2010),
+            (1980, 1),
+            (1984, 11),
+            (1988, 1),
+            (1992, 8),
+            (1996, 3),
+            (2000, 8 | (12 << 16)),
+            (2004, 8),
+            (2032, 0x20002),
+            (2036, 2),
+            (2044, 4),
+            (2048, 0x7206e),
+            (2052, 0xe0010),
+        ] {
+            put(&mut b, at, value);
+        }
+        b[2010..2026]
+            .copy_from_slice(&[0, 0, 0, 3, 8, 1, 0x90, 16, 1, 1, 0xa4, 16, 1, 1, 0xb8, 16]);
+        for (at, n) in [(2064, 2), (2084, 4), (2104, 2)] {
+            put(&mut b, at, n | (n << 16));
+            put(&mut b, at + 12, 1);
+            put(&mut b, at + 16, 0xe);
+        }
+        b
+    }
+
+    fn listener_fixture(bytes: Vec<u8>) -> (App, [Dex; 1], Reg) {
+        let (mut app, dexes, adapter) = pager_fixture(bytes);
+        app.exec(
+            &dexes,
+            ENTRY,
+            "bind()V",
+            &[Reg::Pending(7), adapter],
+            0,
+            &mut 64,
+            None,
+        )
+        .unwrap();
+        app.code.insert((ENTRY.into(), "listen()V".into()), 2032);
+        let listener = radio_object(LISTENER, HashMap::from([(0, Reg::This)]));
+        (app, dexes, listener)
+    }
+
+    #[test]
+    fn pager_listener_registers_without_dispatch() {
+        let (mut app, dexes, listener) = listener_fixture(pager_listener_dex());
+        app.exec(
+            &dexes,
+            ENTRY,
+            "listen()V",
+            &[Reg::Pending(7), listener],
+            0,
+            &mut 2,
+            None,
+        )
+        .expect("register without executing callbacks");
+    }
+
+    #[test]
+    fn pager_listener_snapshot_preserves_order_duplicates_and_aliases() {
+        let (mut app, dexes, first) = listener_fixture(pager_listener_dex());
+        let other = radio_object(LISTENER, HashMap::new());
+        app.objects.insert(3, first.clone());
+        app.objects.insert(4, other.clone());
+        for listener in [first.clone(), other, first] {
+            app.exec(
+                &dexes,
+                ENTRY,
+                "listen()V",
+                &[Reg::Pending(7), listener],
+                0,
+                &mut 2,
+                None,
+            )
+            .unwrap();
+        }
+        let check = |app: &App| {
+            let pager = app.pager.as_ref().unwrap();
+            assert_eq!(
+                (pager.id, pager.count, pager.page_listeners.len()),
+                (7, 3, 3)
+            );
+            for (value, key) in pager.page_listeners.iter().zip([3, 4, 3]) {
+                let (Reg::Object(actual), Reg::Object(expected)) = (value, &app.objects[&key])
+                else {
+                    panic!()
+                };
+                assert!(Rc::ptr_eq(actual, expected));
+            }
+            let Reg::Object(first) = &pager.page_listeners[0] else {
+                panic!()
+            };
+            assert!(matches!(first.borrow().fields.get(&0), Some(Reg::This)));
+            first.clone()
+        };
+        let (copy, _) = device::clone_activities(&app, &None);
+        assert!(!Rc::ptr_eq(&check(&app), &check(&copy)));
+    }
+
+    #[test]
+    fn pager_listener_rejects_unbound_or_invalid_receivers() {
+        for case in 0..10 {
+            let (mut app, dexes, listener) = listener_fixture(pager_listener_dex());
+            let mut args = [Reg::Pending(7), listener];
+            match case {
+                0 => app.pager = None,
+                1 => args[0] = Reg::Pending(8),
+                2 => args[0] = Reg::This,
+                3 => args[1] = Reg::Nil,
+                4 => args[1] = Reg::New(LISTENER.into()),
+                5 => args[1] = app.pager.as_ref().unwrap().adapter.clone(),
+                6 => app.pending_root.as_mut().unwrap().name = "ViewPager".into(),
+                7 => {
+                    let duplicate = app.pending_root.clone().unwrap();
+                    app.pending_root.as_mut().unwrap().children.push(duplicate);
+                }
+                8 => app.pending_root = None,
+                _ => app.layout = None,
+            }
+            assert!(
+                app.exec(&dexes, ENTRY, "listen()V", &args, 0, &mut 2, None)
+                    .is_none(),
+                "case {case}"
+            );
+            assert!(app.pager.is_none_or(|p| p.page_listeners.is_empty()));
+        }
+    }
+
+    #[test]
+    fn pager_listener_requires_exact_call_interface_and_virtual_callbacks() {
+        for (offset, byte) in [
+            (2048, 0x71),
+            (2049, 0x10),
+            (1816, 4),
+            (1958, 0),
+            (1951, 4),
+            (2013, 2),
+            (2015, 9),
+            (2019, 2),
+            (2023, 0),
+            (2086, 2),
+            (2116, 0),
+        ] {
+            let mut bytes = pager_listener_dex();
+            bytes[offset] = byte;
+            let (mut app, dexes, listener) = listener_fixture(bytes);
+            assert!(
+                app.exec(
+                    &dexes,
+                    ENTRY,
+                    "listen()V",
+                    &[Reg::Pending(7), listener],
+                    0,
+                    &mut 2,
+                    None
+                )
+                .is_none(),
+                "offset {offset}"
+            );
+            assert!(app.pager.unwrap().page_listeners.is_empty());
+        }
     }
 
     #[test]
