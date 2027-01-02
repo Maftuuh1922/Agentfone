@@ -14,6 +14,124 @@ struct Running {
     session: Session,
     ids: HashMap<u32, String>,
 }
+type Caller = (App, Images, i32);
+type ObjectRef = Rc<RefCell<Object>>;
+
+// One identity map per capture or restore, shared by both activities. Never
+// rebind a field in the original object: a saved shot can be restored again.
+#[derive(Default)]
+struct ActivityCopy {
+    stores: HashMap<*const RefCell<HashMap<String, bool>>, BoolStore>,
+    editors: HashMap<*const PreferenceEditor, Rc<PreferenceEditor>>,
+    objects: HashMap<*const RefCell<Object>, ObjectRef>,
+    arrays: HashMap<*const RefCell<Vec<i32>>, Rc<RefCell<Vec<i32>>>>,
+    text_views: HashMap<*const TextViewSlots, Rc<TextViewSlots>>,
+    unvisited: Vec<ObjectRef>,
+}
+
+impl ActivityCopy {
+    fn store(&mut self, store: &BoolStore) -> BoolStore {
+        self.stores
+            .entry(Rc::as_ptr(store))
+            .or_insert_with(|| Rc::new(RefCell::clone(store)))
+            .clone()
+    }
+
+    fn detach(&mut self, value: &mut Reg) {
+        match value {
+            Reg::TextViewArray(array) => {
+                *array = self
+                    .text_views
+                    .entry(Rc::as_ptr(array))
+                    .or_insert_with(|| Rc::new(RefCell::clone(array)))
+                    .clone();
+            }
+            Reg::IntArray(array) => {
+                *array = self
+                    .arrays
+                    .entry(Rc::as_ptr(array))
+                    .or_insert_with(|| Rc::new(RefCell::clone(array)))
+                    .clone();
+            }
+            Reg::Preferences(store) => *store = self.store(store),
+            Reg::Editor(editor) => {
+                let store = self.store(&editor.store);
+                *editor = self
+                    .editors
+                    .entry(Rc::as_ptr(editor))
+                    .or_insert_with(|| {
+                        Rc::new(PreferenceEditor {
+                            store,
+                            pending: editor.pending.clone(),
+                        })
+                    })
+                    .clone();
+            }
+            Reg::Object(object) => {
+                // Register before following fields to handle cycles and deep chains.
+                *object = self
+                    .objects
+                    .entry(Rc::as_ptr(object))
+                    .or_insert_with(|| {
+                        let copy = Rc::new(RefCell::clone(object));
+                        self.unvisited.push(copy.clone());
+                        copy
+                    })
+                    .clone();
+            }
+            _ => {}
+        }
+    }
+
+    fn roots(&mut self, app: &mut App) {
+        for value in app
+            .objects
+            .values_mut()
+            .chain(app.statics.values_mut())
+            .chain(app.holders.values_mut())
+            .chain(&mut app.listeners)
+            .chain(&mut app.dialog_yes)
+            .chain(&mut app.dialog_no)
+        {
+            self.detach(value);
+        }
+        for hold in app.holds.values_mut() {
+            for value in hold
+                .click
+                .iter_mut()
+                .chain(&mut hold.long)
+                .chain(&mut hold.touch)
+            {
+                self.detach(value);
+            }
+        }
+    }
+}
+
+pub(super) fn clone_activities(app: &App, caller: &Option<Caller>) -> (App, Option<Caller>) {
+    let mut copy = ActivityCopy::default();
+    let mut app = app.clone();
+    let mut caller = caller.clone();
+    let stores = app
+        .preferences
+        .borrow()
+        .iter()
+        .map(|(name, store)| (name.clone(), copy.store(store)))
+        .collect();
+    app.preferences = Rc::new(RefCell::new(stores));
+    copy.roots(&mut app);
+    if let Some((parent, _, _)) = &mut caller {
+        parent.preferences = app.preferences.clone();
+        copy.roots(parent);
+    }
+    while let Some(object) = copy.unvisited.pop() {
+        for field in object.borrow_mut().fields.values_mut() {
+            copy.detach(field);
+        }
+    }
+    (app, caller)
+}
+
 #[derive(Clone)]
 struct Shot {
     package: Option<String>,
@@ -22,8 +140,9 @@ struct Shot {
     focus: Option<usize>,
     clock: u32,
     app: Option<App>,
-    caller: Option<(App, Images, i32)>,
+    caller: Option<Caller>,
     ids: HashMap<u32, String>,
+    radio: crate::radio::Cursor,
 }
 struct Step {
     tool: String,
@@ -303,6 +422,8 @@ impl Device {
                 self.crash_code.len() > 16,
             )
         };
+        let mut logs = logs;
+        logs.extend(crate::radio::take_logs());
         let effects = serde_json::json!({
             "ui_diff": watch::diff(before, &after),
             "code": code,
@@ -341,23 +462,32 @@ impl Device {
         }
     }
     fn shot(&self) -> Shot {
+        let (app, caller) = match &self.running {
+            Some(r) => {
+                let (app, caller) = clone_activities(&r.session.app, &r.session.caller);
+                (Some(app), caller)
+            }
+            None => (None, None),
+        };
         Shot {
             package: self.running.as_ref().map(|r| r.package.clone()),
             path: self.running.as_ref().map(|r| r.path.clone()),
             home: self.home,
             focus: self.running.as_ref().and_then(|r| r.session.focus),
             clock: self.running.as_ref().map(|r| r.session.clock).unwrap_or(0),
-            app: self.running.as_ref().map(|r| r.session.app.clone()),
-            caller: self.running.as_ref().and_then(|r| r.session.caller.clone()),
+            app,
+            caller,
             ids: self
                 .running
                 .as_ref()
                 .map(|r| r.ids.clone())
                 .unwrap_or_default(),
+            radio: crate::radio::cursor(),
         }
     }
     fn restore(&mut self, shot: &Shot) -> Result<(), Failure> {
         self.home = shot.home;
+        crate::radio::restore(shot.radio);
         let Some(path) = &shot.path else {
             self.running = None;
             return Ok(());
@@ -376,9 +506,8 @@ impl Device {
         )
         .ok_or_else(|| Failure::Refused("Could not reopen the app for rewind".into()))?;
         if let Some(app) = &shot.app {
-            session.app = app.clone();
+            (session.app, session.caller) = clone_activities(app, &shot.caller);
         }
-        session.caller = shot.caller.clone();
         session.focus = shot.focus;
         session.clock = shot.clock;
         session.displayed = None;
@@ -620,6 +749,16 @@ impl Device {
             return refuse("Could not remove the APK.");
         }
         Ok(serde_json::json!({"package": package}))
+    }
+    fn note_location(&mut self) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let session = &mut running.session;
+        let _ = session
+            .app
+            .note_location(&session.dexes, &mut session.archive);
+        let _ = session.redraw();
     }
     fn stop_app(&mut self) -> Result<serde_json::Value, Failure> {
         self.awake()?;
@@ -1041,6 +1180,7 @@ impl mcp::Phone for Device {
         }
         self.running = None;
         self.home = true;
+        crate::radio::set_deterministic(deterministic);
         self.watch = watch::Watch::start(self.watch.on, deterministic, seed);
         self.stopped = false;
         self.saved.clear();
@@ -1103,6 +1243,9 @@ impl mcp::Phone for Device {
     }
     fn uninstall_app(&mut self, package: &str) -> Result<serde_json::Value, Failure> {
         Device::uninstall_app(self, package)
+    }
+    fn note_location(&mut self) {
+        Device::note_location(self);
     }
     fn stop_app(&mut self) -> Result<serde_json::Value, Failure> {
         Device::stop_app(self)

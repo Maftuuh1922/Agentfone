@@ -10,6 +10,7 @@ pub struct Launch {
     pub memory_mib: u32,
     pub cpus: u32,
     pub iso_boot: bool,
+    pub internet: bool,
 }
 
 impl Default for Launch {
@@ -20,6 +21,7 @@ impl Default for Launch {
             memory_mib: 2560,
             cpus: 2,
             iso_boot: false,
+            internet: false,
         }
     }
 }
@@ -30,6 +32,29 @@ pub fn adb_port() -> u16 {
         .and_then(|value| value.parse().ok())
         .filter(|port| *port > 0)
         .unwrap_or(5555)
+}
+
+fn push_nics(args: &mut Vec<String>, launch: &Launch) {
+    if launch.adb {
+        args.extend([
+            "-netdev".into(),
+            adb_netdev(),
+            "-device".into(),
+            "virtio-net-pci,netdev=gwadb".into(),
+        ]);
+    }
+    if launch.internet {
+        // Guest internet uses user NAT. ADB stays on the restricted localhost forward.
+        args.extend([
+            "-netdev".into(),
+            "user,id=gwanet".into(),
+            "-device".into(),
+            "virtio-net-pci,netdev=gwanet".into(),
+        ]);
+    }
+    if !launch.adb && !launch.internet {
+        args.extend(["-nic".into(), "none".into()]);
+    }
 }
 
 fn adb_netdev() -> String {
@@ -150,16 +175,7 @@ fn build_arm64_args(accel: &str, media: &Path, launch: &Launch) -> Result<Vec<St
             "none".into(),
         ]);
     }
-    if launch.adb {
-        args.extend([
-            "-netdev".into(),
-            adb_netdev(),
-            "-device".into(),
-            "virtio-net-pci,netdev=gwadb".into(),
-        ]);
-    } else {
-        args.extend(["-nic".into(), "none".into()]);
-    }
+    push_nics(&mut args, launch);
     if args.iter().any(|a| a.contains("permissive")) {
         return Err("refusing a kernel command line that loosens SELinux".into());
     }
@@ -241,16 +257,7 @@ fn build_virtio_x86_args(
             "none".into(),
         ]);
     }
-    if launch.adb {
-        args.extend([
-            "-netdev".into(),
-            adb_netdev(),
-            "-device".into(),
-            "virtio-net-pci,netdev=gwadb".into(),
-        ]);
-    } else {
-        args.extend(["-nic".into(), "none".into()]);
-    }
+    push_nics(&mut args, launch);
     if args.iter().any(|a| a.contains("permissive")) {
         return Err("refusing a kernel command line that loosens SELinux".into());
     }
@@ -384,16 +391,7 @@ pub fn build_args(
     } else {
         args.extend(["-nographic".into(), "-monitor".into(), "none".into()]);
     }
-    if launch.adb {
-        args.extend([
-            "-netdev".into(),
-            adb_netdev(),
-            "-device".into(),
-            "virtio-net-pci,netdev=gwadb".into(),
-        ]);
-    } else {
-        args.extend(["-nic".into(), "none".into()]);
-    }
+    push_nics(&mut args, launch);
     if launch.iso_boot {
         if let Some(iso) = iso.clone() {
             args.extend([
@@ -492,6 +490,13 @@ mod tests {
         let args = build_args("x86_64", "tcg", &root, &Launch::default()).unwrap();
         assert!(args.windows(2).any(|w| w[0] == "-nic" && w[1] == "none"));
         assert!(!args.iter().any(|a| a.contains("hostfwd")));
+        let online = Launch {
+            internet: true,
+            ..Launch::default()
+        };
+        let args = build_args("x86_64", "tcg", &root, &online).unwrap();
+        assert!(args.iter().any(|a| a == "user,id=gwanet"));
+        assert!(!args.iter().any(|a| a.contains("0.0.0.0")));
         let _ = fs::remove_dir_all(root);
     }
 

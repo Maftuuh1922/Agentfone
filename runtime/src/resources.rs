@@ -266,7 +266,11 @@ impl Resources {
                         return None;
                     }
                     let count = long(entry, 12)? as usize;
-                    list(body, count, pool)?.unwrap_or(Value::Other)
+                    if long(entry, 8)? == 0 {
+                        list(body, count, pool)?.unwrap_or(Value::Other)
+                    } else {
+                        Value::Other // Inherited bags are not arrays.
+                    }
                 } else {
                     typed(body, pool)?
                 }
@@ -282,16 +286,38 @@ impl Resources {
         }
         Some(())
     }
-    pub fn string(&self, mut id: u32) -> Option<&str> {
-        // Bound alias chains, including cycles. value() preserves the original reference.
+    // Bound alias chains, including cycles. value() preserves the original reference.
+    fn resolve<'a>(&'a self, mut value: &'a Value) -> Option<&'a Value> {
         for _ in 0..32 {
-            match self.0.get(&id)? {
-                Value::Text(s) => return Some(s),
-                Value::Ref(next) => id = *next,
-                _ => return None,
+            match value {
+                Value::Ref(next) => value = self.0.get(next)?,
+                _ => return Some(value),
             }
         }
         None
+    }
+    pub fn string(&self, id: u32) -> Option<&str> {
+        match self.resolve(self.0.get(&id)?)? {
+            Value::Text(s) => Some(s),
+            _ => None,
+        }
+    }
+    pub fn int_array(&self, id: u32, fuel: &mut usize) -> Option<Vec<i32>> {
+        let Value::List(items) = self.resolve(self.0.get(&id)?)? else {
+            return None;
+        };
+        if items.len() > 4096 {
+            return None;
+        }
+        *fuel = fuel.checked_sub(items.len().div_ceil(16))?;
+        items
+            .iter()
+            .map(|item| match self.resolve(item)? {
+                Value::Int(n) => Some(*n),
+                Value::Color(argb) => Some(*argb as i32),
+                _ => None,
+            })
+            .collect()
     }
     pub fn value(&self, id: u32) -> Option<Value> {
         self.0.get(&id).cloned()
@@ -303,7 +329,7 @@ fn list(body: &[u8], count: usize, pool: &mut Pool<'_>) -> Option<Option<Value>>
     let mut items = Vec::new();
     for i in 0..count {
         let item = body.get(i * 12..)?;
-        if long(item, 0)? != 0x0100_0001 + i as u32 {
+        if long(item, 0)? != 0x0100_0001 + i as u32 || *item.get(6)? != 0 {
             return Some(None);
         }
         items.push(typed(item.get(4..)?, pool)?);
@@ -486,6 +512,77 @@ mod tests {
         put(&mut ty, 16, 32);
         put(&mut ty, 20, 8);
         ty
+    }
+    fn array_group() -> Vec<u8> {
+        // Two entries: an array of signed integer + color reference, and its target.
+        let mut ty = group(0, &[0; 64]);
+        for (at, v) in [
+            (12, 2),
+            (16, 36),
+            (32, 40),
+            (36, 0x10010),
+            (48, 2),
+            (52, 0x01000001),
+            (56, 0x10000008),
+            (60, u32::MAX),
+            (64, 0x01000002),
+            (68, 0x01000008),
+            (72, 0x7f010001),
+            (76, 8),
+            (84, 0x1c000008),
+            (88, 0xffaabbcc),
+        ] {
+            put(&mut ty, at, v);
+        }
+        ty
+    }
+    #[test]
+    fn int_array_charges_bulk_work() {
+        let res = Resources::parse(&table(&array_group())).unwrap();
+        let mut fuel = 1;
+        assert!(res.int_array(0x7f010000, &mut fuel).is_some());
+        assert_eq!(fuel, 0);
+        assert!(res.int_array(0x7f010000, &mut fuel).is_none());
+    }
+    #[test]
+    fn int_array_resolves_bag_without_coercion() {
+        let id = 0x7f010000;
+        let mut res = Resources::parse(&table(&array_group())).unwrap();
+        res.0.insert(id + 2, Value::Ref(id));
+        assert_eq!(
+            res.int_array(id + 2, &mut 256),
+            Some(vec![-1, 0xffaabbccu32 as i32])
+        );
+        assert_eq!(res.int_array(id + 1, &mut 256), None);
+        for invalid in [
+            Value::Text("3".into()),
+            Value::Ref(id + 1),
+            Value::Ref(id + 3),
+            Value::Ref(id),
+        ] {
+            res.0.insert(id + 1, invalid);
+            assert_eq!(res.int_array(id, &mut 256), None);
+        }
+        res.0.insert(id, Value::List(vec![Value::Int(1); 4097]));
+        assert_eq!(res.int_array(id, &mut 256), None);
+    }
+    #[test]
+    fn int_array_rejects_invalid_bags() {
+        for (at, value) in [
+            (44, 1),
+            (48, u32::MAX),
+            (64, 0x01000001),
+            (68, 0x01010008),
+            (68, 0x01000007),
+        ] {
+            let mut ty = array_group();
+            put(&mut ty, at, value);
+            assert_eq!(
+                Resources::parse(&table(&ty)).and_then(|r| r.int_array(0x7f010000, &mut 256)),
+                None,
+                "offset {at}"
+            );
+        }
     }
     #[test]
     fn default_beats_qualified_in_either_order() {

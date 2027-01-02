@@ -16,7 +16,9 @@ static void releasePixels(void *info, const void *data, size_t size) {
 @interface PhoneCanvas : NSView
 
 @property BOOL pending;
+@property BOOL released;
 @property NSPoint press;
+@property NSPoint lift;
 @property NSInteger wheel;
 @end
 @implementation PhoneCanvas
@@ -36,6 +38,11 @@ static void releasePixels(void *info, const void *data, size_t size) {
         self.press = point;
         self.pending = YES;
     }
+}
+- (void)mouseUp:(NSEvent *)event {
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    self.lift = point;
+    self.released = YES;
 }
 @end
 
@@ -116,6 +123,12 @@ int phone_wait(void *token, ReleaseFrame release, const uint32_t *pixels, size_t
                         *y = (size_t)point.y;
                         return 3;
                     }
+                }
+                if (view.released) {
+                    view.released = NO;
+                    *x = (size_t)MAX(view.lift.x, 0);
+                    *y = (size_t)MAX(view.lift.y, 0);
+                    return 6;
                 }
                 if (view.pending) {
                     view.pending = NO;

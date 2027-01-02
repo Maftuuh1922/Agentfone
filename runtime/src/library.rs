@@ -36,6 +36,10 @@ pub fn install(apk: &Path) -> Option<PathBuf> {
     Some(dest)
 }
 
+pub fn remove(path: &Path) -> Option<()> {
+    fs::remove_file(path).ok()
+}
+
 pub fn list() -> Vec<App> {
     let Ok(entries) = fs::read_dir(dir()) else {
         return Vec::new();

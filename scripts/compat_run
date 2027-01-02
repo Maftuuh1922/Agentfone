@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""Download the compatibility APKs and run each one through the lite MCP runtime."""
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+LIST = Path(__file__).with_name("compat_apps.json")
+CACHE = Path(os.environ.get("COMPAT_CACHE", "/tmp/compat-apks"))
+RUNTIME = Path(os.environ.get("PHONE_RUNTIME", ROOT / "runtime/target/release/phone-runtime"))
+FRAMEWORK = os.environ.get("FRAMEWORK")
+META = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {},
+}
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch(app):
+    CACHE.mkdir(parents=True, exist_ok=True)
+    dest = CACHE / f"{app['package']}_{app['versionCode']}.apk"
+    if not dest.is_file() or digest(dest) != app["sha256"]:
+        urllib.request.urlretrieve(app["url"], dest)
+    got = digest(dest)
+    if got != app["sha256"]:
+        raise SystemExit(f"sha256 mismatch for {app['package']}: {got}")
+    return dest
+
+
+class Mcp:
+    def __init__(self, apk):
+        self.proc = subprocess.Popen(
+            [str(RUNTIME), "--mcp", FRAMEWORK, str(apk)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.n = 0
+
+    def rpc(self, method, params):
+        self.n += 1
+        req = {"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}
+        self.proc.stdin.write(json.dumps(req) + "\n")
+        self.proc.stdin.flush()
+        line = self.proc.stdout.readline()
+        if not line:
+            err = self.proc.stderr.read()
+            raise RuntimeError(err.strip() or "runtime exited")
+        reply = json.loads(line)
+        if not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0":
+            raise RuntimeError("invalid JSON-RPC reply")
+        if "error" in reply:
+            error = reply["error"]
+            raise RuntimeError(f"JSON-RPC {error['code']}: {error['message']}")
+        if reply.get("id") != self.n or not isinstance(reply.get("result"), dict):
+            raise RuntimeError("invalid JSON-RPC id or result")
+        return reply
+
+    def call(self, name, arguments=None):
+        reply = self.rpc(
+            "tools/call",
+            {"name": name, "arguments": arguments or {}, "_meta": META},
+        )
+        result = reply["result"]
+        data = result.get("structuredContent")
+        text = (result.get("content") or [{}])[0].get("text")
+        if data is None and text and not result.get("isError"):
+            data = result["structuredContent"] = json.loads(text)
+        # Back replaces the previous action's effects, so inspect each reply.
+        if data is not None:
+            exception = data.get("effects", {}).get("exception") or data.get("exception")
+            if exception:
+                raise RuntimeError(exception)
+        if result.get("isError"):
+            raise RuntimeError(text or f"{name} failed")
+        return result
+
+    def close(self):
+        self.proc.kill()
+        self.proc.wait()
+
+
+def exercise(package, apk):
+    phone = Mcp(apk)
+    try:
+        phone.rpc(
+            "initialize",
+            {
+                "protocolVersion": "2026-07-28",
+                "capabilities": {},
+                "clientInfo": {"name": "compat_run", "version": "1"},
+            },
+        )
+        phone.proc.stdin.write(
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
+        )
+        phone.proc.stdin.flush()
+        launch = phone.call("launch_app", {"package": package})
+        if launch.get("structuredContent", {}).get("foreground") != package:
+            raise RuntimeError("launch did not foreground the requested package")
+        capture = phone.call("screenshot")
+        if not any(item.get("type") == "image" and item.get("mimeType") == "image/png"
+                   and base64.b64decode(item.get("data", ""), validate=True).startswith(
+                       b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+                   for item in capture.get("content", [])):
+            raise RuntimeError("missing PNG screenshot")
+        tree = phone.call("dump_ui")["structuredContent"]
+        if tree.get("foreground") != package:
+            raise RuntimeError("UI dump belongs to a different foreground package")
+        attempted = tapped = 0
+        try:
+            for root in tree.get("roots") or []:
+                stack = [root]
+                while stack and attempted < 3:
+                    node = stack.pop()
+                    stack.extend(node.get("children") or [])
+                    if node.get("clickable") and node.get("enabled", True):
+                        b = node["bounds"]
+                        attempted += 1
+                        hit = phone.call(
+                            "tap",
+                            {
+                                "x": b["x"] + b["width"] // 2,
+                                "y": b["y"] + b["height"] // 2,
+                            },
+                        )["structuredContent"]
+                        effects = hit.get("effects", {})
+                        diff = effects.get("ui_diff", {})
+                        changed = any(diff.get(k) for k in ("appeared", "disappeared", "changed"))
+                        if hit.get("target") and (changed or effects.get("state")):
+                            tapped += 1
+            phone.call("press_key", {"key": "back"})
+        except Exception as exc:
+            return "sebagian", str(exc).splitlines()[-1][:180], None
+        logs = phone.call("logs")
+        return "jalan penuh" if tapped else "sebagian", f"taps={tapped}", logs
+    except Exception as exc:
+        return "gagal", str(exc).splitlines()[-1][:180], None
+    finally:
+        phone.close()
+
+
+def main():
+    if not FRAMEWORK:
+        raise SystemExit("FRAMEWORK is not set")
+    if not RUNTIME.is_file():
+        raise SystemExit(f"missing {RUNTIME}")
+    apps = json.loads(LIST.read_text())
+    court = os.environ.get("COURT")
+    rows = []
+    if court:
+        status, blocker, _ = exercise("com.example.android.courtcounter", court)
+        rows.append(("CourtCounter", "1.0", court, status, blocker))
+    for app in apps:
+        apk = fetch(app)
+        status, blocker, _ = exercise(app["package"], apk)
+        rows.append(
+            (
+                app["name"],
+                str(app["versionCode"]),
+                app["url"],
+                status,
+                "" if status != "gagal" else blocker,
+            )
+        )
+        print(f"{status}\t{app['package']}\t{blocker}", file=sys.stderr)
+    print("app\tversion\tsource\tstatus\tblocker")
+    for row in rows:
+        print("\t".join(row))
+
+
+if __name__ == "__main__":
+    main()

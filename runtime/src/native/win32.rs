@@ -86,6 +86,13 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             }
             0
         }
+        WM_LBUTTONUP => {
+            let (x, y) = (lp as u16 as i16, (lp >> 16) as u16 as i16);
+            if let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) {
+                push(Event::Up(x, y));
+            }
+            0
+        }
         WM_MOUSEMOVE => {
             let (x, y) = (lp as u16 as i16, (lp >> 16) as u16 as i16);
             if let (Ok(x), Ok(y)) = (usize::try_from(x), usize::try_from(y)) {

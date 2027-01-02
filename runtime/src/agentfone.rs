@@ -33,6 +33,7 @@ mod logo;
 mod mcp;
 #[cfg(not(target_os = "macos"))]
 mod native;
+mod radio;
 mod resources;
 mod screen;
 mod sha256;
@@ -43,6 +44,10 @@ mod vm;
 const MAIN: &str = "Ldev/lab/hello/Main;";
 const ACT: &str = "Landroid/app/Activity;";
 const VIEW: &str = "Landroid/widget/TextView;";
+/// DEX string bytes that are valid UTF-8, including non-ASCII text.
+fn mutf8(bytes: &[u8]) -> Option<&str> {
+    std::str::from_utf8(bytes).ok()
+}
 const LIMIT: u64 = 65536;
 enum Storage {
     Heap(Vec<u8>),
@@ -121,14 +126,17 @@ impl Dex {
         DECODES.with(|n| n.set(n.get() + 1));
         let mut p = self.u32(self.row(56, 4, i)?)?;
         let n = self.leb(&mut p)?;
-        if n > 512 || *self.0.get(p + n)? != 0 {
+        if n > 8192 {
             return None;
         }
-        let s = self.0.get(p..p + n)?;
-        if !s.iter().all(|b| (32..127).contains(b)) {
-            return None;
-        }
-        std::str::from_utf8(s).ok()
+        // DEX counts UTF-16 units, not bytes. Only borrow the UTF-8-compatible
+        // subset of MUTF-8; encoded NUL and surrogate pairs need transcoding.
+        let tail = self.0.get(p..)?;
+        let end = tail.iter().take(3 * n + 1).position(|&b| b == 0)?;
+        let s = mutf8(&tail[..end])?;
+        (s.is_ascii() && end == n
+            || !s.is_ascii() && s.bytes().all(|b| b < 0xf0) && s.chars().count() == n)
+            .then_some(s)
     }
     // Compare only the prefix required for an ASCII query. In DEX MUTF-8,
     // encoded NUL sorts before ASCII; non-ASCII code units sort after it.
@@ -468,21 +476,41 @@ fn main() {
             eprintln!("--home-shot needs a new PNG path");
             std::process::exit(2);
         };
+        let view = args.next().and_then(|s| s.to_str().map(str::to_owned));
+        let pane = match view.as_deref() {
+            Some("drawer") => launcher::Pane::Drawer,
+            Some("recents") => launcher::Pane::Recents,
+            Some("shade") => launcher::Pane::Shade,
+            Some("about") => launcher::Pane::About,
+            Some("lokasi") => launcher::Pane::Location,
+            _ => launcher::Pane::Home,
+        };
         let mut frame = match screen::Frame::new() {
             Some(frame) => frame,
             None => std::process::exit(1),
         };
         let apps = library::list();
         let clock = launcher::clock();
+        let notices = vec!["Contoh notifikasi".to_owned()];
+        let recents = vec!["Court Counter".to_owned()];
         let home = launcher::Home {
             apps: &apps,
             note: "",
             engine: "LITE",
             clock: &clock,
             update: None,
-            settings: false,
+            settings: view.as_deref() == Some("settings"),
             updates_on: true,
             browse: None,
+            pane,
+            query: "",
+            notices: &notices,
+            recents: &recents,
+            wallpaper: true,
+            menu: None,
+            ram: launcher::LITE_RAM,
+            network: crate::radio::network_on(),
+            location: "Jakarta -6.20880, 106.84560",
         };
         if launcher::paint_home(&mut frame, &home, 1).is_none()
             || frame.save(path.to_str().unwrap_or("")).is_none()

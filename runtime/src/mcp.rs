@@ -99,6 +99,8 @@ pub trait Phone {
     fn png(&self) -> Result<Vec<u8>, Failure>;
     /// Called before an action when effects are being recorded.
     fn begin(&mut self) {}
+    /// Deliver a new location fix to listeners on the open app.
+    fn note_location(&mut self) {}
     /// Effects of the action that just finished. None when tracing is off.
     fn finish(&mut self, _crash: Option<String>) -> Option<Value> {
         None
@@ -354,6 +356,10 @@ impl<P: Phone> Server<P> {
             "reload" => &["keep_state"],
             "tap_element" | "wait_for" => &["id", "text", "timeout_ms"],
             "build_and_run" => &["project"],
+            "set_network" => &["state"],
+            "set_location" => &["lat", "lon", "accuracy"],
+            "play_route" => &["file", "speed"],
+            "clear_location" => &[],
             _ => return Err(fault(PARAMS, format!("Unknown tool: {name}"))),
         };
         if let Some(extra) = args.keys().find(|k| !allowed.contains(&k.as_str())) {
@@ -381,6 +387,10 @@ impl<P: Phone> Server<P> {
                 | "uninstall_app"
                 | "build_and_run"
                 | "snapshot_restore"
+                | "set_network"
+                | "set_location"
+                | "play_route"
+                | "clear_location"
         );
         if action {
             self.phone.begin();
@@ -468,6 +478,43 @@ impl<P: Phone> Server<P> {
         let text = |key: &str| args.get(key).and_then(Value::as_str);
         let phone = &mut self.phone;
         Ok(match name {
+            "set_network" => {
+                let state = text("state").unwrap_or("");
+                if state != "on" && state != "off" {
+                    return refuse("state must be on or off".into());
+                }
+                crate::radio::set_network(state == "on");
+                structured(json!({"network": state}))
+            }
+            "set_location" => {
+                let Some(lat) = args.get("lat").and_then(Value::as_f64) else {
+                    return refuse("lat must be a number".into());
+                };
+                let Some(lon) = args.get("lon").and_then(Value::as_f64) else {
+                    return refuse("lon must be a number".into());
+                };
+                let accuracy = args.get("accuracy").and_then(Value::as_f64).unwrap_or(5.0) as f32;
+                crate::radio::set_location(lat, lon, accuracy);
+                phone.note_location();
+                structured(json!({"lat": lat, "lon": lon, "accuracy": accuracy}))
+            }
+            "play_route" => {
+                let Some(file) = text("file") else {
+                    return refuse("file must be a GPX path".into());
+                };
+                let speed = args.get("speed").and_then(Value::as_f64).unwrap_or(1.0);
+                match crate::radio::play_route(file, speed) {
+                    Ok(points) => {
+                        phone.note_location();
+                        structured(json!({"points": points, "speed": speed}))
+                    }
+                    Err(err) => return refuse(err),
+                }
+            }
+            "clear_location" => {
+                crate::radio::clear_location();
+                structured(json!({"location": null}))
+            }
             "list_apps" => {
                 let app = |a: &Listing| json!({"package": a.package, "label": a.label});
                 let apps: Vec<_> = phone.apps()?.iter().map(app).collect();
@@ -929,6 +976,37 @@ fn tools() -> Value {
             "annotations": write,
         },
         {
+            "name": "set_network",
+            "description": "Turn host networking on or off. The default is off.",
+            "inputSchema": input(json!({"state": {"type": "string", "enum": ["on", "off"]}})),
+            "annotations": write,
+        },
+        {
+            "name": "set_location",
+            "description": "Set the shared location fix. accuracy is optional and defaults to 5 metres.",
+            "inputSchema": input(json!({
+                "lat": {"type": "number"},
+                "lon": {"type": "number"},
+                "accuracy": {"type": "number"},
+            })),
+            "annotations": write,
+        },
+        {
+            "name": "play_route",
+            "description": "Play a GPX track. Each location read advances one point.",
+            "inputSchema": input(json!({
+                "file": {"type": "string"},
+                "speed": {"type": "number"},
+            })),
+            "annotations": write,
+        },
+        {
+            "name": "clear_location",
+            "description": "Clear the shared location fix and any playing route.",
+            "inputSchema": input(json!({})),
+            "annotations": write,
+        },
+        {
             "name": "phone_stop",
             "description": "Unload the current app and refuse further actions until phone_start.",
             "inputSchema": input(json!({})),
@@ -1191,7 +1269,7 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names.len(), 30);
+        assert_eq!(names.len(), 34);
         let hit = &out[2]["result"]["structuredContent"]["target"];
         assert_eq!(hit["id"], "name");
         let root = &out[3]["result"]["structuredContent"]["roots"][0];

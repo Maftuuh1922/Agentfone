@@ -1,0 +1,212 @@
+[
+  {
+    "name": "notes",
+    "package": "org.billthefarmer.notes",
+    "versionCode": 142,
+    "url": "https://f-droid.org/repo/org.billthefarmer.notes_142.apk",
+    "sha256": "b2846e1055b655b7d877dde8a0584c15fb45a200cb29e17bc0c22e7d188cdc53"
+  },
+  {
+    "name": "diary",
+    "package": "org.billthefarmer.diary",
+    "versionCode": 1106,
+    "url": "https://f-droid.org/repo/org.billthefarmer.diary_1106.apk",
+    "sha256": "51a6e6c274be735df88ff5e4334d4a1bdf8f7fac08d3596c49011a3fe0263fa6"
+  },
+  {
+    "name": "currency",
+    "package": "org.billthefarmer.currency",
+    "versionCode": 158,
+    "url": "https://f-droid.org/repo/org.billthefarmer.currency_158.apk",
+    "sha256": "fb2583289e09bea7f1c8c3ed742db3a118769f7dc9df312adcb88a3d198a21aa"
+  },
+  {
+    "name": "editor",
+    "package": "org.billthefarmer.editor",
+    "versionCode": 198,
+    "url": "https://f-droid.org/repo/org.billthefarmer.editor_198.apk",
+    "sha256": "343d17e11d0914e1a7708df2781580a0413e52501c0a41d91f7ef725d9615fe9"
+  },
+  {
+    "name": "stopwatch",
+    "package": "com.github.muellerma.stopwatch",
+    "versionCode": 8,
+    "url": "https://f-droid.org/repo/com.github.muellerma.stopwatch_8.apk",
+    "sha256": "f7a62d1a72457b647f4e260ea87670a64a92007e1462055826c5feb412b96b13"
+  },
+  {
+    "name": "coffee",
+    "package": "com.github.muellerma.coffee",
+    "versionCode": 47,
+    "url": "https://f-droid.org/repo/com.github.muellerma.coffee_47.apk",
+    "sha256": "ae4688fe48e751517e7a1d56aed27bff10b87daac0d7e28993fb193a7dc8f223"
+  },
+  {
+    "name": "fossify-notes",
+    "package": "org.fossify.notes",
+    "versionCode": 13,
+    "url": "https://f-droid.org/repo/org.fossify.notes_13.apk",
+    "sha256": "5a56e0e39cc488e1f3b947d3801006d3b7450ec73c67f03195c64c5fd3b6bced"
+  },
+  {
+    "name": "fossify-clock",
+    "package": "org.fossify.clock",
+    "versionCode": 10,
+    "url": "https://f-droid.org/repo/org.fossify.clock_10.apk",
+    "sha256": "43cf9f0ec45f1f1ff2df47286622e5b8f3acedaeb07b7f7641b5243dbedca079"
+  },
+  {
+    "name": "dicer",
+    "package": "org.secuso.privacyfriendlydicer",
+    "versionCode": 101,
+    "url": "https://f-droid.org/repo/org.secuso.privacyfriendlydicer_101.apk",
+    "sha256": "f2b4d3f021c3a6207c3c9e75a75fa325b88847bd46b4f99e41e28dc3be8fae7f"
+  },
+  {
+    "name": "pf-notes",
+    "package": "org.secuso.privacyfriendlynotes",
+    "versionCode": 105,
+    "url": "https://f-droid.org/repo/org.secuso.privacyfriendlynotes_105.apk",
+    "sha256": "71e874f45fa4655f14296fce13791a82f994ea9bc26699f433383f0b4d334037"
+  },
+  {
+    "name": "todo",
+    "package": "org.secuso.privacyfriendlytodolist",
+    "versionCode": 103,
+    "url": "https://f-droid.org/repo/org.secuso.privacyfriendlytodolist_103.apk",
+    "sha256": "80c6f68ec94a561157ad8db4d335003d2b2c8aeba2b649ab9f446b44743fc0af"
+  },
+  {
+    "name": "notepad",
+    "package": "com.farmerbb.notepad",
+    "versionCode": 122,
+    "url": "https://f-droid.org/repo/com.farmerbb.notepad_122.apk",
+    "sha256": "b7cf30c187a951203ecf06295653fab587c3e54f155cf54565eda9e27d1444fa"
+  },
+  {
+    "name": "catima",
+    "package": "me.hackerchick.catima",
+    "versionCode": 1010,
+    "url": "https://f-droid.org/repo/me.hackerchick.catima_1010.apk",
+    "sha256": "51fc905c91fcd9ffa17ded84925355e9f2e79cf077f95890cb5055d5539ab3f5"
+  },
+  {
+    "name": "bnyro-clock",
+    "package": "com.bnyro.clock",
+    "versionCode": 26,
+    "url": "https://f-droid.org/repo/com.bnyro.clock_26.apk",
+    "sha256": "0f07bfefd186c33ee21cd0f43ae3fe4f3a57b643083979d68146be261a4adc23"
+  },
+  {
+    "name": "etar",
+    "package": "ws.xsoh.etar",
+    "versionCode": 59,
+    "url": "https://f-droid.org/repo/ws.xsoh.etar_59.apk",
+    "sha256": "afb086407eca4d9a093763b6563fae2e40323605c87c15b31b9cdf473a052a3f"
+  },
+  {
+    "name": "markor",
+    "package": "net.gsantner.markor",
+    "versionCode": 164,
+    "url": "https://f-droid.org/repo/net.gsantner.markor_164.apk",
+    "sha256": "c29412e02d03e4f0511746a1bcef48c6b73fc1f70c1024fbf04903b0b3f4c485"
+  },
+  {
+    "name": "shorty",
+    "package": "org.billthefarmer.shorty",
+    "versionCode": 116,
+    "url": "https://f-droid.org/repo/org.billthefarmer.shorty_116.apk",
+    "sha256": "0fb027c3b436f0b335d6c7397539fcbf25fd683688c893a9d494ff43e0c1f4b3"
+  },
+  {
+    "name": "tabletop",
+    "package": "com.github.muellerma.tabletoptools",
+    "versionCode": 30,
+    "url": "https://f-droid.org/repo/com.github.muellerma.tabletoptools_30.apk",
+    "sha256": "e855cc58c733c24851059a88c90123577e50da2c7a3cefb9fd2f4817574d5a75"
+  },
+  {
+    "name": "tuner",
+    "package": "org.billthefarmer.tuner",
+    "versionCode": 158,
+    "url": "https://f-droid.org/repo/org.billthefarmer.tuner_158.apk",
+    "sha256": "7fbfaee87f3402f7c4b269ac42a36a2ff2c91b382655647efad23d631caff944"
+  },
+  {
+    "name": "siggen",
+    "package": "org.billthefarmer.siggen",
+    "versionCode": 137,
+    "url": "https://f-droid.org/repo/org.billthefarmer.siggen_137.apk",
+    "sha256": "e2cad1884047d80856141432169baaf9313722188ef5881e9c2a15d78b1d3601"
+  },
+  {
+    "name": "scope",
+    "package": "org.billthefarmer.scope",
+    "versionCode": 140,
+    "url": "https://f-droid.org/repo/org.billthefarmer.scope_140.apk",
+    "sha256": "0e34439ce43bfd47d039ab91a7056051e0cf94c03948eb97236d7d2648ea17de"
+  },
+  {
+    "name": "flashlight",
+    "package": "com.simplemobiletools.flashlight",
+    "versionCode": 66,
+    "url": "https://f-droid.org/repo/com.simplemobiletools.flashlight_66.apk",
+    "sha256": "b4cd07c40a3d5711461670a2f460a1447acf3836c0e90471b7ba5c8b4c2f9bb3"
+  },
+  {
+    "name": "sudoku",
+    "package": "org.secuso.privacyfriendlysudoku",
+    "versionCode": 101,
+    "url": "https://f-droid.org/repo/org.secuso.privacyfriendlysudoku_101.apk",
+    "sha256": "1aff917f4ac9952bd956f2b19589787b015decc23b4c13268d19f1437c68b5b3"
+  },
+  {
+    "name": "memory",
+    "package": "org.secuso.privacyfriendlymemory",
+    "versionCode": 100,
+    "url": "https://f-droid.org/repo/org.secuso.privacyfriendlymemory_100.apk",
+    "sha256": "82f83d9ea572240acabe45bcff9809f724d26f474896b150dcfd49d84037d8c6"
+  },
+  {
+    "name": "mines",
+    "package": "org.secuso.privacyfriendlyminesweeper",
+    "versionCode": 100,
+    "url": "https://f-droid.org/repo/org.secuso.privacyfriendlyminesweeper_100.apk",
+    "sha256": "cfd5aa57b5dafdf688a6ff2ef2e580b0ab636a47d71bd0e51db2ca21ce7cadff"
+  },
+  {
+    "name": "yahtzee",
+    "package": "org.secuso.privacyfriendlyyahtzeedicer",
+    "versionCode": 100,
+    "url": "https://f-droid.org/repo/org.secuso.privacyfriendlyyahtzeedicer_100.apk",
+    "sha256": "9926a19f9efa7c57c653b508b2630da3228443f3cdd1c8eb969db5550e55d548"
+  },
+  {
+    "name": "interval",
+    "package": "org.secuso.privacyfriendlyintervaltimer",
+    "versionCode": 100,
+    "url": "https://f-droid.org/repo/org.secuso.privacyfriendlyintervaltimer_100.apk",
+    "sha256": "df8b55fbf5cd2e31a2cba93d641f4f8bd7988c4ea9cd2cf7c2d0317b945da847"
+  },
+  {
+    "name": "ruler",
+    "package": "org.secuso.privacyfriendlyruler",
+    "versionCode": 100,
+    "url": "https://f-droid.org/repo/org.secuso.privacyfriendlyruler_100.apk",
+    "sha256": "aa4f1096a4131fd7673f9fea8897598c34b935703a78b1b753c3a104579ea351"
+  },
+  {
+    "name": "boardclock",
+    "package": "org.secuso.privacyfriendlyboardgameclock",
+    "versionCode": 101,
+    "url": "https://f-droid.org/repo/org.secuso.privacyfriendlyboardgameclock_101.apk",
+    "sha256": "d911424992a86b408e6a5eaedfd2f7ea00e0c547def468f2ba3d00f94c1a10f0"
+  },
+  {
+    "name": "solitaire",
+    "package": "org.secuso.privacyfriendlysolitaire",
+    "versionCode": 4,
+    "url": "https://f-droid.org/repo/org.secuso.privacyfriendlysolitaire_4.apk",
+    "sha256": "b0e2adf991f949821fb28389b7c91ea2e1f743dc22c47a5738bc5980b66603ae"
+  }
+]

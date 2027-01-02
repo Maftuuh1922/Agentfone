@@ -17,3 +17,4 @@ bash xml.sh swap-b swap-b.apk
 bash multidex.sh
 bash fixture.sh
 cargo test --locked
+bash radio.sh

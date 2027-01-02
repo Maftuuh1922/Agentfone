@@ -131,6 +131,11 @@ jobs:
           } >>"$GITHUB_ENV"
       - name: Drive the compatibility apps through MCP
         run: cargo test --locked --test mcp -- --ignored
+      - name: Check the network and location fixtures
+        run: |
+          sdkmanager 'platforms;android-37.0' 'build-tools;37.0.0'
+          export TMPDIR="$RUNNER_TEMP"
+          bash radio.sh
       - name: Score CourtCounter through its X11 window
         run: xvfb-run -a -s '-screen 0 1280x1024x24' cargo test --locked --test window -- --ignored
       - name: Check stored DEX mappings and profile glibc allocations separately

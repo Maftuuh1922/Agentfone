@@ -44,6 +44,8 @@ fn launch_from(args: &[String]) -> Launch {
             .and_then(|v| v.parse().ok())
             .unwrap_or(2),
         iso_boot: env::var("GW_ISO_BOOT").ok().as_deref() == Some("1"),
+        internet: args.iter().any(|a| a == "--internet")
+            || env::var("AGENTFONE_NETWORK").ok().as_deref() == Some("on"),
     }
 }
 

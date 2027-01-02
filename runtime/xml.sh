@@ -10,7 +10,8 @@ else
 fi
 bt="$ANDROID_HOME/build-tools/37.0.0"
 api="$ANDROID_HOME/platforms/android-37.0/android.jar"
-out=$(mktemp -d "${TMPDIR%/}/xml.XXXXXXXX")
+tmp="${TMPDIR:-${RUNNER_TEMP:-/tmp}}"
+out=$(mktemp -d "${tmp%/}/xml.XXXXXXXX")
 trap 'rm -rf "$out"' EXIT
 cp -R "$src/res" "$out/res"
 mkdir -p "$out/res/drawable" "$out/classes" target

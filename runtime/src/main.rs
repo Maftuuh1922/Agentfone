@@ -28,6 +28,7 @@ mod layout;
 mod mcp;
 #[cfg(not(target_os = "macos"))]
 mod native;
+mod radio;
 mod resources;
 mod screen;
 mod ui;
@@ -116,11 +117,17 @@ impl Dex {
         DECODES.with(|n| n.set(n.get() + 1));
         let mut p = self.u32(self.row(56, 4, i)?)?;
         let n = self.leb(&mut p)?;
-        if n > 512 || *self.0.get(p + n)? != 0 {
+        if n > 8192 {
             return None;
         }
-        let s = self.0.get(p..p + n)?;
-        mutf8(s)
+        // DEX counts UTF-16 units, not bytes. Only borrow the UTF-8-compatible
+        // subset of MUTF-8; encoded NUL and surrogate pairs need transcoding.
+        let tail = self.0.get(p..)?;
+        let end = tail.iter().take(3 * n + 1).position(|&b| b == 0)?;
+        let s = mutf8(&tail[..end])?;
+        (s.is_ascii() && end == n
+            || !s.is_ascii() && s.bytes().all(|b| b < 0xf0) && s.chars().count() == n)
+            .then_some(s)
     }
     // Compare only the prefix required for an ASCII query. In DEX MUTF-8,
     // encoded NUL sorts before ASCII; non-ASCII code units sort after it.
