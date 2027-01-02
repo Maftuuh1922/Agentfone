@@ -87,6 +87,7 @@ impl ActivityCopy {
         for value in app
             .objects
             .values_mut()
+            .chain(app.pager.iter_mut().map(|pager| &mut pager.adapter))
             .chain(app.statics.values_mut())
             .chain(app.holders.values_mut())
             .chain(&mut app.listeners)

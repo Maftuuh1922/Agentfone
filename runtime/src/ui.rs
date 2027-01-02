@@ -29,6 +29,7 @@ const DATA_SET_OBSERVABLE: &str = "Landroid/database/DataSetObservable;";
 // A superclass in another DEX can have the same field index as this$0.
 // Reserve a slot outside the u16 field operand space, resolved by descriptor.
 const PAGER_OBSERVABLE: usize = 1 << 16;
+const PAGER_INITIALIZED: usize = PAGER_OBSERVABLE + 1;
 const SCROLL: &str = "Landroid/widget/ScrollView;";
 const RECYCLER: &str = "Landroid/support/v7/widget/RecyclerView;";
 const BAR: &str = "Landroid/support/v7/widget/Toolbar;";
@@ -483,8 +484,16 @@ fn status_bridge(dexes: &[Dex], caller: &Dex, id: usize, owner: &str) -> Option<
         .then_some(())
 }
 #[derive(Clone)]
+struct PagerBinding {
+    id: u32,
+    adapter: Reg,
+    count: usize,
+}
+
+#[derive(Clone)]
 struct App {
     preferences: NamedPreferences,
+    pager: Option<PagerBinding>,
     recycler: Option<u32>,
     adapter: Option<std::rc::Rc<recycler::Adapter>>,
     linear: bool,
@@ -585,6 +594,7 @@ impl App {
         homes.entry(owner.clone()).or_insert(slot);
         let app = Self {
             preferences: NamedPreferences::default(),
+            pager: None,
             recycler: None,
             adapter: None,
             linear: false,
@@ -1142,7 +1152,18 @@ impl App {
                 0x0d => {
                     *r.get_mut(a)? = thrown.take().unwrap_or(Reg::Nil);
                 }
-                0x0e => return Some(Reg::Nil),
+                0x0e => {
+                    if name == "<init>" {
+                        if let Some(Reg::Object(receiver)) = args.first() {
+                            let mut obj = receiver.try_borrow_mut().ok()?;
+                            if obj.class == class && obj.fields.contains_key(&PAGER_OBSERVABLE) {
+                                obj.fields.insert(PAGER_INITIALIZED, Reg::Int(1));
+                            }
+                        }
+                    }
+                    return Some(Reg::Nil);
+                }
+                0x10 | 0x11 if desc == "getCount()I" => return None,
                 0x0f..=0x11 => return Some(r.get(a)?.clone()),
                 0x0a..=0x0c => *r.get_mut(a)? = result.take()?,
                 0x01 | 0x04 | 0x07 => *r.get_mut(lo)? = r.get(hi)?.clone(),
@@ -1738,6 +1759,71 @@ impl App {
                     let owner = d.ty(d.u16(d.row(88, 8, id)?)?)?;
                     let sig = call_descriptor(d, id)?;
                     let third = if count >= 3 { reg(2)? } else { Reg::Nil };
+                    if owner == PAGER
+                        && sig == "setAdapter(Landroidx/viewpager/widget/PagerAdapter;)V"
+                    {
+                        let (Reg::Pending(id), Reg::Object(adapter)) = (&first, &second) else {
+                            return None;
+                        };
+                        // Only the first pre-inflation binding. No replacement lifecycle yet.
+                        if op != 0x6e || count != 2 || self.pager.is_some() {
+                            return None;
+                        }
+                        let layout = self.layout?;
+                        if self.pending_root.is_none() {
+                            self.pending_root = Some(read_layout(apk.as_deref_mut()?, layout)?.1);
+                        }
+                        if !unique_container(self.pending_root.as_ref()?, *id, PAGER) {
+                            return None;
+                        }
+                        let target = {
+                            let obj = adapter.try_borrow().ok()?;
+                            let Reg::Object(obs) = obj.fields.get(&PAGER_OBSERVABLE)? else {
+                                return None;
+                            };
+                            if !obj.fields.contains_key(&PAGER_INITIALIZED)
+                                || obs.try_borrow().ok()?.class != DATA_SET_OBSERVABLE
+                                || !self.app_class(&obj.class)
+                                || parent_of(dexes, &obj.class).as_deref() != Some(PAGER_ADAPTER)
+                            {
+                                return None;
+                            }
+                            obj.class.clone()
+                        };
+                        let source = Self::dex(dexes, &target, &self.homes)?;
+                        let key = (target.clone(), "getCount()I".to_owned());
+                        if pager_method(source, &target, &key.1)? != *self.code.get(&key)? {
+                            return None;
+                        }
+                        let Reg::Int(n @ 0..=4096) = self.exec(
+                            dexes,
+                            &target,
+                            "getCount()I",
+                            std::slice::from_ref(&second),
+                            depth + 1,
+                            fuel,
+                            apk.as_deref_mut(),
+                        )?
+                        else {
+                            return None;
+                        };
+                        if self.pager.is_some() {
+                            return None;
+                        }
+                        let binding = PagerBinding {
+                            id: *id,
+                            adapter: second,
+                            count: n as usize,
+                        };
+                        if std::env::var_os("PHONE_TRACE").is_some() {
+                            eprintln!(
+                                "ViewPager id={:#x} adapter={target} count={}",
+                                binding.id, binding.count
+                            );
+                        }
+                        self.pager = Some(binding);
+                        continue;
+                    }
                     if owner == PAGER_ADAPTER && sig.starts_with("<init>(") {
                         let (Reg::Object(receiver), Some(Reg::Object(this))) =
                             (&first, args.first())
@@ -1750,7 +1836,7 @@ impl App {
                             || name != "<init>"
                             || !desc.ends_with(")V")
                             || !std::rc::Rc::ptr_eq(receiver, this)
-                            || direct_constructor(d, class, desc)? != code
+                            || pager_method(d, class, desc)? != code
                             || class == PAGER_ADAPTER
                             || d.u32(d.definition(class)? + 4)? & 0x600 != 0
                             || d.ty(d.u32(d.definition(class)? + 8)?)? != PAGER_ADAPTER
@@ -3252,29 +3338,41 @@ fn pager_observable_field(d: &Dex, key: usize) -> Option<()> {
         .then_some(())
 }
 
-fn direct_constructor(d: &Dex, owner: &str, desc: &str) -> Option<usize> {
+fn pager_method(d: &Dex, owner: &str, desc: &str) -> Option<usize> {
     let class = d.definition(owner)?;
     let mut p = d.u32(class + 24)?;
     let fields = d.leb(&mut p)? + d.leb(&mut p)?;
-    let direct = d.leb(&mut p)?;
-    d.leb(&mut p)?;
+    let counts = [d.leb(&mut p)?, d.leb(&mut p)?];
     for _ in 0..fields {
         d.leb(&mut p)?;
         d.leb(&mut p)?;
     }
-    let mut id = 0usize;
-    for _ in 0..direct {
-        id = id.checked_add(d.leb(&mut p)?)?;
-        let flags = d.leb(&mut p)?;
-        let code = d.leb(&mut p)?;
-        if call_descriptor(d, id)? == desc {
-            return (flags & 0x10008 == 0x10000
-                && code != 0
-                && d.ty(d.u16(d.row(88, 8, id)?)?)? == owner)
-                .then_some(code);
+    // The general code index does not distinguish virtual and direct methods.
+    let mut found = None;
+    for (kind, count) in counts.into_iter().enumerate() {
+        let mut id = 0usize;
+        for _ in 0..count {
+            id = id.checked_add(d.leb(&mut p)?)?;
+            let flags = d.leb(&mut p)?;
+            let code = d.leb(&mut p)?;
+            if call_descriptor(d, id).as_deref() != Some(desc) {
+                continue;
+            }
+            let valid = match desc {
+                // Public instance method, not native, abstract or a constructor.
+                "getCount()I" => kind == 1 && flags & (0x10000 | 0x400 | 0x100 | 0xf) == 1,
+                _ => kind == 0 && flags & 0x10008 == 0x10000,
+            };
+            if !valid
+                || code == 0
+                || d.ty(d.u16(d.row(88, 8, id)?)?)? != owner
+                || found.replace(code).is_some()
+            {
+                return None;
+            }
         }
     }
-    None
+    found
 }
 
 // Bind only the bundled Object.<init>, new DataSetObservable(), iput sequence.
@@ -3286,7 +3384,7 @@ fn pager_constructor(dexes: &[Dex]) -> Option<()> {
     if d.ty(d.u32(class + 8)?)? != "Ljava/lang/Object;" {
         return None;
     }
-    let code = direct_constructor(d, PAGER_ADAPTER, "<init>()V")?;
+    let code = pager_method(d, PAGER_ADAPTER, "<init>()V")?;
     if d.u16(code)? != 2 || d.u16(code + 2)? != 1 || d.u32(code + 12)? != 11 {
         return None;
     }
@@ -3916,7 +4014,8 @@ fn create(
             return None;
         }
     }
-    if !layout::pages_ready(&app.tree, &app.widgets) {
+    // Binding and counting do not instantiate or paint a page.
+    if app.pager.is_some() || !layout::pages_ready(&app.tree, &app.widgets) {
         return None;
     }
     if cached
@@ -4246,6 +4345,235 @@ mod trampoline_tests {
             }
         }
         b
+    }
+
+    // Extend the constructor fixture with a virtual count and a static array accessor.
+    fn pager_bind_dex() -> Vec<u8> {
+        let mut b = pager_ctor_dex();
+        b.resize(1200, 0);
+        for (header, old, len, new, count) in [
+            (56, 112, 40, 800, 17),
+            (64, 152, 28, 872, 10),
+            (72, 180, 24, 912, 5),
+            (88, 228, 32, 980, 7),
+        ] {
+            b.copy_within(old..old + len, new);
+            put(&mut b, header, count);
+            put(&mut b, header + 4, new as u32);
+        }
+        for (i, s) in [
+            PAGER,
+            "I",
+            "[I",
+            "setAdapter",
+            "getCount",
+            "access",
+            "layouts",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let pos = b.len() as u32;
+            put(&mut b, 840 + 4 * i, pos);
+            if i < 3 {
+                put(&mut b, 900 + 4 * i, 10 + i as u32);
+            }
+            b.push(s.len() as u8);
+            b.extend(s.bytes());
+            b.push(0);
+        }
+        b.copy_within(212..228, 1040);
+        for (at, v) in [
+            (80, 3),
+            (84, 1040),
+            (1056, 4 | (9 << 16)),
+            (1060, 16),
+            (940, 6),
+            (944, 972),
+            (972, 1),
+            (976, 2),
+            (952, 8),
+            (964, 9),
+            (968, 204),
+            (1012, 7 | (2 << 16)),
+            (1016, 13),
+            (1020, 5 | (3 << 16)),
+            (1024, 14),
+            (1028, 4 | (4 << 16)),
+            (1032, 15),
+        ] {
+            put(&mut b, at, v);
+        }
+        b[356..366].copy_from_slice(&[0, 1, 1, 0, 2, 1, 6, 9, 0xe0, 8]);
+        b[375] = 1;
+        b[384..388].copy_from_slice(&[5, 1, 0xc0, 8]);
+        for (at, regs, words) in [
+            (1064, 0x20002, &[0x206e_u16, 4, 0x10, 0xe][..]),
+            (1088, 0x10002, &[0x1054, 0, 0x1071, 6, 0, 0xc, 0x21, 0xf]),
+            (1120, 0x10001, &[0x54, 2, 0x11]),
+        ] {
+            put(&mut b, at, regs);
+            put(&mut b, at + 4, 2);
+            put(&mut b, at + 12, words.len() as u32);
+            for (j, w) in words.iter().enumerate() {
+                b[at + 16 + 2 * j..at + 18 + 2 * j].copy_from_slice(&w.to_le_bytes());
+            }
+        }
+        b
+    }
+
+    fn pager_fixture(bytes: Vec<u8>) -> (App, [Dex; 1], Reg) {
+        let dexes = [Dex(crate::Storage::Heap(bytes))];
+        let mut app = App::load(&dexes, ENTRY.into()).unwrap();
+        app.code.insert((ENTRY.into(), "bind()V".into()), 1064);
+        app.layout = Some(1);
+        app.pending_root = Some(Node {
+            name: layout::PAGER_TAG.into(),
+            attrs: HashMap::from([("id".into(), Value::Ref(7))]),
+            children: vec![],
+        });
+        app.objects
+            .insert(2, Reg::IntArray(Rc::new(RefCell::new(vec![9, 8, 7]))));
+        let adapter = radio_object(PAGE, HashMap::new());
+        app.exec(
+            &dexes,
+            PAGE,
+            "<init>(Ltest/Entry;)V",
+            &[adapter.clone(), Reg::This],
+            0,
+            &mut 64,
+            None,
+        )
+        .unwrap();
+        (app, dexes, adapter)
+    }
+
+    #[test]
+    fn pager_bind_executes_captured_array_count() {
+        let (mut app, dexes, adapter) = pager_fixture(pager_bind_dex());
+        let args = [Reg::Pending(7), adapter];
+        assert!(matches!(
+            app.exec(&dexes, PAGE, "getCount()I", &args[1..], 0, &mut 64, None),
+            Some(Reg::Int(3))
+        ));
+        app.exec(&dexes, ENTRY, "bind()V", &args, 0, &mut 64, None)
+            .expect("bind pager");
+        app.objects.insert(3, args[1].clone());
+        let (copy, _) = device::clone_activities(&app, &None);
+        let bound = |app: &App| {
+            let pager = app.pager.as_ref().unwrap();
+            assert_eq!((pager.id, pager.count), (7, 3));
+            let (Reg::Object(a), Reg::Object(b)) = (&pager.adapter, &app.objects[&3]) else {
+                panic!()
+            };
+            assert!(Rc::ptr_eq(a, b));
+            a.clone()
+        };
+        assert!(!Rc::ptr_eq(&bound(&app), &bound(&copy)));
+    }
+
+    #[test]
+    fn pager_bind_requires_virtual_integer_count() {
+        for (offset, value) in [
+            (385, 9),     // static
+            (375, 0),     // no virtual definition
+            (1118, 0x11), // return-object, even with an integer in the register
+            (1104, 0xff), // unsupported opcode
+        ] {
+            let mut bytes = pager_bind_dex();
+            bytes[offset] = value;
+            let (mut app, dexes, adapter) = pager_fixture(bytes);
+            let args = [Reg::Pending(7), adapter];
+            assert!(
+                app.exec(&dexes, ENTRY, "bind()V", &args, 0, &mut 64, None)
+                    .is_none(),
+                "offset {offset}"
+            );
+            assert!(app.pager.is_none());
+        }
+    }
+
+    #[test]
+    fn pager_bind_rejects_invalid_receivers_and_counts() {
+        for case in 0..7 {
+            let mut bytes = pager_bind_dex();
+            if case == 4 || case == 5 {
+                // const/16 v0, -1 or 4097; return v0
+                put(
+                    &mut bytes,
+                    1104,
+                    if case == 4 { 0xffff0013 } else { 0x10010013 },
+                );
+                bytes[1108] = 0xf;
+                bytes[1109] = 0;
+            }
+            let (mut app, dexes, adapter) = pager_fixture(bytes);
+            let mut args = [Reg::Pending(7), adapter];
+            let mut fuel = 64;
+            match case {
+                0 => args[0] = Reg::Pending(8),
+                1 => app.pending_root.as_mut().unwrap().name = "ViewPager".into(),
+                2 => args[1] = radio_object(PAGE, HashMap::new()),
+                3 => fuel = 4,
+                6 => {
+                    app.objects.remove(&2);
+                }
+                _ => {}
+            }
+            assert!(
+                app.exec(&dexes, ENTRY, "bind()V", &args, 0, &mut fuel, None)
+                    .is_none(),
+                "case {case}"
+            );
+            assert!(app.pager.is_none());
+        }
+    }
+
+    #[test]
+    fn pager_bind_rejects_incomplete_constructor() {
+        let (mut app, dexes, _) = pager_fixture(pager_bind_dex());
+        let partial = radio_object(PAGE, HashMap::new());
+        // Stop immediately after super, before the subclass returns.
+        assert!(app
+            .exec(
+                &dexes,
+                PAGE,
+                "<init>(Ltest/Entry;)V",
+                &[partial.clone(), Reg::This],
+                0,
+                &mut 2,
+                None
+            )
+            .is_none());
+        assert!(app
+            .exec(
+                &dexes,
+                ENTRY,
+                "bind()V",
+                &[Reg::Pending(7), partial],
+                0,
+                &mut 64,
+                None
+            )
+            .is_none());
+        assert!(app.pager.is_none());
+    }
+
+    #[test]
+    fn pager_bind_uses_dex_result_not_array_size() {
+        for n in [0, 19, 4096] {
+            let mut bytes = pager_bind_dex();
+            put(&mut bytes, 1104, (n << 16) | 0x13);
+            put(&mut bytes, 1108, 0xf);
+            let (mut app, dexes, adapter) = pager_fixture(bytes);
+            let args = [Reg::Pending(7), adapter];
+            app.exec(&dexes, ENTRY, "bind()V", &args, 0, &mut 64, None)
+                .unwrap();
+            assert_eq!(app.pager.as_ref().unwrap().count, n as usize);
+            assert!(app
+                .exec(&dexes, ENTRY, "bind()V", &args, 0, &mut 64, None)
+                .is_none());
+        }
     }
 
     #[test]
