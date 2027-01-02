@@ -101,8 +101,37 @@ struct PreferenceEditor {
     pending: RefCell<HashMap<String, bool>>,
 }
 
+const TEXT_VIEW_ARRAY: &str = "[Landroid/widget/TextView;";
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TextSlot {
+    Painted(usize),
+    Dynamic(usize),
+}
+type TextViewSlots = RefCell<Vec<Option<TextSlot>>>;
+
+#[derive(Clone, Default)]
+struct DynamicText {
+    attrs: HashMap<String, Value>,
+    painted: Option<usize>,
+}
+
+// Only unstyled numeric character references, never strip unsupported markup.
+fn numeric_entity(s: &str) -> Option<String> {
+    let digits = s.strip_prefix("&#")?.strip_suffix(';')?;
+    let (digits, radix) = digits
+        .strip_prefix(['x', 'X'])
+        .map_or((digits, 10), |s| (s, 16));
+    if digits.starts_with('+') {
+        return None;
+    }
+    let c = char::from_u32(u32::from_str_radix(digits, radix).ok()?)?;
+    (!c.is_control()).then(|| c.to_string())
+}
+
 #[derive(Clone)]
 enum Reg {
+    DynamicText(usize),
+    TextViewArray(Rc<TextViewSlots>),
     IntArray(Rc<RefCell<Vec<i32>>>),
     Preferences(BoolStore),
     Editor(Rc<PreferenceEditor>),
@@ -382,6 +411,9 @@ struct App {
     launch: Option<(Intent, i32)>,
     reply: Option<(Intent, i32)>,
     finished: bool,
+    pending_root: Option<Node>,
+    dynamic_text: Vec<DynamicText>,
+    attachments: Vec<(u32, usize)>,
     deferred: HashMap<u32, String>,
     hidden: HashMap<usize, Widget>,
     owner: String,
@@ -480,6 +512,9 @@ impl App {
             launch: None,
             reply: None,
             finished: false,
+            pending_root: None,
+            dynamic_text: Vec::new(),
+            attachments: Vec::new(),
             deferred: HashMap::new(),
             hidden: HashMap::new(),
             owner,
@@ -520,6 +555,26 @@ impl App {
                 .unwrap_or(Reg::Pending(id)),
             other => other,
         }
+    }
+    fn pending_linear(&mut self, id: u32, apk: Option<&mut ZipArchive<File>>) -> Option<&mut Node> {
+        if !self.tree.is_empty() {
+            return None;
+        }
+        if self.pending_root.is_none() {
+            self.pending_root = Some(read_layout(apk?, self.layout?)?.1);
+        }
+        let root = self.pending_root.as_mut()?;
+        if !unique_container(root, id, LINEAR_LAYOUT) {
+            return None;
+        }
+        let mut nodes = vec![root];
+        while let Some(node) = nodes.pop() {
+            if node.attrs.get("id") == Some(&Value::Ref(id)) {
+                return Some(node);
+            }
+            nodes.extend(&mut node.children);
+        }
+        None
     }
     fn view_id(&self, view: &Reg) -> Option<u32> {
         match view {
@@ -936,7 +991,7 @@ impl App {
             let ins = d.u16(p)?;
             let op = ins & 255;
             // An array result can only be consumed by the next move-result-object.
-            if op != 0x0c && matches!(result, Some(Reg::IntArray(_))) {
+            if op != 0x0c && matches!(result, Some(Reg::IntArray(_) | Reg::TextViewArray(_))) {
                 result = None;
             }
             let a = ins >> 8;
@@ -1149,10 +1204,11 @@ impl App {
                         };
                 }
                 0x21 => {
-                    let Reg::IntArray(array) = r.get(hi)? else {
-                        return None;
+                    let len = match r.get(hi)? {
+                        Reg::IntArray(array) => array.try_borrow().ok()?.len(),
+                        Reg::TextViewArray(array) => array.try_borrow().ok()?.len(),
+                        _ => return None,
                     };
-                    let len = array.try_borrow().ok()?.len();
                     *r.get_mut(lo)? = Reg::Int(len as i32);
                 }
                 0x23 => {
@@ -1160,12 +1216,52 @@ impl App {
                         return None;
                     };
                     let len = usize::try_from(*size).ok()?;
-                    if d.ty(word()?)? != "[I" || len > 4096 {
+                    if len > 4096 {
                         return None;
                     }
                     // Charge one extra step per cache line of bulk work.
-                    *fuel = fuel.checked_sub(len.div_ceil(16))?;
-                    *r.get_mut(lo)? = Reg::IntArray(Rc::new(RefCell::new(vec![0; len])));
+                    *r.get_mut(lo)? = match d.ty(word()?)? {
+                        "[I" => {
+                            *fuel = fuel.checked_sub(len.div_ceil(16))?;
+                            Reg::IntArray(Rc::new(RefCell::new(vec![0; len])))
+                        }
+                        TEXT_VIEW_ARRAY => {
+                            *fuel = fuel
+                                .checked_sub((len * size_of::<Option<TextSlot>>()).div_ceil(64))?;
+                            Reg::TextViewArray(Rc::new(RefCell::new(vec![None; len])))
+                        }
+                        _ => return None,
+                    };
+                }
+                0x46 | 0x4d => {
+                    let pair = word()?;
+                    let Reg::TextViewArray(array) = r.get(pair & 255)? else {
+                        return None;
+                    };
+                    let Reg::Int(index) = r.get(pair >> 8)? else {
+                        return None;
+                    };
+                    let index = usize::try_from(*index).ok()?;
+                    if op == 0x46 {
+                        let slot = *array.try_borrow().ok()?.get(index)?;
+                        *r.get_mut(a)? = match slot {
+                            Some(TextSlot::Painted(i)) => Reg::View(i),
+                            Some(TextSlot::Dynamic(i)) => Reg::DynamicText(i),
+                            None => Reg::Nil,
+                        };
+                    } else {
+                        let slot = match r.get(a)? {
+                            Reg::Nil | Reg::Int(0) => None,
+                            Reg::View(i) if self.widgets.get(*i)?.kind == "TextView" => {
+                                Some(TextSlot::Painted(*i))
+                            }
+                            Reg::DynamicText(i) if *i < self.dynamic_text.len() => {
+                                Some(TextSlot::Dynamic(*i))
+                            }
+                            _ => return None,
+                        };
+                        *array.try_borrow_mut().ok()?.get_mut(index)? = slot;
+                    }
                 }
                 0x26 => {
                     let Reg::IntArray(array) = r.get(a)? else {
@@ -1234,10 +1330,15 @@ impl App {
                 0x22 => *r.get_mut(a)? = Reg::New(d.ty(word()?)?.into()),
                 0x5b => {
                     let key = word()?;
-                    if let value @ Reg::IntArray(_) = r.get(lo)? {
+                    if let value @ (Reg::IntArray(_) | Reg::TextViewArray(_)) = r.get(lo)? {
                         let field = d.row(80, 8, key)?;
                         let owner = d.ty(d.u16(field)?)?;
-                        if d.ty(d.u16(field + 2)?)? != "[I" {
+                        let expected = if matches!(value, Reg::IntArray(_)) {
+                            "[I"
+                        } else {
+                            TEXT_VIEW_ARRAY
+                        };
+                        if d.ty(d.u16(field + 2)?)? != expected {
                             return None;
                         }
                         match r.get(hi)? {
@@ -1522,6 +1623,102 @@ impl App {
                     let third = if count >= 3 { reg(2)? } else { Reg::Nil };
                     let args = packed;
                     let hi = count;
+                    match (op, owner, sig.as_str(), hi, &first, &second, &third) {
+                        (
+                            0x70,
+                            VIEW,
+                            "<init>(Landroid/content/Context;)V",
+                            2,
+                            Reg::New(t),
+                            Reg::This,
+                            _,
+                        ) if t == VIEW
+                            && self.tree.is_empty()
+                            && self.dynamic_text.len() < 4096 =>
+                        {
+                            r[args & 15] = Reg::DynamicText(self.dynamic_text.len());
+                            self.dynamic_text.push(DynamicText::default());
+                            continue;
+                        }
+                        (
+                            0x71,
+                            "Landroid/text/Html;",
+                            "fromHtml(Ljava/lang/String;)Landroid/text/Spanned;",
+                            1,
+                            Reg::Text(s),
+                            _,
+                            _,
+                        ) => {
+                            result = Some(Reg::Text(numeric_entity(s)?));
+                            continue;
+                        }
+                        (0x6e, VIEW, signature, 2, Reg::DynamicText(i), arg, _) => {
+                            let child = self.dynamic_text.get_mut(*i)?;
+                            let (name, value) = match (signature, arg) {
+                                ("setText(Ljava/lang/CharSequence;)V", Reg::Text(s)) => {
+                                    ("text", Value::Text(s.clone()))
+                                }
+                                ("setTextColor(I)V", Reg::Int(c)) => {
+                                    ("textColor", Value::Color(*c as u32))
+                                }
+                                ("setTextSize(F)V", Reg::Int(_) | Reg::Float(_)) => {
+                                    let size = f32::from_bits(match arg {
+                                        Reg::Float(b) => *b,
+                                        Reg::Int(b) => *b as u32,
+                                        _ => return None,
+                                    });
+                                    if !size.is_finite() || size < 0. {
+                                        return None;
+                                    }
+                                    ("textSize", Value::Dim(size, 2))
+                                }
+                                _ => return None,
+                            };
+                            if let Some(index) = child.painted {
+                                let w = self.widgets.get_mut(index)?;
+                                match &value {
+                                    Value::Text(s) => w.text = s.clone(),
+                                    Value::Color(c) => w.color = *c,
+                                    Value::Dim(size, 2) => w.size = *size,
+                                    _ => return None,
+                                }
+                            }
+                            child.attrs.insert(name.into(), value);
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            LINEAR_LAYOUT,
+                            "addView(Landroid/view/View;)V",
+                            2,
+                            Reg::Pending(id),
+                            Reg::DynamicText(i),
+                            _,
+                        ) => {
+                            self.pending_linear(*id, apk.as_deref_mut())?;
+                            if self.attachments.iter().any(|(_, child)| child == i) {
+                                return None;
+                            }
+                            self.attachments.push((*id, *i));
+                            continue;
+                        }
+                        (0x6e, LINEAR_LAYOUT, "removeAllViews()V", 1, Reg::Pending(id), _, _) => {
+                            let root = self.pending_linear(*id, apk.as_deref_mut())?;
+                            let mut removed = std::collections::HashSet::new();
+                            let mut nodes = vec![&*root];
+                            while let Some(node) = nodes.pop() {
+                                if let Some(Value::Ref(key)) = node.attrs.get("id") {
+                                    removed.insert(*key);
+                                }
+                                nodes.extend(&node.children);
+                            }
+                            root.children.clear();
+                            self.attachments
+                                .retain(|(parent, _)| !removed.contains(parent));
+                            continue;
+                        }
+                        _ => {}
+                    }
                     match (op,owner,sig.as_str(),hi,&first,&second,&third){
                     (0x70,o,"<init>(Landroid/content/Context;Ljava/util/LinkedList;)V"|"<init>(Landroid/content/Context;Ljava/util/ArrayList;)V",3,Reg::New(t),Reg::This,Reg::Collection(list)) if o==t && sig.contains(list.ty.as_str())=>{r[args&15]=Reg::Adapter(std::rc::Rc::new(recycler::Adapter::bind(d,o,list.clone())?));continue;}
                     (0x6e,RECYCLER,"setAdapter(Landroid/support/v7/widget/RecyclerView$Adapter;)V",2,Reg::Pending(id),Reg::Adapter(adapter),_) if self.recycler==Some(*id)=>{self.adapter=Some(adapter.clone());continue;}
@@ -1879,6 +2076,15 @@ impl App {
                      (0x72,"Landroid/content/SharedPreferences;","getStringSet(Ljava/lang/String;Ljava/util/Set;)Ljava/util/Set;",3,Reg::Object(_),Reg::Text(_),_)=>{result=Some(Reg::Nil);continue},
                      (0x71,"Ljava/lang/Integer;","parseInt(Ljava/lang/String;)I",1,Reg::Text(text),_,_)=>{result=Some(Reg::Int(text.parse().ok()?));continue},
                      (0x6e,o,"getResources()Landroid/content/res/Resources;",1,Reg::This,_,_) if o==self.owner||o==self.parent||o==ACT||o==COMPAT||o==ANDROIDX=>{result=Some(Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(Object{class:"Landroid/content/res/Resources;".into(),fields:HashMap::new()}))));continue},
+                     (0x6e,"Landroid/content/res/Resources;","getIntArray(I)[I",2,Reg::Object(receiver),Reg::Int(id),_) if receiver.try_borrow().ok()?.class == owner => {
+                         // onCreate can read arrays before the layout has been inflated.
+                         if self.strings.is_none() {
+                             self.strings = Some(Resources::parse(&entry(apk.as_deref_mut()?, "resources.arsc")?)?);
+                         }
+                         let values = self.strings.as_ref()?.int_array(*id as u32, fuel)?;
+                         result = Some(Reg::IntArray(Rc::new(RefCell::new(values))));
+                         continue
+                     },
                      (0x6e,"Landroid/content/res/Resources;","getConfiguration()Landroid/content/res/Configuration;",1,Reg::Object(_),_,_)=>{let fields=HashMap::new();result=Some(Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(Object{class:"Landroid/content/res/Configuration;".into(),fields}))));continue},
                      (0x6e,"Landroid/content/res/Resources;","getIdentifier(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I",4,Reg::Object(_),Reg::Text(_),Reg::Text(_))=>{result=Some(Reg::Int(0));continue},
                      (0x6e,VIEW,"setText(Ljava/lang/CharSequence;)V",2,Reg::Pending(id),Reg::Text(text),_)=>{self.deferred.insert(*id,text.clone());continue},
@@ -3322,7 +3528,11 @@ fn create(
             Some(z),
         );
         // Preserve partial inflation for ordinary screens only, never for a redirect.
-        if redirects == 0 && app.layout.is_some() {
+        if redirects == 0
+            && app.layout.is_some()
+            && app.pending_root.is_none()
+            && app.dynamic_text.is_empty()
+        {
             break;
         }
         created?;
@@ -3351,9 +3561,28 @@ fn create(
         redirects += 1;
     }
 
-    let res = Resources::parse(&entry(z, "resources.arsc")?)?;
+    let cached = app.strings.is_some();
+    let res = match app.strings.take() {
+        Some(res) => res,
+        None => Resources::parse(&entry(z, "resources.arsc")?)?,
+    };
     let path = res.string(app.layout?)?;
-    let root = resources::xml(&entry(z, path)?)?;
+    // Append after onCreate so setters through array aliases affect measurement.
+    let mut positions = Vec::new();
+    for (id, i) in std::mem::take(&mut app.attachments) {
+        let attrs = std::mem::take(&mut app.dynamic_text.get_mut(i)?.attrs);
+        let parent = app.pending_linear(id, None)?;
+        positions.push((id, parent.children.len(), i));
+        parent.children.push(Node {
+            name: "TextView".into(),
+            attrs,
+            children: Vec::new(),
+        });
+    }
+    let root = match app.pending_root.take() {
+        Some(root) => root,
+        None => resources::xml(&entry(z, path)?)?,
+    };
     let screen = if root.name == "android.support.design.widget.CoordinatorLayout" {
         let adapter = if app.recycler.is_some() {
             if !app.linear {
@@ -3367,6 +3596,26 @@ fn create(
     } else {
         layout::inflate(&root, &res, W, H, 1., 1.)?
     };
+    // XML siblings can be unpainted containers. Resolve by direct branch ordinal,
+    // not by assuming the new children occupy the tail of the widget list.
+    for (id, ordinal, i) in positions {
+        let parent = screen.tree.iter().position(|branch| match &branch.view {
+            Shape::Container(w) => w.id == id,
+            Shape::Painted(j) => screen.widgets[*j].id == id,
+        })?;
+        let branch = screen
+            .tree
+            .iter()
+            .filter(|b| b.parent == Some(parent))
+            .nth(ordinal)?;
+        let Shape::Painted(index) = branch.view else {
+            return None;
+        };
+        if screen.widgets.get(index)?.kind != "TextView" {
+            return None;
+        }
+        app.dynamic_text.get_mut(i)?.painted = Some(index);
+    }
     app.widgets = screen.widgets;
     app.tree = screen.tree;
     app.scrolls = screen.scrolls;
@@ -3404,7 +3653,8 @@ fn create(
     if !layout::pages_ready(&app.tree, &app.widgets) {
         return None;
     }
-    if app.bar.is_some()
+    if cached
+        || app.bar.is_some()
         || dexes
             .iter()
             .any(|d| d.0.windows(BUILDER.len()).any(|s| s == BUILDER.as_bytes()))
@@ -3797,6 +4047,12 @@ mod trampoline_tests {
         .concat()
     }
     fn archive(d: &Dex) -> std::path::PathBuf {
+        archive_with_types(d, &[])
+    }
+    fn archive_with_types(d: &Dex, types: &[u8]) -> std::path::PathBuf {
+        archive_page(d, types, None)
+    }
+    fn archive_page(d: &Dex, types: &[u8], custom: Option<Vec<u8>>) -> std::path::PathBuf {
         let mut ty = chunk(
             0x201,
             28,
@@ -3805,6 +4061,7 @@ mod trampoline_tests {
         for (i, v) in [(8, 1), (12, 1), (16, 32), (20, 8)] {
             put(&mut ty, i, v);
         }
+        ty.extend(types);
         let mut pkg = chunk(0x200, 288, &ty);
         put(&mut pkg, 8, 127);
         let mut table = chunk(2, 12, &[pool(&["page.xml"]), pkg].concat());
@@ -3818,6 +4075,7 @@ mod trampoline_tests {
             ]
             .concat(),
         );
+        let layout = custom.unwrap_or(layout);
         let filter = element(
             6,
             &[],
@@ -3876,6 +4134,69 @@ mod trampoline_tests {
         }
         zip.finish().unwrap();
         path
+    }
+    #[test]
+    fn int_array_from_apk_before_inflation() {
+        // Reuse the window/decor method slots for getResources and getIntArray.
+        let words = [
+            0x106e, 10, 2, 0x0c, 0x115, 0x7f02, 0x206e, 11, 0x10, 0x0c, 0x11,
+        ];
+        let Dex(crate::Storage::Heap(mut b)) = dex(&[], &words) else {
+            unreachable!()
+        };
+        for (i, text) in [
+            (14, "Landroid/content/res/Resources;"),
+            (15, "[I"),
+            (16, "getResources"),
+            (17, "getIntArray"),
+        ] {
+            let at = b.len() as u32;
+            put(&mut b, 112 + i * 4, at);
+            b.push(text.len() as u8);
+            b.extend(text.bytes());
+            b.push(0);
+        }
+        put(&mut b, 244 + 12 * 6, 364); // (I)[I
+        let len = b.len() as u32;
+        put(&mut b, 32, len);
+        let dexes = [Dex(crate::Storage::Heap(b))];
+        let mut ty = chunk(0x201, 28, &[0; 32]);
+        for (i, v) in [
+            (8, 2),
+            (12, 1),
+            (16, 32),
+            (20, 8),
+            (32, 0x10010),
+            (44, 1),
+            (48, 0x01000001),
+            (52, 0x1c000008),
+            (56, 0xff123456),
+        ] {
+            put(&mut ty, i, v);
+        }
+        let path = archive_with_types(&dexes[0], &ty);
+        let mut z = package(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let mut app = App::load(&dexes, PAGE.into()).unwrap();
+        let code = app.code_for(&dexes, "onCreate", BUNDLE).unwrap();
+        let desc = "read(Landroid/os/Bundle;)[I";
+        app.code.insert((PAGE.into(), desc.into()), code);
+        for apk in [Some(&mut z), None] {
+            let result = app.exec(
+                &dexes,
+                PAGE,
+                desc,
+                &[Reg::This, Reg::Bundle],
+                0,
+                &mut 20,
+                apk,
+            );
+            let Some(Reg::IntArray(values)) = result else {
+                panic!("missing resource array")
+            };
+            assert_eq!(&*values.borrow(), &[0xff123456u32 as i32]);
+            values.borrow_mut()[0] = 0;
+        }
     }
     // super.onCreate; new Intent(this, Page.class); startActivity; finish; return
     const FORWARD: &[u16] = &[
@@ -4045,6 +4366,191 @@ mod trampoline_tests {
             Some(Reg::Text(action)) if action == "android.intent.action.MAIN")
         );
         assert!(action_call(&get, &[Reg::Nil]).is_none());
+    }
+
+    #[test]
+    fn pending_linear_replaces_xml_children() {
+        let clear = [0x106e, 11, 0];
+        let app = linear_page("LinearLayout", &clear).unwrap();
+        assert!(app.widgets.iter().all(|w| w.text != "old"));
+        assert!(layout::container_field(
+            &app.tree,
+            &app.widgets,
+            7,
+            "LinearLayout"
+        ));
+        assert!(linear_page("RadioGroup", &clear).is_none());
+    }
+
+    #[test]
+    fn pending_linear_inflates_dynamic_text_in_order() {
+        let body = [
+            0x106e, 11, 0, // removeAllViews
+            0x122, 11, 0x2070, 15, 0x21, // new TextView(this)
+            0x1312, 0x3323, 14, // v3 = new TextView[1]
+            0x12, 0x14d, 3, 0x112, 0x146, 3, // array[0] = child; child = array[0]
+            0x7012, 0x206e, 10, 2, 0xc, // recover parent
+            0x31a, 32, 0x1071, 20, 3, 0x30c, 0x206e, 17, 0x31, // numeric HTML
+            0x315, 0x41a0, 0x206e, 18, 0x31, // 20sp
+            0x206e, 16, 0x10, // addView
+            0x314, 0x3456, 0xff12, 0x206e, 19, 0x31, // color after attachment
+        ];
+        let add = [0x206e, 16, 0x10];
+        let app = linear_page("LinearLayout", &body).unwrap();
+        let [w] = app.widgets.as_slice() else {
+            panic!("{:?}", app.widgets)
+        };
+        assert_eq!((&*w.text, w.size, w.color, w.id), ("★", 20., 0xff123456, 0));
+        assert!(w.rect[2] > 0 && w.rect[3] > 0);
+        assert!(linear_page("LinearLayout", &[&body[..], &add].concat()).is_none());
+        let replace = [&body[..], &[0x106e, 11, 0], &add].concat();
+        assert_eq!(
+            linear_page("LinearLayout", &replace).unwrap().widgets.len(),
+            1
+        );
+        let second = [&body[..], &body[3..]].concat();
+        let app = linear_page("LinearLayout", &second).unwrap();
+        assert_eq!(app.widgets.len(), 2);
+        assert!(app.widgets[1].rect[0] > app.widgets[0].rect[0]);
+        let appended = linear_page("LinearLayout", &body[3..]).unwrap();
+        assert_eq!(appended.widgets[0].text, "old");
+        assert_eq!(appended.widgets[1].text, "★");
+        assert_eq!(appended.dynamic_text[0].painted, Some(1));
+        assert!(linear_page("LinearLayout", &[0x106e, 11, 0, 0x112, 0x206e, 16, 0x10]).is_none());
+    }
+
+    #[test]
+    fn clearing_ancestor_discards_nested_attachments() {
+        let body = [
+            0x6012, 0x206e, 10, 2, 0xc, // nested layout 6
+            0x122, 11, 0x2070, 15, 0x21, 0x206e, 16, 0x10, // attach child
+            0x7012, 0x206e, 10, 2, 0xc, 0x106e, 11, 0, // clear ancestor 7
+            0x206e, 16, 0x10,
+        ]; // reattach to ancestor
+        let app = linear_fixture("LinearLayout", &body, true).unwrap();
+        assert_eq!(app.dynamic_text[0].painted, Some(0));
+    }
+    fn linear_page(tag: &str, body: &[u16]) -> Option<App> {
+        linear_fixture(tag, body, false)
+    }
+    fn linear_fixture(tag: &str, body: &[u16], nested: bool) -> Option<App> {
+        // v0 = findViewById(7), v2 = this. Reuse the trampoline's spare slots.
+        let words = [&CONTENT[..9], &[0x7012, 0x206e, 10, 2, 0xc], body, &[0xe]].concat();
+        let Dex(crate::Storage::Heap(mut b)) = dex(&[], &words) else {
+            unreachable!()
+        };
+        for (i, text) in [
+            (14, LINEAR_LAYOUT),
+            (15, OBJECT),
+            (16, "findViewById"),
+            (17, "removeAllViews"),
+        ] {
+            let at = b.len() as u32;
+            put(&mut b, 112 + 4 * i, at);
+            b.push(text.len() as u8);
+            b.extend(text.bytes());
+            b.push(0);
+        }
+        put(&mut b, 240 + 12 * 5, 10);
+        put(&mut b, 244 + 12 * 5, 332 + 8 * 4);
+        put(&mut b, 372 + 8 * 11, 9);
+        // Extend the DEX tables for the TextView constructor, setters and array.
+        let extra = [
+            VIEW,
+            "Ljava/lang/CharSequence;",
+            "F",
+            TEXT_VIEW_ARRAY,
+            "Landroid/text/Html;",
+            "Ljava/lang/String;",
+            "Landroid/text/Spanned;",
+            "addView",
+            "setText",
+            "setTextSize",
+            "setTextColor",
+            "fromHtml",
+            "&#9733;",
+        ];
+        let strings = b.len();
+        b.extend_from_within(112..192);
+        b.resize(strings + 4 * (20 + extra.len()), 0);
+        put(&mut b, 56, 20 + extra.len() as u32);
+        put(&mut b, 60, strings as u32);
+        for (i, text) in extra.iter().enumerate() {
+            let at = b.len() as u32;
+            put(&mut b, strings + 4 * (20 + i), at);
+            b.push(text.len() as u8);
+            b.extend(text.bytes());
+            b.push(0);
+        }
+        let types = b.len();
+        b.extend_from_within(192..236);
+        for i in 20..25u32 {
+            b.extend(i.to_le_bytes());
+        }
+        put(&mut b, types + 3 * 4, 25);
+        put(&mut b, types + 5 * 4, 26);
+        put(&mut b, 64, 16);
+        put(&mut b, 68, types as u32);
+        let methods = b.len();
+        b.extend_from_within(372..492);
+        b.resize(methods + 21 * 8, 0);
+        put(&mut b, 88, 21);
+        put(&mut b, 92, methods as u32);
+        let protos = b.len();
+        b.extend_from_within(236..332);
+        b.resize(protos + 14 * 12, 0);
+        put(&mut b, 72, 14);
+        put(&mut b, 76, protos as u32);
+        for (i, (owner, name, arg, ret)) in [
+            (11, 9, 2, 8),
+            (9, 27, 10, 8),
+            (11, 28, 12, 8),
+            (11, 29, 13, 8),
+            (11, 30, 0, 8),
+            (15, 31, 3, 5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let list = b.len() as u32;
+            b.extend(1u32.to_le_bytes());
+            b.extend((arg as u32).to_le_bytes());
+            put(&mut b, protos + 12 * (8 + i) + 4, ret);
+            put(&mut b, protos + 12 * (8 + i) + 8, list);
+            put(
+                &mut b,
+                methods + 8 * (15 + i),
+                owner | ((8 + i as u32) << 16),
+            );
+            put(&mut b, methods + 8 * (15 + i) + 4, name);
+        }
+        let len = b.len() as u32;
+        put(&mut b, 32, len);
+        let mut content = element(2, &[(3, 4)], &[]);
+        if nested {
+            content = element(0, &[(1, 6)], &content);
+            put(&mut content, 16 + 32, 8 | (1 << 24));
+        }
+        let mut parent = element(0, &[(1, 7)], &content);
+        put(&mut parent, 16 + 32, 8 | (1 << 24));
+        let xml = chunk(
+            3,
+            8,
+            &[pool(&[tag, "id", "TextView", "text", "old"]), parent].concat(),
+        );
+        let path = archive_page(&Dex(crate::Storage::Heap(b)), &[], Some(xml));
+        let mut z = package(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        create(
+            &load_dexes(&mut z)?,
+            PAGE.into(),
+            Intent::launcher(),
+            &mut z,
+            watch::Watch::off(),
+            NamedPreferences::default(),
+            true,
+        )
+        .map(|x| x.0)
     }
 
     #[test]
@@ -4953,7 +5459,19 @@ mod static_encoding {
     }
 
     fn execute_field(ty: &str, values: &[u8], words: &[u16], receiver: Option<Reg>) -> Option<Reg> {
-        let scalar = if matches!(ty, "I" | "Z" | "[I") {
+        field_fixture(ty, values, words, receiver, None)
+    }
+
+    const DOTS: &str = "[Landroid/widget/TextView;";
+
+    fn field_fixture(
+        ty: &str,
+        values: &[u8],
+        words: &[u16],
+        receiver: Option<Reg>,
+        view: Option<Reg>,
+    ) -> Option<Reg> {
+        let scalar = if matches!(ty, "I" | "Z") || ty.starts_with('[') {
             ty
         } else {
             "D"
@@ -4999,14 +5517,14 @@ mod static_encoding {
         }
         let code = bytes.len().next_multiple_of(4);
         bytes.resize(code + 16, 0);
-        bytes[code] = if ty == "[I" {
+        bytes[code] = if ty.starts_with('[') {
             6
         } else if wide_instance {
             3
         } else {
             2
         };
-        bytes[code + 2] = u8::from(instance);
+        bytes[code + 2] = u8::from(instance) + u8::from(view.is_some());
         bytes[code + 12] = u8::try_from(words.len()).unwrap();
         for word in words {
             bytes.extend_from_slice(&word.to_le_bytes());
@@ -5024,10 +5542,128 @@ mod static_encoding {
             format!("get(){ty}")
         };
         app.code.insert((OWNER.into(), desc.clone()), code);
-        let input = [receiver.unwrap_or(Reg::This)];
-        let args: &[Reg] = if instance { &input } else { &[] };
-        let mut fuel = if ty == "[I" { 20 } else { 10 };
+        let mut input = Vec::new();
+        if let Some(view) = view {
+            for kind in ["TextView", "Button"] {
+                app.widgets.push(Widget {
+                    kind: kind.into(),
+                    rect: [0; 4],
+                    text: String::new(),
+                    id: 0,
+                    size: 14.,
+                    color: 0,
+                    background: None,
+                    src: None,
+                    click: None,
+                });
+            }
+            input.push(view);
+        }
+        if instance {
+            input.push(receiver.unwrap_or(Reg::This));
+        }
+        let args = &input;
+        let mut fuel = if ty.starts_with('[') { 20 } else { 10 };
         app.exec(&dexes, OWNER, &desc, args, 0, &mut fuel, None)
+    }
+
+    #[test]
+    fn text_view_array_retains_field_alias() {
+        let words = [
+            0x2012, 0x23, 0, 0x505b, 0, // dots = new TextView[2]
+            0x0307, 0x1212, 0x44d, 0x0203, // alias[1] = v4
+            0x5354, 0, 0x346, 0x0203, 0x311, // v3 = dots[1]
+        ];
+        for receiver in [Reg::This, radio_object(OWNER, HashMap::new())] {
+            assert!(matches!(
+                field_fixture(DOTS, &[], &words, Some(receiver), Some(Reg::View(0))),
+                Some(Reg::View(0))
+            ));
+        }
+    }
+
+    #[test]
+    fn text_view_array_checks_types_bounds_and_nulls() {
+        let run = |code: &[u16], view| field_fixture(DOTS, &[], code, Some(Reg::This), Some(view));
+        let roundtrip = [0x1012, 0x23, 0, 0x112, 0x44d, 0x100, 0x46, 0x100, 0x11];
+        for view in [
+            Reg::View(1),
+            Reg::View(2),
+            Reg::This,
+            Reg::Int(1),
+            Reg::Pending(1),
+        ] {
+            assert!(run(&roundtrip, view).is_none());
+        }
+        for view in [Reg::Nil, Reg::Int(0)] {
+            assert!(matches!(run(&roundtrip, view), Some(Reg::Nil)));
+        }
+        assert!(matches!(
+            run(&[0x1012, 0x23, 0, 0x112, 0x46, 0x100, 0x11], Reg::Nil),
+            Some(Reg::Nil)
+        ));
+        assert!(matches!(
+            run(&[0x2012, 0x23, 0, 0x21, 0xf], Reg::Nil),
+            Some(Reg::Int(2))
+        ));
+        for index in [0xf112, 0x1112] {
+            for op in [0x44d, 0x46] {
+                assert!(run(&[0x1012, 0x23, 0, index, op, 0x100, 0x11], Reg::View(0)).is_none());
+            }
+        }
+        for code in [
+            &[0xf012, 0x23, 0, 0x11][..],
+            &[0x13, 4097, 0x23, 0, 0x11],
+            &[0x1012, 0x23, 0, 0x112, 0x44, 0x100, 0xf],
+            &[0x1012, 0x23, 0, 0x46, 0x400, 0x11],
+            &[0x1012, 0x23, 0, 0x46],
+        ] {
+            assert!(run(code, Reg::View(0)).is_none());
+        }
+        for ty in [
+            "[Ljava/lang/Object;",
+            "[[Landroid/widget/TextView;",
+            "[Landroid/widget/Button;",
+        ] {
+            assert!(execute_field(ty, &[], &[0x1012, 0x23, 0, 0x11], Some(Reg::This)).is_none());
+        }
+        assert!(execute_field("[I", &[], &roundtrip, Some(Reg::This)).is_none());
+        let array = Reg::TextViewArray(Rc::new(RefCell::new(vec![])));
+        assert!(
+            field_fixture("[I", &[], &[0x545b, 0, 0xe], Some(Reg::This), Some(array)).is_none()
+        );
+    }
+
+    #[test]
+    fn text_view_array_snapshot_preserves_aliases_without_sharing_slots() {
+        let (mut app, _) = named_fixture();
+        let slots = Rc::new(RefCell::new(vec![Some(TextSlot::Painted(0))]));
+        app.objects.insert(0, Reg::TextViewArray(slots.clone()));
+        let mut caller = app.clone();
+        caller.objects.insert(
+            0,
+            radio_object(
+                OWNER,
+                HashMap::from([(1, Reg::TextViewArray(slots.clone()))]),
+            ),
+        );
+        let saved = device::clone_activities(&app, &Some((caller, Images::new(), 1)));
+        slots.borrow_mut()[0] = None;
+        for _ in 0..2 {
+            let (active, caller) = device::clone_activities(&saved.0, &saved.1);
+            let Reg::TextViewArray(a) = &active.objects[&0] else {
+                panic!()
+            };
+            let Reg::Object(obj) = &caller.as_ref().unwrap().0.objects[&0] else {
+                panic!()
+            };
+            let Reg::TextViewArray(b) = &obj.borrow().fields[&1] else {
+                panic!()
+            };
+            assert!(Rc::ptr_eq(a, b));
+            assert_eq!(a.borrow()[0], Some(TextSlot::Painted(0)));
+            b.borrow_mut()[0] = None;
+        }
     }
 
     #[test]

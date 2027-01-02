@@ -25,6 +25,7 @@ struct ActivityCopy {
     editors: HashMap<*const PreferenceEditor, Rc<PreferenceEditor>>,
     objects: HashMap<*const RefCell<Object>, ObjectRef>,
     arrays: HashMap<*const RefCell<Vec<i32>>, Rc<RefCell<Vec<i32>>>>,
+    text_views: HashMap<*const TextViewSlots, Rc<TextViewSlots>>,
     unvisited: Vec<ObjectRef>,
 }
 
@@ -38,6 +39,13 @@ impl ActivityCopy {
 
     fn detach(&mut self, value: &mut Reg) {
         match value {
+            Reg::TextViewArray(array) => {
+                *array = self
+                    .text_views
+                    .entry(Rc::as_ptr(array))
+                    .or_insert_with(|| Rc::new(RefCell::clone(array)))
+                    .clone();
+            }
             Reg::IntArray(array) => {
                 *array = self
                     .arrays
