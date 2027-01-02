@@ -98,6 +98,11 @@ impl Dex {
     fn u32(&self, p: usize) -> Option<usize> {
         Some(u32::from_le_bytes(self.0.get(p..p.checked_add(4)?)?.try_into().ok()?) as usize)
     }
+    #[cfg(feature = "blood-dex")]
+    fn leb(&self, p: &mut usize) -> Option<usize> {
+        blood_dex::leb(&self.0, p)
+    }
+    #[cfg(not(feature = "blood-dex"))]
     fn leb(&self, p: &mut usize) -> Option<usize> {
         let mut n = 0;
         for shift in [0, 7, 14, 21, 28] {
@@ -367,6 +372,9 @@ fn start_engine(engine: launcher::Engine) {
         }
     }
 }
+#[cfg(feature = "blood-dex")]
+mod blood_dex;
+
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
     let named = std::env::args().next().is_some_and(|name| {

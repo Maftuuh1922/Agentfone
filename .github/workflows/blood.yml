@@ -1,0 +1,55 @@
+name: Native Blood DEX
+on:
+  push:
+    branches: ['native/blood']
+permissions:
+  contents: read
+jobs:
+  dex:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: linux-x86_64
+            digest: 634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab
+            ext: so
+          - os: macos-15
+            arch: macos-arm64
+            digest: 302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed
+            ext: dylib
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build pinned native decoder
+        working-directory: runtime/blood
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/blood"
+          mkdir "$root"
+          curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-${{ matrix.arch }}.tar.gz -o "$root/compiler.tgz"
+          printf '%s  %s\n' '${{ matrix.digest }}' "$root/compiler.tgz" | shasum -a 256 -c -
+          tar -xzf "$root/compiler.tgz" -C "$root"
+          compiler=$(find "$root" -type f -name blood -print -quit)
+          "$compiler" build dexcore --release --emit cdylib --emit-header "$root/dex.h" -o "$root/libphone_dex.${{ matrix.ext }}"
+          python3 check.py "$root/libphone_dex.${{ matrix.ext }}"
+          if [[ $RUNNER_OS == macOS ]]; then
+            mkdir "$root/intel"
+            "$compiler" build dexcore --target macos-x64 --release --emit cdylib --emit-header "$root/intel/dex.h" -o "$root/intel/libphone_dex.dylib"
+            lipo -verify_arch x86_64 "$root/intel/libphone_dex.dylib"
+          fi
+      - name: Test both native entry points
+        working-directory: runtime
+        run: |
+          export RUSTFLAGS="-L native=$RUNNER_TEMP/blood -C link-arg=-Wl,-rpath,$RUNNER_TEMP/blood"
+          cargo test --locked --features blood-dex --bins blood_dex::
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: native-dex-macos-intel
+          path: ${{ runner.temp }}/blood/intel/
+          retention-days: 2

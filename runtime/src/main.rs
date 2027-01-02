@@ -89,6 +89,11 @@ impl Dex {
     fn u32(&self, p: usize) -> Option<usize> {
         Some(u32::from_le_bytes(self.0.get(p..p.checked_add(4)?)?.try_into().ok()?) as usize)
     }
+    #[cfg(feature = "blood-dex")]
+    fn leb(&self, p: &mut usize) -> Option<usize> {
+        blood_dex::leb(&self.0, p)
+    }
+    #[cfg(not(feature = "blood-dex"))]
     fn leb(&self, p: &mut usize) -> Option<usize> {
         let mut n = 0;
         for shift in [0, 7, 14, 21, 28] {
@@ -321,6 +326,9 @@ enum Value<'a> {
     Text(&'a str),
     Widget(Option<&'a str>),
 }
+#[cfg(feature = "blood-dex")]
+mod blood_dex;
+
 fn main() {
     let mut args = std::env::args_os().skip(1).peekable();
     if args

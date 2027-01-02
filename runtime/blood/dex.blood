@@ -1,0 +1,20 @@
+namespace dexcore
+
+/// Decode one Dalvik ULEB32 from up to five little-endian bytes.
+/// Low three bits: consumed bytes, even on failure. Upper bits: value + 1 or zero.
+@export("phone_uleb")
+pub fn decode(packed: u64, count: u64) -> u64 {
+    if count > 5 { return 0 }
+    let value = 0u64
+    let factor = 1u64
+    let remaining = packed
+    for index in 0..count {
+        let byte = remaining % 256
+        if index == 4 && byte > 15 { return 5 }
+        value += (byte % 128) * factor
+        if byte < 128 { return (value + 1) * 8 + index + 1 }
+        remaining = remaining / 256
+        factor = factor * 128
+    }
+    count
+}

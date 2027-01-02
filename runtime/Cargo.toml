@@ -16,6 +16,7 @@ name = "agentfone"
 path = "src/agentfone.rs"
 
 [features]
+blood-dex = []
 heap-profile = []
 
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]

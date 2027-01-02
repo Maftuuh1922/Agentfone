@@ -2,6 +2,7 @@ name: ci
 
 on:
   push:
+    branches-ignore: ['native/blood']
   pull_request:
 
 jobs:

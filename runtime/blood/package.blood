@@ -1,0 +1,4 @@
+Package {
+    name: "dexcore"
+    ffi: Ffi { symbols: ["phone_uleb"] }
+}
