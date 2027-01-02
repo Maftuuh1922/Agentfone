@@ -895,7 +895,13 @@ impl App {
         }
         handled((!matches!(value, Reg::Nil)).then_some(value))
     }
-    fn validate_page_listener(&self, dexes: &[Dex], class: &str) -> Option<()> {
+    fn validate_listener(
+        &self,
+        dexes: &[Dex],
+        class: &str,
+        interface: &str,
+        callbacks: &[(&str, usize)],
+    ) -> Option<()> {
         if !self.app_class(class) {
             return None;
         }
@@ -906,16 +912,11 @@ impl App {
         if d.u32(def + 4)? & 0x600 != 0
             || interfaces == 0
             || d.u32(interfaces)? != 1
-            || d.ty(d.u16(interfaces + 4)?)?
-                != "Landroidx/viewpager/widget/ViewPager$OnPageChangeListener;"
+            || d.ty(d.u16(interfaces + 4)?)? != interface
         {
             return None;
         }
-        for (desc, inputs) in [
-            ("onPageScrolled(IFI)V", 4),
-            ("onPageSelected(I)V", 2),
-            ("onPageScrollStateChanged(I)V", 2),
-        ] {
+        for &(desc, inputs) in callbacks {
             let code = pager_method(d, class, desc)?;
             if self.code.get(&(class.into(), desc.into())) != Some(&code)
                 || d.u16(code + 2)? != inputs
@@ -1794,6 +1795,32 @@ impl App {
                     let owner = d.ty(d.u16(d.row(88, 8, id)?)?)?;
                     let sig = call_descriptor(d, id)?;
                     let third = if count >= 3 { reg(2)? } else { Reg::Nil };
+                    if owner == BUTTON
+                        && sig == "setOnClickListener(Landroid/view/View$OnClickListener;)V"
+                    {
+                        let (Reg::Pending(id), Reg::Object(listener)) = (&first, &second) else {
+                            return None;
+                        };
+                        if op != 0x6e || count != 2 || !self.tree.is_empty() {
+                            return None;
+                        }
+                        let layout = self.layout?;
+                        let class = listener.try_borrow().ok()?.class.clone();
+                        self.validate_listener(
+                            dexes,
+                            &class,
+                            "Landroid/view/View$OnClickListener;",
+                            &[("onClick(Landroid/view/View;)V", 2)],
+                        )?;
+                        if self.pending_root.is_none() {
+                            self.pending_root = Some(read_layout(apk.as_deref_mut()?, layout)?.1);
+                        }
+                        if !unique_container(self.pending_root.as_ref()?, *id, BUTTON) {
+                            return None;
+                        }
+                        self.holds.entry(*id).or_default().click = Some(second);
+                        continue;
+                    }
                     if owner == PAGER
                         && sig == "addOnPageChangeListener(Landroidx/viewpager/widget/ViewPager$OnPageChangeListener;)V"
                     {
@@ -1806,7 +1833,16 @@ impl App {
                             return None;
                         }
                         let class = listener.try_borrow().ok()?.class.clone();
-                        self.validate_page_listener(dexes, &class)?;
+                        self.validate_listener(
+                            dexes,
+                            &class,
+                            "Landroidx/viewpager/widget/ViewPager$OnPageChangeListener;",
+                            &[
+                                ("onPageScrolled(IFI)V", 4),
+                                ("onPageSelected(I)V", 2),
+                                ("onPageScrollStateChanged(I)V", 2),
+                            ],
+                        )?;
                         // Registration only: keep insertion order and repeated references.
                         self.pager.as_mut()?.page_listeners.push(second);
                         continue;
@@ -3414,6 +3450,7 @@ fn pager_method(d: &Dex, owner: &str, desc: &str) -> Option<usize> {
             let valid = match desc {
                 // Public instance method, not native, abstract or a constructor.
                 "getCount()I"
+                | "onClick(Landroid/view/View;)V"
                 | "onPageScrolled(IFI)V"
                 | "onPageSelected(I)V"
                 | "onPageScrollStateChanged(I)V" => {
@@ -4603,6 +4640,146 @@ mod trampoline_tests {
         app.code.insert((ENTRY.into(), "listen()V".into()), 2032);
         let listener = radio_object(LISTENER, HashMap::from([(0, Reg::This)]));
         (app, dexes, listener)
+    }
+
+    fn button_listener_dex() -> Vec<u8> {
+        // Reuse the listener fixture's registration and first virtual method slots.
+        let mut b = pager_listener_dex();
+        for (index, text) in [
+            (18, "Landroid/view/View$OnClickListener;"),
+            (19, "Landroid/view/View;"),
+            (20, "setOnClickListener"),
+            (21, "onClick"),
+            (22, BUTTON),
+        ] {
+            let pos = b.len() as u32;
+            put(&mut b, 1500 + 4 * index, pos);
+            b.push(text.len() as u8);
+            b.extend(text.bytes());
+            b.push(0);
+        }
+        put(&mut b, 1628, 22); // type 7: Button instead of ViewPager
+        put(&mut b, 1992, 12);
+        b[2013] = 1;
+        // onClick(View): retain the actual view on the listener, then return.
+        put(&mut b, 2076, 3);
+        put(&mut b, 2080, 0x0003015b);
+        put(&mut b, 2084, 0xe);
+        b
+    }
+
+    fn button_fixture(bytes: Vec<u8>) -> (App, [Dex; 1], Reg) {
+        let (mut app, dexes, _) = pager_fixture(bytes);
+        app.code.insert((ENTRY.into(), "listen()V".into()), 2032);
+        let listener = radio_object(LISTENER, HashMap::from([(0, Reg::This)]));
+        app.pending_root.as_mut().unwrap().children.push(Node {
+            name: "Button".into(),
+            attrs: HashMap::from([("id".into(), Value::Ref(8))]),
+            children: vec![],
+        });
+        (app, dexes, listener)
+    }
+
+    #[test]
+    fn pending_button_listener_rejects_invalid_call_or_callback() {
+        for (offset, byte) in [
+            (2048, 0x71), // invoke-static
+            (2049, 0x10), // wrong arity
+            (1984, 12),   // wrong setter parameter / interface
+            (1958, 0),    // no interface list
+            (1951, 4),    // abstract class
+            (2015, 9),    // static callback
+            (1992, 8),    // onClick(int)
+            (2066, 1),    // wrong callback input count
+            (2076, 0),    // empty code
+        ] {
+            let mut bytes = button_listener_dex();
+            bytes[offset] = byte;
+            let (mut app, dexes, listener) = button_fixture(bytes);
+            assert!(
+                app.exec(
+                    &dexes,
+                    ENTRY,
+                    "listen()V",
+                    &[Reg::Pending(8), listener],
+                    0,
+                    &mut 2,
+                    None
+                )
+                .is_none(),
+                "offset {offset}"
+            );
+            assert!(app.holds.is_empty());
+        }
+    }
+
+    #[test]
+    fn pending_button_listener_requires_unique_xml_and_app_object() {
+        for case in 0..8 {
+            let (mut app, dexes, listener) = button_fixture(button_listener_dex());
+            let mut args = [Reg::Pending(8), listener];
+            let children = &mut app.pending_root.as_mut().unwrap().children;
+            match case {
+                0 => args[0] = Reg::Pending(9),
+                1 => args[0] = Reg::View(0),
+                2 => args[1] = Reg::This,
+                3 => args[1] = Reg::Nil,
+                4 => args[1] = radio_object(PAGE, HashMap::new()),
+                5 => children[0].name = "ImageButton".into(),
+                6 => children.push(children[0].clone()),
+                _ => app.layout = None,
+            }
+            assert!(
+                app.exec(&dexes, ENTRY, "listen()V", &args, 0, &mut 2, None)
+                    .is_none(),
+                "case {case}"
+            );
+            assert!(app.holds.is_empty());
+        }
+    }
+
+    #[test]
+    fn pending_button_listener_retains_receiver_across_snapshot_and_click() {
+        let (mut app, dexes, listener) = button_fixture(button_listener_dex());
+        app.objects.insert(3, listener.clone());
+        app.exec(
+            &dexes,
+            ENTRY,
+            "listen()V",
+            &[Reg::Pending(8), listener],
+            0,
+            &mut 2,
+            None,
+        )
+        .expect("register only");
+        let check = |app: &App| {
+            let (Some(Reg::Object(actual)), Reg::Object(expected)) =
+                (&app.holds[&8].click, &app.objects[&3])
+            else {
+                panic!()
+            };
+            assert!(Rc::ptr_eq(actual, expected));
+            assert!(matches!(actual.borrow().fields.get(&0), Some(Reg::This)));
+            assert!(!actual.borrow().fields.contains_key(&3));
+            actual.clone()
+        };
+        let original = check(&app);
+        let (mut copy, _) = device::clone_activities(&app, &None);
+        let saved = check(&copy);
+        assert!(!Rc::ptr_eq(&original, &saved));
+        let receiver = copy.holds[&8].click.clone().unwrap();
+        copy.exec(
+            &dexes,
+            LISTENER,
+            "onClick(Landroid/view/View;)V",
+            &[receiver, Reg::View(4)],
+            0,
+            &mut 2,
+            None,
+        )
+        .unwrap();
+        assert!(matches!(saved.borrow().fields.get(&3), Some(Reg::View(4))));
+        check(&app);
     }
 
     #[test]
