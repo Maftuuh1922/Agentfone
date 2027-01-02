@@ -24,6 +24,11 @@ const LINEAR: &str = "Landroid/support/v7/widget/LinearLayoutManager;";
 const BUTTON: &str = "Landroid/widget/Button;";
 const LINEAR_LAYOUT: &str = "Landroid/widget/LinearLayout;";
 const PAGER: &str = "Landroidx/viewpager/widget/ViewPager;";
+const PAGER_ADAPTER: &str = "Landroidx/viewpager/widget/PagerAdapter;";
+const DATA_SET_OBSERVABLE: &str = "Landroid/database/DataSetObservable;";
+// A superclass in another DEX can have the same field index as this$0.
+// Reserve a slot outside the u16 field operand space, resolved by descriptor.
+const PAGER_OBSERVABLE: usize = 1 << 16;
 const SCROLL: &str = "Landroid/widget/ScrollView;";
 const RECYCLER: &str = "Landroid/support/v7/widget/RecyclerView;";
 const BAR: &str = "Landroid/support/v7/widget/Toolbar;";
@@ -395,6 +400,88 @@ fn call_descriptor(d: &Dex, id: usize) -> Option<String> {
     s.push_str(d.ty(d.u32(proto + 4)?)?);
     Some(s)
 }
+// Recognize an API outline by its definition, without indexing or executing library code.
+fn status_bridge(dexes: &[Dex], caller: &Dex, id: usize, owner: &str) -> Option<()> {
+    fn window_int_void(d: &Dex, m: usize) -> Option<bool> {
+        let proto = d.row(72, 12, d.u16(m + 2)?)?;
+        let list = d.u32(proto + 8)?;
+        Some(
+            d.ty(d.u32(proto + 4)?)? == "V"
+                && list != 0
+                && d.u32(list)? == 2
+                && d.ty(d.u16(list + 4)?)? == "Landroid/view/Window;"
+                && d.ty(d.u16(list + 6)?)? == "I",
+        )
+    }
+    let reference = caller.row(88, 8, id)?;
+    let name = caller.string(caller.u32(reference + 4)?)?;
+    let class = owner.strip_prefix('L')?.strip_suffix(';')?;
+    if class
+        .split('/')
+        .any(|part| part.is_empty() || part.contains([';', '[', '.']))
+        || name.is_empty()
+        || name.starts_with('<')
+        || !window_int_void(caller, reference)?
+    {
+        return None;
+    }
+    let mut definition = None;
+    for d in dexes {
+        for i in 0..d.u32(96)? {
+            let c = d.row(96, 32, i)?;
+            if d.ty(d.u32(c)?)? == owner && definition.replace((d, c)).is_some() {
+                return None;
+            }
+        }
+    }
+    let (d, c) = definition?;
+    // No inherited initialization, interfaces, encoded values, fields or virtual methods.
+    let mut p = d.u32(c + 24)?;
+    if d.u32(c + 4)? != 0x1011
+        || d.ty(d.u32(c + 8)?)? != "Ljava/lang/Object;"
+        || d.u32(c + 12)? != 0
+        || d.u32(c + 28)? != 0
+        || p == 0
+        || d.leb(&mut p)? != 0
+        || d.leb(&mut p)? != 0
+    {
+        return None;
+    }
+    let direct = d.leb(&mut p)?;
+    if d.leb(&mut p)? != 0 || direct > d.u32(88)? {
+        return None;
+    }
+    let mut code = None;
+    let mut idx = 0usize;
+    for _ in 0..direct {
+        idx = idx.checked_add(d.leb(&mut p)?)?;
+        let flags = d.leb(&mut p)?;
+        let at = d.leb(&mut p)?;
+        let m = d.row(88, 8, idx)?;
+        let candidate = d.string(d.u32(m + 4)?)?;
+        if d.ty(d.u16(m)?)? != owner || candidate == "<clinit>" {
+            return None;
+        }
+        if candidate == name
+            && window_int_void(d, m)?
+            && (flags != 0x1049 || at == 0 || code.replace(at).is_some())
+        {
+            return None;
+        }
+    }
+    let at = code?;
+    // Two inputs only; no catches. Exactly invoke-virtual {v0,v1}; return-void.
+    (d.u16(at)? == 2
+        && d.u16(at + 2)? == 2
+        && d.u16(at + 4)? == 2
+        && d.u16(at + 6)? == 0
+        && d.u32(at + 12)? == 4
+        && d.u16(at + 16)? == 0x206e
+        && d.method(d.u16(at + 18)?)? == ("Landroid/view/Window;", "setStatusBarColor", "I")
+        && d.u16(at + 20)? == 0x10
+        && d.u16(at + 22)? == 0xe)
+        .then_some(())
+}
 #[derive(Clone)]
 struct App {
     preferences: NamedPreferences,
@@ -763,6 +850,11 @@ impl App {
         if !self.app_class(&target) || !self.code.contains_key(&(target.clone(), sig.to_owned())) {
             return Some(None);
         }
+        let pager_ctor = sig.starts_with("<init>(")
+            && parent_of(dexes, &target).as_deref() == Some(PAGER_ADAPTER);
+        if pager_ctor && (op != 0x70 || !matches!(first, Reg::New(_))) {
+            return None;
+        }
         let mut args = Vec::new();
         for i in 0..hi {
             args.push(slot(i)?);
@@ -776,6 +868,20 @@ impl App {
             r[regs & 15] = Reg::Object(obj);
         }
         let value = self.exec(dexes, &target, sig, &args, depth + 1, fuel, apk)?;
+        if pager_ctor {
+            let Reg::Object(receiver) = args.first()? else {
+                return None;
+            };
+            if !matches!(value, Reg::Nil)
+                || !receiver
+                    .try_borrow()
+                    .ok()?
+                    .fields
+                    .contains_key(&PAGER_OBSERVABLE)
+            {
+                return None;
+            }
+        }
         handled((!matches!(value, Reg::Nil)).then_some(value))
     }
     fn app_class(&self, class: &str) -> bool {
@@ -1166,6 +1272,13 @@ impl App {
                     if let Reg::Object(obj) = r.get(hi)?.clone() {
                         let value = {
                             let obj = obj.try_borrow().ok()?;
+                            let key = if obj.fields.contains_key(&PAGER_OBSERVABLE)
+                                && pager_observable_field(d, key).is_some()
+                            {
+                                PAGER_OBSERVABLE
+                            } else {
+                                key
+                            };
                             obj.fields.get(&key).cloned().or_else(|| {
                                 obj.fields
                                     .contains_key(&usize::MAX)
@@ -1625,6 +1738,36 @@ impl App {
                     let owner = d.ty(d.u16(d.row(88, 8, id)?)?)?;
                     let sig = call_descriptor(d, id)?;
                     let third = if count >= 3 { reg(2)? } else { Reg::Nil };
+                    if owner == PAGER_ADAPTER && sig.starts_with("<init>(") {
+                        let (Reg::Object(receiver), Some(Reg::Object(this))) =
+                            (&first, args.first())
+                        else {
+                            return None;
+                        };
+                        if op != 0x70
+                            || count != 1
+                            || sig != "<init>()V"
+                            || name != "<init>"
+                            || !desc.ends_with(")V")
+                            || !std::rc::Rc::ptr_eq(receiver, this)
+                            || direct_constructor(d, class, desc)? != code
+                            || class == PAGER_ADAPTER
+                            || d.u32(d.definition(class)? + 4)? & 0x600 != 0
+                            || d.ty(d.u32(d.definition(class)? + 8)?)? != PAGER_ADAPTER
+                        {
+                            return None;
+                        }
+                        let mut obj = receiver.try_borrow_mut().ok()?;
+                        if obj.class != class || obj.fields.contains_key(&PAGER_OBSERVABLE) {
+                            return None;
+                        }
+                        pager_constructor(dexes)?;
+                        obj.fields.insert(
+                            PAGER_OBSERVABLE,
+                            radio_object(DATA_SET_OBSERVABLE, HashMap::new()),
+                        );
+                        continue;
+                    }
                     let args = packed;
                     let hi = count;
                     match (op, owner, sig.as_str(), hi, &first, &second, &third) {
@@ -1986,7 +2129,11 @@ impl App {
                             2,
                             Reg::Window,
                             Reg::Int(color),
-                        ) => {
+                        )
+                        | (0x71, _, _, 2, Reg::Window, Reg::Int(color)) => {
+                            if op == 0x71 {
+                                status_bridge(dexes, d, id, owner)?;
+                            }
                             // The full viewport has no separate status bar surface to tint.
                             if *color != 0 || self.window_flags != DRAWS_SYSTEM_BAR_BACKGROUNDS {
                                 return None;
@@ -3099,6 +3246,71 @@ fn framework_static(class: &str, name: &str) -> Option<Reg> {
 }
 // Field indices are local to the defining DEX. Do not infer an instance
 // declaration from the field_id table (which includes static references).
+fn pager_observable_field(d: &Dex, key: usize) -> Option<()> {
+    let field = static_field(d, key)?;
+    (field.owner == PAGER_ADAPTER && field.name == "mObservable" && field.ty == DATA_SET_OBSERVABLE)
+        .then_some(())
+}
+
+fn direct_constructor(d: &Dex, owner: &str, desc: &str) -> Option<usize> {
+    let class = d.definition(owner)?;
+    let mut p = d.u32(class + 24)?;
+    let fields = d.leb(&mut p)? + d.leb(&mut p)?;
+    let direct = d.leb(&mut p)?;
+    d.leb(&mut p)?;
+    for _ in 0..fields {
+        d.leb(&mut p)?;
+        d.leb(&mut p)?;
+    }
+    let mut id = 0usize;
+    for _ in 0..direct {
+        id = id.checked_add(d.leb(&mut p)?)?;
+        let flags = d.leb(&mut p)?;
+        let code = d.leb(&mut p)?;
+        if call_descriptor(d, id)? == desc {
+            return (flags & 0x10008 == 0x10000
+                && code != 0
+                && d.ty(d.u16(d.row(88, 8, id)?)?)? == owner)
+                .then_some(code);
+        }
+    }
+    None
+}
+
+// Bind only the bundled Object.<init>, new DataSetObservable(), iput sequence.
+// Do not open general library dispatch or skip unknown constructor side effects.
+fn pager_constructor(dexes: &[Dex]) -> Option<()> {
+    let (d, class) = dexes
+        .iter()
+        .find_map(|d| Some((d, d.definition(PAGER_ADAPTER)?)))?;
+    if d.ty(d.u32(class + 8)?)? != "Ljava/lang/Object;" {
+        return None;
+    }
+    let code = direct_constructor(d, PAGER_ADAPTER, "<init>()V")?;
+    if d.u16(code)? != 2 || d.u16(code + 2)? != 1 || d.u32(code + 12)? != 11 {
+        return None;
+    }
+    let mut words = [0; 11];
+    for (i, word) in words.iter_mut().enumerate() {
+        *word = d.u16(code + 16 + i * 2)?;
+    }
+    let [0x1070, base, 1, 0x22, ty, 0x1070, init, 0, 0x105b, field, 0xe] = words else {
+        return None;
+    };
+    if d.ty(ty)? != DATA_SET_OBSERVABLE {
+        return None;
+    }
+    for (method, owner) in [(base, "Ljava/lang/Object;"), (init, DATA_SET_OBSERVABLE)] {
+        if d.ty(d.u16(d.row(88, 8, method)?)?)? != owner
+            || call_descriptor(d, method)? != "<init>()V"
+        {
+            return None;
+        }
+    }
+    pager_observable_field(d, field)?;
+    declared_instance(d, PAGER_ADAPTER, field)
+}
+
 fn declared_instance(d: &Dex, owner: &str, key: usize) -> Option<()> {
     let mut p = d.u32(d.definition(owner)? + 24)?;
     if p == 0 {
@@ -3944,6 +4156,240 @@ mod trampoline_tests {
     fn put(b: &mut [u8], i: usize, v: u32) {
         b[i..i + 4].copy_from_slice(&v.to_le_bytes());
     }
+    // DEX with a captured activity, its adapter and the bundled AndroidX constructor.
+    fn pager_ctor_dex() -> Vec<u8> {
+        let strings = [
+            ACT,
+            "Landroid/database/DataSetObservable;",
+            "Landroidx/viewpager/widget/PagerAdapter;",
+            "Ljava/lang/Object;",
+            ENTRY,
+            PAGE,
+            "V",
+            "<init>",
+            "this$0",
+            "mObservable",
+        ];
+        let mut b = vec![0; 520];
+        for (at, v) in [
+            (56, 10),
+            (60, 112),
+            (64, 7),
+            (68, 152),
+            (72, 2),
+            (76, 180),
+            (80, 2),
+            (84, 212),
+            (88, 4),
+            (92, 228),
+            (96, 3),
+            (100, 260),
+            (184, 6),
+            (196, 6),
+            (200, 204),
+            (204, 1),
+            (208, 4),
+            (212, 5 | (4 << 16)),
+            (216, 8),
+            (220, 2 | (1 << 16)),
+            (224, 9),
+        ] {
+            put(&mut b, at, v);
+        }
+        for (i, s) in strings.iter().enumerate() {
+            let pos = b.len() as u32;
+            put(&mut b, 112 + 4 * i, pos);
+            if i < 7 {
+                put(&mut b, 152 + 4 * i, i as u32);
+            }
+            b.push(s.len() as u8);
+            b.extend(s.bytes());
+            b.push(0);
+        }
+        for (i, method) in [5 | (1 << 16), 2, 3, 1].into_iter().enumerate() {
+            put(&mut b, 228 + 8 * i, method);
+            put(&mut b, 232 + 8 * i, 7);
+        }
+        for (i, (ty, parent)) in [(4, 0), (5, 2), (2, 3)].into_iter().enumerate() {
+            put(&mut b, 260 + 32 * i, ty);
+            put(&mut b, 268 + 32 * i, parent);
+            put(&mut b, 284 + 32 * i, 356 + 16 * i as u32);
+        }
+        let child = [0x015b, 0, 0x1070, 1, 0, 0xe];
+        let parent = [0x1070, 2, 1, 0x22, 1, 0x1070, 3, 0, 0x105b, 1, 0xe];
+        for (i, words) in [child.as_slice(), parent.as_slice()]
+            .into_iter()
+            .enumerate()
+        {
+            let at = 404 + i * 40;
+            let id = i as u8;
+            let data = 372 + 16 * i;
+            b[data..data + 12].copy_from_slice(&[
+                0,
+                1,
+                1,
+                0,
+                id,
+                0x12,
+                id,
+                0x81,
+                0x80,
+                4,
+                at as u8 | 128,
+                (at >> 7) as u8,
+            ]);
+            put(&mut b, at, if i == 0 { 0x20002 } else { 0x10002 });
+            put(&mut b, at + 4, 1);
+            put(&mut b, at + 12, words.len() as u32);
+            for (j, w) in words.iter().enumerate() {
+                b[at + 16 + 2 * j..at + 18 + 2 * j].copy_from_slice(&u16::to_le_bytes(*w));
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn pager_ctor_preserves_capture_and_snapshot_aliases() {
+        use std::rc::Rc;
+        let dexes = [Dex(crate::Storage::Heap(pager_ctor_dex()))];
+        let mut app = App::load(&dexes, ENTRY.into()).unwrap();
+        let mut instances = Vec::new();
+        for i in 0..2 {
+            let receiver = radio_object(PAGE, HashMap::new());
+            app.exec(
+                &dexes,
+                PAGE,
+                "<init>(Ltest/Entry;)V",
+                &[receiver.clone(), Reg::This],
+                0,
+                &mut 64,
+                None,
+            )
+            .expect("adapter constructor");
+            let Reg::Object(obj) = &receiver else {
+                panic!()
+            };
+            assert!(matches!(obj.borrow().fields.get(&0), Some(Reg::This)));
+            let observable = obj
+                .borrow()
+                .fields
+                .values()
+                .find_map(|v| match v {
+                    Reg::Object(o) => Some(o.clone()),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(
+                observable.borrow().class,
+                "Landroid/database/DataSetObservable;"
+            );
+            instances.push(observable);
+            app.objects.insert(i, receiver);
+        }
+        assert!(!Rc::ptr_eq(&instances[0], &instances[1]));
+        app.objects.insert(2, Reg::Object(instances[0].clone()));
+        let (copy, _) = device::clone_activities(&app, &None);
+        let Reg::Object(obj) = &copy.objects[&0] else {
+            panic!()
+        };
+        let Reg::Object(alias) = &copy.objects[&2] else {
+            panic!()
+        };
+        assert!(!Rc::ptr_eq(alias, &instances[0]));
+        assert!(obj
+            .borrow()
+            .fields
+            .values()
+            .any(|v| matches!(v, Reg::Object(o) if Rc::ptr_eq(o, alias))));
+    }
+
+    #[test]
+    fn pager_ctor_requires_direct_subclass_and_exact_super_call() {
+        // Class parent, invoke opcode/count/register, constructor flags, field
+        // name/type/staticness and the allocation and store in the library body.
+        for (at, byte) in [
+            (297, 4),
+            (300, 3),
+            (424, 0x6e),
+            (425, 0x20),
+            (428, 1),
+            (238, 1),
+            (379, 0x89),
+            (393, 0x1a),
+            (224, 8),
+            (222, 3),
+            (468, 3),
+            (478, 0),
+            (480, 0),
+        ] {
+            let mut bytes = pager_ctor_dex();
+            bytes[at] = byte;
+            let dexes = [Dex(crate::Storage::Heap(bytes))];
+            let mut app = App::load(&dexes, ENTRY.into()).unwrap();
+            let receiver = radio_object(PAGE, HashMap::new());
+            assert!(
+                app.exec(
+                    &dexes,
+                    PAGE,
+                    "<init>(Ltest/Entry;)V",
+                    &[receiver.clone(), Reg::This],
+                    0,
+                    &mut 64,
+                    None
+                )
+                .is_none(),
+                "offset {at}"
+            );
+            let Reg::Object(obj) = receiver else { panic!() };
+            assert!(!obj.borrow().fields.contains_key(&PAGER_OBSERVABLE));
+        }
+    }
+
+    #[test]
+    fn pager_ctor_requires_fresh_receiver_and_reads_inherited_field() {
+        for (invoke, fresh, skip_super) in [
+            (0x2070, true, false),
+            (0x206e, true, false),
+            (0x2070, false, false),
+            (0x2070, true, true),
+        ] {
+            let mut bytes = pager_ctor_dex();
+            // new-instance, invoke-direct, iget-object mObservable, return-object
+            let words: [u16; 8] = [0x22, 5, invoke, 0, 0x10, 0x0054, 1, 0x11];
+            put(&mut bytes, 484, 0x20002);
+            put(&mut bytes, 496, 8);
+            for (i, w) in words.into_iter().enumerate() {
+                bytes[500 + 2 * i..502 + 2 * i].copy_from_slice(&w.to_le_bytes());
+            }
+            if skip_super {
+                bytes[424] = 0xe;
+                bytes[425] = 0;
+            }
+            if !fresh {
+                put(&mut bytes, 500, 0);
+            }
+            let dexes = [Dex(crate::Storage::Heap(bytes))];
+            let mut app = App::load(&dexes, ENTRY.into()).unwrap();
+            app.code.insert((ENTRY.into(), "make()V".into()), 484);
+            let value = app.exec(
+                &dexes,
+                ENTRY,
+                "make()V",
+                &[radio_object(PAGE, HashMap::new()), Reg::This],
+                0,
+                &mut 64,
+                None,
+            );
+            if fresh && invoke == 0x2070 && !skip_super {
+                assert!(
+                    matches!(value, Some(Reg::Object(o)) if o.borrow().class == DATA_SET_OBSERVABLE)
+                );
+            } else {
+                assert!(value.is_none(), "invoke {invoke:#x}, fresh {fresh}");
+            }
+        }
+    }
+
     // Minimal interpreter fixture: two Activity classes with separate onCreate bodies.
     fn dex(entry: &[u16], page: &[u16]) -> Dex {
         let strings = [
@@ -4324,6 +4770,13 @@ mod trampoline_tests {
 
     // Use the decor fixture's slots 11..13 for Window methods instead.
     fn status_page(words: &[u16], wrong_descriptor: Option<usize>) -> Option<(App, Images)> {
+        start_dex(&Dex(crate::Storage::Heap(status_bytes(
+            words,
+            wrong_descriptor,
+        ))))
+    }
+
+    fn status_bytes(words: &[u16], wrong_descriptor: Option<usize>) -> Vec<u8> {
         let Dex(crate::Storage::Heap(mut b)) = dex(FORWARD, words) else {
             unreachable!()
         };
@@ -4347,7 +4800,7 @@ mod trampoline_tests {
         }
         let len = b.len() as u32;
         put(&mut b, 32, len);
-        start_dex(&Dex(crate::Storage::Heap(b)))
+        b
     }
 
     const STATUS: &[u16] = &[
@@ -4355,6 +4808,146 @@ mod trampoline_tests {
         0x115, 0x8000, 0x206e, 11, 0x10, // addFlags(FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         0x112, 0x206e, 12, 0x10, // setStatusBarColor(TRANSPARENT)
     ];
+
+    fn bridge_dex(definition: bool) -> Vec<u8> {
+        let mut b = status_bytes(&[&STATUS[..10], &[0x2071, 14, 0x10, 0xe]].concat(), None);
+        for (id, value) in [
+            (2, "Lother/Outline;"),
+            (5, "Ljava/lang/Object;"),
+            (15, "relay"),
+        ] {
+            let pos = b.len() as u32;
+            put(&mut b, 112 + id * 4, pos);
+            b.push(value.len() as u8);
+            b.extend(value.bytes());
+            b.push(0);
+        }
+        put(&mut b, 352, 9); // proto 2: (Window, int)void
+        put(&mut b, 484, 2 | (2 << 16));
+        put(&mut b, 488, 15);
+        if definition {
+            put(&mut b, 96, 1);
+            put(&mut b, 492, 2);
+            put(&mut b, 496, 0x1011);
+            put(&mut b, 500, 5);
+            // One direct method, flags 0x1049, code at 2048.
+            b[556..565].copy_from_slice(&[0, 0, 1, 0, 14, 0xc9, 0x20, 0x80, 16]);
+            b.resize(2048, 0);
+            for word in [2u16, 2, 2, 0, 0, 0, 4, 0, 0x206e, 12, 0x10, 0xe] {
+                b.extend(word.to_le_bytes());
+            }
+        }
+        let len = b.len() as u32;
+        put(&mut b, 32, len);
+        b
+    }
+
+    fn run_bridge(bytes: Vec<Vec<u8>>) -> Option<i32> {
+        let dexes: Vec<_> = bytes
+            .into_iter()
+            .map(|b| Dex(crate::Storage::Heap(b)))
+            .collect();
+        let mut app = App::load(&dexes, PAGE.into())?;
+        app.exec(
+            &dexes,
+            PAGE,
+            "onCreate(Landroid/os/Bundle;)V",
+            &[Reg::This, Reg::Nil],
+            0,
+            &mut 50,
+            None,
+        )?;
+        app.status_bar_color
+    }
+
+    #[test]
+    fn status_bridge_forwards_across_dexes() {
+        let mut caller = bridge_dex(false);
+        // The caller need not even reference Window.setStatusBarColor itself.
+        put(&mut caller, 472, 17);
+        assert_eq!(run_bridge(vec![bridge_dex(true), caller]), Some(0));
+    }
+
+    #[test]
+    fn status_bridge_rejects_unproven_definitions() {
+        let def = bridge_dex(true);
+        let caller = bridge_dex(false);
+        assert_eq!(run_bridge(vec![caller.clone()]), None);
+        assert_eq!(
+            run_bridge(vec![def.clone(), def.clone(), caller.clone()]),
+            None
+        );
+        for (at, byte) in [
+            (496, 1),
+            (500, 1),
+            (504, 1),
+            (520, 1), // class flags, parent, interfaces, values
+            (559, 1),
+            (561, 0x89),
+            (562, 0), // virtual methods, missing bridge or synthetic
+            (484, 1),
+            (488, 11),
+            (352, 1),
+            (354, 9),
+            (264, 0), // owner, name, parameters, return
+            (2048, 3),
+            (2050, 1),
+            (2052, 1),
+            (2054, 1),
+            (2060, 5), // frame, catches, extras
+            (2064, 0x71),
+            (2065, 0x10),
+            (2066, 11),
+            (2068, 1),
+            (2070, 0xf),
+            (468, 1),
+            (470, 0), // wrong target owner or prototype
+        ] {
+            let mut bad = def.clone();
+            bad[at] = byte;
+            assert_eq!(run_bridge(vec![bad, caller.clone()]), None, "offset {at}");
+        }
+        let mut duplicate = def.clone();
+        duplicate[558] = 2;
+        duplicate[565..570].copy_from_slice(&[0, 0xc9, 0x20, 0x80, 16]);
+        assert_eq!(run_bridge(vec![duplicate, caller.clone()]), None);
+
+        let mut init = def.clone();
+        init[558] = 2;
+        init[560..569].copy_from_slice(&[13, 8, 0x80, 16, 1, 0xc9, 0x20, 0x80, 16]);
+        put(&mut init, 476, 2); // method 13: ()V
+        put(&mut init, 188, 2000);
+        init[2000..2010].copy_from_slice(b"\x08<clinit>\0");
+        assert_eq!(run_bridge(vec![init, caller.clone()]), None);
+
+        let mut invalid = vec![def, caller];
+        for b in &mut invalid {
+            put(b, 200, 0); // primitive I cannot own a bridge
+        }
+        assert_eq!(run_bridge(invalid), None);
+    }
+
+    #[test]
+    fn status_bridge_checks_caller_and_transparent_binding() {
+        let caller = bridge_dex(false);
+        let page = (caller[582] as usize & 127) | ((caller[583] as usize) << 7);
+        for (at, byte) in [
+            (484, 1),
+            (488, 11),
+            (352, 1),
+            (354, 9),
+            (264, 0),
+            (page + 27, 0),    // missing draws-system-bar flag
+            (page + 35, 0xf1), // opaque white
+            (page + 36, 0x6e),
+            (page + 37, 0x10),
+            (page + 40, 1),
+        ] {
+            let mut bad = caller.clone();
+            bad[at] = byte;
+            assert_eq!(run_bridge(vec![bridge_dex(true), bad]), None, "offset {at}");
+        }
+    }
 
     #[test]
     fn status_bar_transparent_survives_content_installation() {
