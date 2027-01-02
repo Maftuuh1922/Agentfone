@@ -428,6 +428,8 @@ struct App {
     back_super: bool,
     layout: Option<u32>,
     decor_visibility: i32,
+    window_flags: i32,
+    status_bar_color: Option<i32>,
     widgets: Vec<Widget>,
     // Views from the layout. Dialogs and toasts exist only as widgets.
     tree: Vec<Branch>,
@@ -527,6 +529,8 @@ impl App {
             back_super: false,
             layout: None,
             decor_visibility: 0,
+            window_flags: 0,
+            status_bar_color: None,
             widgets: vec![],
             tree: vec![],
             scrolls: vec![],
@@ -1956,11 +1960,49 @@ impl App {
                             continue;
                         }
                     }
+                    const DRAWS_SYSTEM_BAR_BACKGROUNDS: i32 = i32::MIN;
                     match (op, owner, sig.as_str(), count, &first, &second) {
                         (0x6e, o, "getWindow()Landroid/view/Window;", 1, Reg::This, _)
                             if o == self.owner || o == ACT =>
                         {
                             result = Some(Reg::Window);
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            "Landroid/view/Window;",
+                            "addFlags(I)V",
+                            2,
+                            Reg::Window,
+                            Reg::Int(DRAWS_SYSTEM_BAR_BACKGROUNDS),
+                        ) => {
+                            self.window_flags |= DRAWS_SYSTEM_BAR_BACKGROUNDS;
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            "Landroid/view/Window;",
+                            "setStatusBarColor(I)V",
+                            2,
+                            Reg::Window,
+                            Reg::Int(color),
+                        ) => {
+                            // The full viewport has no separate status bar surface to tint.
+                            if *color != 0 || self.window_flags != DRAWS_SYSTEM_BAR_BACKGROUNDS {
+                                return None;
+                            }
+                            self.status_bar_color = Some(*color);
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            "Landroid/view/Window;",
+                            "getStatusBarColor()I",
+                            1,
+                            Reg::Window,
+                            _,
+                        ) => {
+                            result = Some(Reg::Int(self.status_bar_color?));
                             continue;
                         }
                         (
@@ -4216,7 +4258,10 @@ mod trampoline_tests {
     ];
     const CONTENT: &[u16] = &[0x206f, 4, 0x32, 0x14, 0, 0x7f01, 0x206e, 8, 2, 0xe];
     fn start(entry: &[u16], page: &[u16]) -> Option<(App, Images)> {
-        let path = archive(&dex(entry, page));
+        start_dex(&dex(entry, page))
+    }
+    fn start_dex(input: &Dex) -> Option<(App, Images)> {
+        let path = archive(input);
         let mut z = package(&path).unwrap();
         let dexes = load_dexes(&mut z).unwrap();
         std::fs::remove_file(path).unwrap();
@@ -4275,6 +4320,88 @@ mod trampoline_tests {
         }
         let wrong_signature = [DECOR, &[0x106e, 14, 0], CONTENT].concat();
         assert!(start(FORWARD, &wrong_signature).is_none());
+    }
+
+    // Use the decor fixture's slots 11..13 for Window methods instead.
+    fn status_page(words: &[u16], wrong_descriptor: Option<usize>) -> Option<(App, Images)> {
+        let Dex(crate::Storage::Heap(mut b)) = dex(FORWARD, words) else {
+            unreachable!()
+        };
+        for (i, name) in ["addFlags", "setStatusBarColor", "getStatusBarColor"]
+            .into_iter()
+            .enumerate()
+        {
+            let at = b.len() as u32;
+            put(&mut b, 112 + (17 + i) * 4, at);
+            b.push(name.len() as u8);
+            b.extend(name.bytes());
+            b.push(0);
+            let proto = if wrong_descriptor == Some(i) {
+                0 // ()V
+            } else if i == 2 {
+                7 // ()I
+            } else {
+                4 // (I)V
+            };
+            put(&mut b, 372 + (11 + i) * 8, 9 | (proto << 16));
+        }
+        let len = b.len() as u32;
+        put(&mut b, 32, len);
+        start_dex(&Dex(crate::Storage::Heap(b)))
+    }
+
+    const STATUS: &[u16] = &[
+        0x106e, 10, 2, 0x0c, // v0 = getWindow()
+        0x115, 0x8000, 0x206e, 11, 0x10, // addFlags(FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        0x112, 0x206e, 12, 0x10, // setStatusBarColor(TRANSPARENT)
+    ];
+
+    #[test]
+    fn status_bar_transparent_survives_content_installation() {
+        let page = [
+            &CONTENT[..3],
+            STATUS,
+            &CONTENT[3..CONTENT.len() - 1],
+            &STATUS[..4],
+            &[0x106e, 13, 0, 0x0a, 0x38, 3, 0xff, 0xe], // if-eqz skips invalid opcode
+        ]
+        .concat();
+        let (app, _) = status_page(&page, None).unwrap();
+        assert_eq!(app.widgets[0].text, "Destination");
+    }
+
+    #[test]
+    fn status_bar_rejects_invalid_calls_and_unsupported_modes() {
+        let page = [STATUS, &[0x106e, 13, 0], CONTENT].concat();
+        assert!(status_page(&page, None).is_some());
+        for i in 0..3 {
+            assert!(status_page(&page, Some(i)).is_none());
+        }
+        for (slot, word) in [
+            (5, 0),
+            (5, 0x8001), // mixed flags
+            (5, 0x0400), // translucent status
+            (6, 0x2071), // static instead of virtual
+            (6, 0x106e), // wrong argument count
+            (8, 0x12),   // Activity receiver
+            (8, 0x20),   // non-integer argument
+            (9, 0xf112), // opaque white
+            (10, 0x2071),
+            (10, 0x106e),
+            (12, 0x12),
+            (12, 0x20),
+            (13, 0x1071),
+            (13, 0x206e),
+            (15, 2),
+        ] {
+            let mut bad = page.clone();
+            bad[slot] = word;
+            assert!(status_page(&bad, None).is_none(), "slot {slot}: {word:#x}");
+        }
+        let no_flags = [&STATUS[..4], &STATUS[9..], CONTENT].concat();
+        assert!(status_page(&no_flags, None).is_none());
+        let unset = [&STATUS[..9], &[0x106e, 13, 0], CONTENT].concat();
+        assert!(status_page(&unset, None).is_none());
     }
 
     // Synthetic calls to Intent.getAction and String.equals(Object).
