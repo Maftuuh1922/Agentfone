@@ -202,10 +202,11 @@ fn static_values(d: &Dex, offset: usize, ids: &[usize]) -> Option<HashMap<usize,
         let field = d.row(80, 8, id)?;
         let ty = d.ty(d.u16(field + 2)?)?;
         let value = if i >= count {
-            if ty.starts_with(['L', '[']) {
-                Reg::Nil
-            } else {
-                Reg::Int(0)
+            match ty {
+                "J" | "D" => Reg::Wide(0),
+                "F" => Reg::Float(0),
+                _ if ty.starts_with(['L', '[']) => Reg::Nil,
+                _ => Reg::Int(0),
             }
         } else {
             let tag = *d.0.get(p)?;
@@ -214,19 +215,35 @@ fn static_values(d: &Dex, offset: usize, ids: &[usize]) -> Option<HashMap<usize,
             match tag & 31 {
                 30 if n == 0 => Reg::Nil,
                 31 if n <= 1 => Reg::Int(n.into()),
-                kind @ (0 | 2 | 3 | 4 | 23) if n <= 3 => {
-                    let mut v = 0u32;
+                kind @ (0 | 2 | 3 | 4 | 6 | 16 | 17 | 23 | 24) => {
+                    let max_arg = match kind {
+                        0 => 0,
+                        2 | 3 => 1,
+                        6 if ty == "J" => 7,
+                        17 if ty == "D" => 7,
+                        16 if ty == "F" => 3,
+                        24 if ty.starts_with('L') => 3,
+                        4 | 23 => 3,
+                        _ => return None,
+                    };
+                    if n > max_arg {
+                        return None;
+                    }
+                    let mut v = 0u64;
                     for k in 0..=n {
-                        v |= u32::from(*d.0.get(p)?) << (8 * k);
+                        v |= u64::from(*d.0.get(p)?) << (8 * k);
                         p += 1;
                     }
-                    if kind == 23 {
-                        Reg::Text(d.string(v as usize)?.into())
-                    } else if kind == 3 {
-                        Reg::Int(v as i32)
-                    } else {
-                        let s = 8 * (3 - n);
-                        Reg::Int(((v << s) as i32) >> s)
+                    // DEX omits low zero bytes for floats, high sign bytes for signed integers.
+                    let shift = 8 * (7 - n);
+                    match kind {
+                        3 => Reg::Int(v as i32),
+                        6 => Reg::Wide(((v << shift) as i64) >> shift),
+                        16 => Reg::Float((v as u32) << (8 * (3 - n))),
+                        17 => Reg::Wide((v << shift) as i64),
+                        23 => Reg::Text(d.string(v as usize)?.into()),
+                        24 => Reg::Class(d.ty(v as usize)?.into()),
+                        _ => Reg::Int((((v << shift) as i64) >> shift) as i32),
                     }
                 }
                 _ => return None,
@@ -775,10 +792,13 @@ impl App {
                 0x15 => *r.get_mut(a)? = Reg::Int((word()? << 16) as i32),
                 0x1a => *r.get_mut(a)? = Reg::Text(d.string(word()?)?.into()),
                 0x1c => *r.get_mut(a)? = Reg::Class(d.ty(word()?)?.into()),
-                0x60 | 0x62..=0x66 => {
+                0x60..=0x66 => {
                     let id = word()?;
                     let v = self.statics.get(&id)?;
-                    if (op == 0x62) != matches!(v, Reg::Text(_) | Reg::Nil) {
+                    if (op == 0x62) != matches!(v, Reg::Text(_) | Reg::Class(_) | Reg::Nil)
+                        || (op == 0x61) != matches!(v, Reg::Wide(_))
+                        || (op == 0x61 && a + 1 >= n)
+                    {
                         return None;
                     }
                     *r.get_mut(a)? = v.clone();
@@ -2242,4 +2262,97 @@ fn compact_activity_index() {
     }
     let (a, b) = app.methods.first().unwrap();
     assert!(pair_size(a, b) <= 2 * std::mem::size_of::<usize>());
+}
+
+#[cfg(test)]
+mod static_encoding {
+    use super::*;
+
+    const OWNER: &str = "Ltest/Main;";
+
+    // Only the DEX tables read by App::load and one code_item for a static getter.
+    fn getter(ty: &str, values: &[u8], op: u16, ret: u16) -> Option<Reg> {
+        let types = ["D", "F", "J", ACT, "Ljava/lang/Class;", OWNER];
+        let mut bytes = vec![0u8; 200];
+        for (at, value) in [
+            (56, 6u32),
+            (60, 112),
+            (64, 6),
+            (68, 136),
+            (80, 1),
+            (84, 160),
+            (96, 1),
+            (100, 168),
+            (168, 5),
+            (176, 3),
+        ] {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[160] = 5;
+        bytes[162] = types.iter().position(|s| *s == ty)? as u8;
+        for (i, s) in types.iter().enumerate() {
+            let at = 112 + 4 * i;
+            let offset = bytes.len() as u32;
+            bytes[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+            bytes[136 + 4 * i] = i as u8;
+            bytes.push(s.len() as u8);
+            bytes.extend_from_slice(s.as_bytes());
+            bytes.push(0);
+        }
+        let data = bytes.len() as u32;
+        bytes[192..196].copy_from_slice(&data.to_le_bytes());
+        bytes.extend_from_slice(&[1, 0, 0, 0, 0, 8]); // one static field, id 0
+        let code = bytes.len().next_multiple_of(4);
+        bytes.resize(code + 16, 0);
+        bytes[code] = 2;
+        bytes[code + 12] = 3;
+        for word in [op, 0, ret] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        let offset = bytes.len() as u32;
+        bytes[196..200].copy_from_slice(&offset.to_le_bytes());
+        bytes.extend_from_slice(values);
+        let dexes = [Dex(crate::Storage::Heap(bytes))];
+        let mut app = App::load(&dexes, OWNER.into())?;
+        let desc = format!("get(){ty}");
+        app.code.insert((OWNER.into(), desc.clone()), code);
+        app.exec(&dexes, OWNER, &desc, &[], 0, &mut 2, None)
+    }
+
+    #[test]
+    fn compact_float() {
+        assert!(matches!(getter("F", &[1, 0x30, 0xc0, 0xbf], 0x60, 0x0f),
+            Some(Reg::Float(bits)) if bits == (-1.5f32).to_bits()));
+    }
+    #[test]
+    fn wide_constants() {
+        assert!(matches!(
+            getter("J", &[1, 6, 0x80], 0x61, 0x10),
+            Some(Reg::Wide(-128))
+        ));
+        assert!(matches!(
+            getter("J", &[1, 0xe6, 1, 2, 3, 4, 5, 6, 7, 8], 0x61, 0x10),
+            Some(Reg::Wide(0x0807060504030201))
+        ));
+        assert!(matches!(getter("D", &[1, 0x31, 0x04, 0x40], 0x61, 0x10),
+            Some(Reg::Wide(bits)) if bits as u64 == 2.5f64.to_bits()));
+        assert!(matches!(getter("D", &[0], 0x61, 0x10), Some(Reg::Wide(0))));
+        assert!(matches!(getter("F", &[0], 0x60, 0x0f), Some(Reg::Float(0))));
+    }
+    #[test]
+    fn class_constant() {
+        assert!(
+            matches!(getter("Ljava/lang/Class;", &[1, 24, 5], 0x62, 0x11), Some(Reg::Class(name)) if name == OWNER)
+        );
+        assert!(getter("Ljava/lang/Class;", &[1, 24, 6], 0x62, 0x11).is_none());
+    }
+
+    #[test]
+    fn invalid_constants_and_reads_fail_closed() {
+        assert!(getter("F", &[1, 0x90, 1, 2, 3, 4, 5], 0x60, 0x0f).is_none());
+        assert!(getter("D", &[1, 0xf1, 1], 0x61, 0x10).is_none());
+        assert!(getter("J", &[1, 6, 1], 0x60, 0x0f).is_none());
+        assert!(getter("J", &[1, 6, 1], 0x161, 0x10).is_none());
+        assert!(getter("F", &[1, 6, 1], 0x61, 0x10).is_none());
+    }
 }
