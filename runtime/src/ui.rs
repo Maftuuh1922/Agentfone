@@ -7,6 +7,7 @@ use super::{
     Dex, ACT, VIEW,
 };
 use std::{
+    cell::RefCell,
     collections::HashMap,
     fs::File,
     io::{self, BufRead, Read, Write},
@@ -87,8 +88,19 @@ fn launch(m: Node) -> Option<String> {
     };
     Some(format!("L{};", full.replace('.', "/")))
 }
+// One namespace per interpreter session, shared by its activities. Only boolean
+// entries are supported; neither commit nor apply writes to the host filesystem.
+type BoolStore = Rc<RefCell<HashMap<String, bool>>>;
+type NamedPreferences = Rc<RefCell<HashMap<String, BoolStore>>>;
+struct PreferenceEditor {
+    store: BoolStore,
+    pending: RefCell<HashMap<String, bool>>,
+}
+
 #[derive(Clone)]
 enum Reg {
+    Preferences(BoolStore),
+    Editor(Rc<PreferenceEditor>),
     Nil,
     This,
     Bundle,
@@ -97,6 +109,8 @@ enum Reg {
     Returned(i32, i32, Option<Intent>),
     Int(i32),
     View(usize),
+    Window,
+    Decor,
     New(String),
     StringBuilder(std::rc::Rc<std::cell::RefCell<String>>),
     Collection(std::rc::Rc<crate::boot::Instance>),
@@ -136,8 +150,17 @@ struct Hold {
 
 #[derive(Clone, Default)]
 struct Intent {
+    action: Option<String>,
     target: Option<String>,
     extras: HashMap<String, String>,
+}
+impl Intent {
+    fn launcher() -> Self {
+        Self {
+            action: Some("android.intent.action.MAIN".into()),
+            ..Self::default()
+        }
+    }
 }
 const RESULT: &str = "IILandroid/content/Intent;";
 fn parent_of(dexes: &[Dex], class: &str) -> Option<String> {
@@ -340,6 +363,7 @@ fn call_descriptor(d: &Dex, id: usize) -> Option<String> {
 }
 #[derive(Clone)]
 struct App {
+    preferences: NamedPreferences,
     recycler: Option<u32>,
     adapter: Option<std::rc::Rc<recycler::Adapter>>,
     linear: bool,
@@ -366,6 +390,7 @@ struct App {
     holds: HashMap<u32, Hold>,
     back_super: bool,
     layout: Option<u32>,
+    decor_visibility: i32,
     widgets: Vec<Widget>,
     // Views from the layout. Dialogs and toasts exist only as widgets.
     tree: Vec<Branch>,
@@ -433,6 +458,7 @@ impl App {
         let (code, mut homes) = indexed?;
         homes.entry(owner.clone()).or_insert(slot);
         let app = Self {
+            preferences: NamedPreferences::default(),
             recycler: None,
             adapter: None,
             linear: false,
@@ -460,6 +486,7 @@ impl App {
             holds: HashMap::new(),
             back_super: false,
             layout: None,
+            decor_visibility: 0,
             widgets: vec![],
             tree: vec![],
             scrolls: vec![],
@@ -1190,6 +1217,8 @@ impl App {
                         | Reg::Object(_)
                         | Reg::Class(_)
                         | Reg::Intent(_)
+                        | Reg::Preferences(_)
+                        | Reg::Editor(_)
                         | Reg::StringBuilder(_)) => {
                             self.objects.insert(key, value.clone());
                         }
@@ -1384,6 +1413,53 @@ impl App {
                     (0x70,LINEAR,"<init>(Landroid/content/Context;)V",2,Reg::New(t),Reg::This,_) if t==LINEAR=>{r[args&15]=Reg::Linear;continue;}
                     (0x6e,RECYCLER,"setLayoutManager(Landroid/support/v7/widget/RecyclerView$LayoutManager;)V",2,Reg::Pending(id),Reg::Linear,_) if self.recycler==Some(*id)=>{self.linear=true;continue;}
                     _=>()}
+                    const PREFS: &str = "Landroid/content/SharedPreferences;";
+                    const EDITOR: &str = "Landroid/content/SharedPreferences$Editor;";
+                    match (op, owner, sig.as_str(), hi, &first, &second, &third) {
+                        (0x6e, "Landroid/content/Context;",
+                         "getSharedPreferences(Ljava/lang/String;I)Landroid/content/SharedPreferences;",
+                         3, Reg::This | Reg::Context, Reg::Text(name), Reg::Int(0)) => {
+                            if name.is_empty() || name.len() > 255 || name.contains(['/', '\0']) {
+                                return None;
+                            }
+                            let mut stores = self.preferences.try_borrow_mut().ok()?;
+                            let store = stores.entry(name.clone()).or_default().clone();
+                            result = Some(Reg::Preferences(store));
+                            continue;
+                        }
+                        (0x72, PREFS, "edit()Landroid/content/SharedPreferences$Editor;", 1,
+                         Reg::Preferences(store), _, _) => {
+                            result = Some(Reg::Editor(Rc::new(PreferenceEditor {
+                                store: store.clone(),
+                                pending: RefCell::default(),
+                            })));
+                            continue;
+                        }
+                        (0x72, PREFS, "getBoolean(Ljava/lang/String;Z)Z", 3,
+                         Reg::Preferences(store), Reg::Text(key), Reg::Int(default @ (0 | 1))) => {
+                            let values = store.try_borrow().ok()?;
+                            result = Some(Reg::Int(values.get(key).copied().map_or(*default, i32::from)));
+                            continue;
+                        }
+                        (0x72, EDITOR, "putBoolean(Ljava/lang/String;Z)Landroid/content/SharedPreferences$Editor;",
+                         3, Reg::Editor(editor), Reg::Text(key), Reg::Int(value @ (0 | 1))) => {
+                            editor.pending.try_borrow_mut().ok()?.insert(key.clone(), *value != 0);
+                            result = Some(first);
+                            continue;
+                        }
+                        (0x72, EDITOR, "commit()Z" | "apply()V", 1, Reg::Editor(editor), _, _) => {
+                            let mut values = editor.store.try_borrow_mut().ok()?;
+                            values.extend(editor.pending.try_borrow_mut().ok()?.drain());
+                            result = (sig == "commit()Z").then_some(Reg::Int(1));
+                            continue;
+                        }
+                        // The legacy default-preferences reader uses a framework Object.
+                        (0x72, PREFS, _, _, Reg::Object(obj), _, _)
+                            if obj.try_borrow().ok()?.class == PREFS => {}
+                        (_, PREFS | EDITOR, _, _, _, _, _) => return None,
+                        (_, _, _, _, Reg::Preferences(_) | Reg::Editor(_), _, _) if op != 0x71 => return None,
+                        _ => {}
+                    }
                     const SB: &str = "Ljava/lang/StringBuilder;";
                     match (op, owner, sig.as_str(), hi, &first, &second) {
                         (
@@ -1568,6 +1644,47 @@ impl App {
                             continue;
                         }
                     }
+                    match (op, owner, sig.as_str(), count, &first, &second) {
+                        (0x6e, o, "getWindow()Landroid/view/Window;", 1, Reg::This, _)
+                            if o == self.owner || o == ACT =>
+                        {
+                            result = Some(Reg::Window);
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            "Landroid/view/Window;",
+                            "getDecorView()Landroid/view/View;",
+                            1,
+                            Reg::Window,
+                            _,
+                        ) => {
+                            result = Some(Reg::Decor);
+                            continue;
+                        }
+                        (
+                            0x6e,
+                            OBJECT,
+                            "setSystemUiVisibility(I)V",
+                            2,
+                            Reg::Decor,
+                            Reg::Int(flags),
+                        ) => {
+                            // The app viewport already spans the frame with no system bar insets.
+                            const LAYOUT_STABLE: i32 = 0x100;
+                            const LAYOUT_FULLSCREEN: i32 = 0x400;
+                            if flags & !(LAYOUT_STABLE | LAYOUT_FULLSCREEN) != 0 {
+                                return None;
+                            }
+                            self.decor_visibility = *flags;
+                            continue;
+                        }
+                        (0x6e, OBJECT, "getSystemUiVisibility()I", 1, Reg::Decor, _) => {
+                            result = Some(Reg::Int(self.decor_visibility));
+                            continue;
+                        }
+                        _ => {}
+                    }
                     const INTENT: &str = "Landroid/content/Intent;";
                     match (op,owner,sig.as_str(),hi,&first,&second,third){
                      (0x6e,o,"setSupportActionBar(Landroid/support/v7/widget/Toolbar;)V",2,Reg::This,Reg::Pending(id),_) if o==self.owner=>{self.bar=Some(*id);continue},
@@ -1614,6 +1731,12 @@ impl App {
                      (0x70,INTENT,"<init>(Landroid/content/Context;Ljava/lang/Class;)V",3,Reg::New(t),Reg::This,Reg::Class(target)) if t==INTENT=>{r[args&15]=Reg::Intent(Intent{target:Some(target),..Default::default()});continue},
                      (0x70,INTENT,"<init>()V",1,Reg::New(t),_,_) if t==INTENT=>{r[args&15]=Reg::Intent(Intent::default());continue},
                      (0x6e,INTENT,"putExtra(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",3,Reg::Intent(v),Reg::Text(k),Reg::Text(s))=>{let mut v=v.clone();v.extras.insert(k.clone(),s);r[args&15]=Reg::Intent(v.clone());result=Some(Reg::Intent(v));continue},
+                     (0x6e,INTENT,"getAction()Ljava/lang/String;",1,Reg::Intent(v),_,_)=>{
+                        result=Some(v.action.clone().map_or(Reg::Nil,Reg::Text));continue
+                     },
+                     (0x6e,"Ljava/lang/String;","equals(Ljava/lang/Object;)Z",2,Reg::Text(text),Reg::Text(_)|Reg::Nil|Reg::Int(0),_)=>{
+                        result=Some(Reg::Int(i32::from(matches!(&second, Reg::Text(other) if text==other))));continue
+                     },
                      (0x6e,INTENT,"getStringExtra(Ljava/lang/String;)Ljava/lang/String;",2,Reg::Intent(v),Reg::Text(k),_)=>{result=Some(Reg::Text(v.extras.get(k)?.clone()));continue},
                      (0x6e,o,"getIntent()Landroid/content/Intent;",1,Reg::This,_,_) if o==self.owner=>{result=Some(Reg::Intent(self.incoming.clone()));continue},
                      (0x6e,o,"startActivityForResult(Landroid/content/Intent;I)V",3,Reg::This,Reg::Intent(v),Reg::Int(req)) if o==self.owner=>{self.launch=Some((v.clone(),req));continue},
@@ -2192,6 +2315,7 @@ impl Session {
                 intent,
                 &mut self.archive,
                 watch,
+                self.app.preferences.clone(),
                 req == i32::MIN,
             )?;
             self.caller = Some((
@@ -3012,9 +3136,11 @@ fn create(
     incoming: Intent,
     z: &mut ZipArchive<File>,
     watch: watch::Watch,
+    preferences: NamedPreferences,
     allow_redirect: bool,
 ) -> Option<(App, Images)> {
     let mut app = App::load(dexes, owner)?;
+    app.preferences = preferences;
     app.watch = watch;
     app.incoming = incoming;
     if let Some(manifest) = resources::xml(&entry(z, "AndroidManifest.xml")?) {
@@ -3071,6 +3197,7 @@ fn create(
         };
         let mut next = App::load(dexes, intent.target.clone()?)?;
         next.incoming = intent;
+        next.preferences = app.preferences;
         next.watch = app.watch;
         next.internet = app.internet;
         next.location = app.location;
@@ -3269,7 +3396,15 @@ fn open_with(
     #[cfg(feature = "heap-profile")]
     crate::heap_phase("apk-dex");
     let owner = launch(resources::xml(&entry(&mut z, "AndroidManifest.xml")?)?)?;
-    let (app, images) = create(&dexes, owner, Intent::default(), &mut z, watch, true)?;
+    let (app, images) = create(
+        &dexes,
+        owner,
+        Intent::launcher(),
+        &mut z,
+        watch,
+        NamedPreferences::default(),
+        true,
+    )?;
     let mut s = Session {
         archive: z,
         caller: None,
@@ -3373,19 +3508,25 @@ mod trampoline_tests {
             "startActivity",
             "finish",
             "setContentView",
+            "Landroid/view/Window;",
+            OBJECT,
+            "getWindow",
+            "getDecorView",
+            "setSystemUiVisibility",
+            "getSystemUiVisibility",
         ];
-        let mut b = vec![0; 512];
+        let mut b = vec![0; 592];
         for (i, v) in [
-            (56, 14),
+            (56, 20),
             (60, 112),
-            (64, 9),
-            (68, 168),
-            (72, 5),
-            (76, 204),
-            (88, 10),
-            (92, 304),
+            (64, 11),
+            (68, 192),
+            (72, 8),
+            (76, 236),
+            (88, 15),
+            (92, 372),
             (96, 2),
-            (100, 384),
+            (100, 492),
         ] {
             put(&mut b, i, v);
         }
@@ -3393,7 +3534,7 @@ mod trampoline_tests {
             let pos = b.len() as u32;
             put(&mut b, 112 + 4 * i, pos);
             if i < 9 {
-                put(&mut b, 168 + 4 * i, i as u32);
+                put(&mut b, 192 + 4 * i, i as u32);
             }
             b.push(s.len() as u8);
             b.extend(s.bytes());
@@ -3403,16 +3544,21 @@ mod trampoline_tests {
             .iter()
             .enumerate()
         {
-            put(&mut b, 208 + 12 * i, 8);
+            put(&mut b, 240 + 12 * i, 8);
             if !params.is_empty() {
-                let pos = 264 + 8 * i;
-                put(&mut b, 212 + 12 * i, pos as u32);
+                let pos = 332 + 8 * i;
+                put(&mut b, 244 + 12 * i, pos as u32);
                 put(&mut b, pos, params.len() as u32);
                 b[pos + 4..pos + 4 + 2 * params.len()]
                     .chunks_mut(2)
                     .zip(params)
                     .for_each(|(dst, &ty)| dst[0] = ty);
             }
+        }
+        put(&mut b, 192 + 4 * 9, 14);
+        put(&mut b, 192 + 4 * 10, 15);
+        for (i, ret) in [9, 10, 0].into_iter().enumerate() {
+            put(&mut b, 240 + 12 * (5 + i), ret);
         }
         // owner type, prototype, name
         for (i, (ty, proto, name)) in [
@@ -3426,18 +3572,23 @@ mod trampoline_tests {
             (6, 0, 12),
             (7, 4, 13),
             (1, 0, 9),
+            (7, 5, 16),
+            (9, 6, 17),
+            (10, 4, 18),
+            (10, 7, 19),
+            (10, 0, 18), // wrong setter descriptor
         ]
         .into_iter()
         .enumerate()
         {
-            put(&mut b, 304 + 8 * i, ty | (proto << 16));
-            put(&mut b, 308 + 8 * i, name);
+            put(&mut b, 372 + 8 * i, ty | (proto << 16));
+            put(&mut b, 376 + 8 * i, name);
         }
         for (i, body) in [entry, page].into_iter().enumerate() {
-            let c = 384 + 32 * i;
+            let c = 492 + 32 * i;
             put(&mut b, c, 6 + i as u32);
             put(&mut b, c + 8, 1);
-            put(&mut b, c + 24, (448 + 16 * i) as u32);
+            put(&mut b, c + 24, (556 + 16 * i) as u32);
             let mut data = vec![0, 0, 1, 1];
             for (j, words) in [&[0x1070, 9, 0, 0xe][..], body].into_iter().enumerate() {
                 let at = b.len();
@@ -3449,7 +3600,7 @@ mod trampoline_tests {
                     b.extend(w.to_le_bytes());
                 }
             }
-            b[448 + 16 * i..448 + 16 * i + data.len()].copy_from_slice(&data);
+            b[556 + 16 * i..556 + 16 * i + data.len()].copy_from_slice(&data);
         }
         b[..8].copy_from_slice(b"dex\n038\0");
         let len = b.len();
@@ -3590,12 +3741,163 @@ mod trampoline_tests {
         create(
             &dexes,
             ENTRY.into(),
-            Intent::default(),
+            Intent::launcher(),
             &mut z,
             watch::Watch::off(),
+            NamedPreferences::default(),
             true,
         )
     }
+    // v2 = Activity, v0 = window then decor, v1 = requested flags.
+    const DECOR: &[u16] = &[0x106e, 10, 2, 0x0c, 0x106e, 11, 0, 0x0c];
+    #[test]
+    fn decor_layout_survives_content_installation() {
+        for flags in [0x500, 0x100, 0x400, 0] {
+            let page = [
+                &CONTENT[..3],
+                DECOR,
+                &[0x113, flags, 0x206e, 12, 0x10],
+                &CONTENT[3..CONTENT.len() - 1],
+                DECOR,
+                // Read back from a fresh lookup; skip the invalid instruction on equality.
+                &[0x106e, 13, 0, 0x0a, 0x1032, 3, 0xff, 0xe],
+            ]
+            .concat();
+            let (app, _) = start(FORWARD, &page).unwrap();
+            assert_eq!(app.widgets[0].text, "Destination");
+        }
+    }
+
+    #[test]
+    fn decor_rejects_unsupported_calls_before_content() {
+        let page = [
+            &CONTENT[..3],
+            DECOR,
+            &[0x113, 0x500, 0x206e, 12, 0x10],
+            &CONTENT[3..],
+        ]
+        .concat();
+        assert!(start(FORWARD, &page).is_some());
+        for (slot, word) in [
+            (5, 3),      // Bundle.getWindow
+            (9, 2),      // Activity.getDecorView
+            (12, 0x504), // fullscreen mode, not just layout
+            (12, 0xffff),
+            (13, 0x2071), // invoke-static
+            (15, 0x12),   // Activity instead of decor
+            (15, 0x20),   // non-integer flags
+        ] {
+            let mut bad = page.clone();
+            bad[slot] = word;
+            assert!(start(FORWARD, &bad).is_none(), "slot {slot}: {word:#x}");
+        }
+        let wrong_signature = [DECOR, &[0x106e, 14, 0], CONTENT].concat();
+        assert!(start(FORWARD, &wrong_signature).is_none());
+    }
+
+    // Synthetic calls to Intent.getAction and String.equals(Object).
+    fn action_call(words: &[u16], args: &[Reg]) -> Option<Reg> {
+        let mut b = vec![0; 264];
+        for (at, value) in [
+            (56, 8),
+            (60, 112),
+            (64, 6),
+            (68, 144),
+            (72, 2),
+            (76, 168),
+            (88, 2),
+            (92, 192),
+            (96, 1),
+            (100, 208),
+            (172, 3),
+            (184, 4),
+            (188, 240),
+            (192, 2),
+            (196, 6),
+            (200, 3 | (1 << 16)),
+            (204, 7),
+            (216, 1),
+            (232, 256),
+            (240, 1),
+            (244, 5),
+            (248, 2 | ((args.len() as u32) << 16)),
+            (260, words.len() as u32),
+        ] {
+            put(&mut b, at, value);
+        }
+        for word in words {
+            b.extend(word.to_le_bytes());
+        }
+        for (i, s) in [
+            PAGE,
+            ACT,
+            "Landroid/content/Intent;",
+            "Ljava/lang/String;",
+            "Z",
+            "Ljava/lang/Object;",
+            "getAction",
+            "equals",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let pos = b.len() as u32;
+            put(&mut b, 112 + 4 * i, pos);
+            if i < 6 {
+                put(&mut b, 144 + 4 * i, i as u32);
+            }
+            b.push(s.len() as u8);
+            b.extend(s.bytes());
+            b.push(0);
+        }
+        let dexes = [Dex(crate::Storage::Heap(b))];
+        let (mut app, _) = start(FORWARD, CONTENT).unwrap();
+        let desc = "check()Ljava/lang/Object;";
+        app.code.insert((PAGE.into(), desc.into()), 248);
+        app.exec(&dexes, PAGE, desc, args, 0, &mut 10, None)
+    }
+
+    #[test]
+    fn intent_action_is_null_after_explicit_redirect() {
+        let (app, _) = start(FORWARD, CONTENT).unwrap();
+        let get = [0x106e, 0, 1, 0x0c, 0x11];
+        assert!(matches!(
+            action_call(&get, &[Reg::Intent(app.incoming)]),
+            Some(Reg::Nil)
+        ));
+    }
+
+    #[test]
+    fn intent_action_string_equals_null_is_false() {
+        let (app, _) = start(FORWARD, CONTENT).unwrap();
+        let check = [0x106e, 0, 1, 0x10c, 0x206e, 1, 0x10, 0x0a, 0x0f];
+        let args = [Reg::Text("SHOW".into()), Reg::Intent(app.incoming)];
+        assert!(matches!(action_call(&check, &args), Some(Reg::Int(0))));
+        let equals = [0x206e, 1, 0x10, 0x0a, 0x0f];
+        let text = Reg::Text("null".into());
+        for arg in [Reg::Nil, Reg::Int(0), Reg::Text("NULL".into())] {
+            assert!(matches!(
+                action_call(&equals, &[text.clone(), arg]),
+                Some(Reg::Int(0))
+            ));
+        }
+        assert!(matches!(
+            action_call(&equals, &[text.clone(), text.clone()]),
+            Some(Reg::Int(1))
+        ));
+        assert!(action_call(&equals, &[Reg::Nil, text]).is_none());
+    }
+
+    #[test]
+    fn intent_action_launcher_is_main() {
+        let get = [0x106e, 0, 1, 0x0c, 0x11];
+        assert!(
+            matches!(action_call(&get, &[Reg::Intent(Intent::launcher())]),
+            Some(Reg::Text(action)) if action == "android.intent.action.MAIN")
+        );
+        assert!(action_call(&get, &[Reg::Nil]).is_none());
+    }
+
     #[test]
     fn layoutless_launcher_draws_destination() {
         let (app, images) = start(FORWARD, CONTENT).unwrap();
@@ -3666,6 +3968,240 @@ mod static_encoding {
     use super::*;
 
     const OWNER: &str = "Ltest/Main;";
+
+    // Each synthetic wrapper invokes one framework method on its input registers.
+    fn named_fixture() -> (App, [Dex; 1]) {
+        let strings = [
+            "I",
+            ACT,
+            "Landroid/content/Context;",
+            "Landroid/content/SharedPreferences;",
+            "Landroid/content/SharedPreferences$Editor;",
+            "Ljava/lang/String;",
+            OWNER,
+            "V",
+            "Z",
+            "getSharedPreferences",
+            "edit",
+            "putBoolean",
+            "getBoolean",
+            "commit",
+            "apply",
+            "clear",
+        ];
+        let methods: &[(u32, u32, &[u16])] = &[
+            (2, 3, &[5, 0]),
+            (3, 4, &[]),
+            (4, 4, &[5, 8]),
+            (3, 8, &[5, 8]),
+            (4, 8, &[]),
+            (4, 7, &[]),
+            (4, 4, &[]),
+        ];
+        let mut b = vec![0; 512];
+        let put = |b: &mut Vec<u8>, at: usize, v: u32| {
+            b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        };
+        for (at, v) in [
+            (56, strings.len() as u32),
+            (60, 112),
+            (64, 9),
+            (68, 176),
+            (72, methods.len() as u32),
+            (76, 212),
+            (88, methods.len() as u32),
+            (92, 296),
+            (96, 1),
+            (100, 352),
+            (352, 6),
+            (360, 1),
+            (376, 384),
+        ] {
+            put(&mut b, at, v);
+        }
+        for (i, s) in strings.iter().enumerate() {
+            let pos = b.len() as u32;
+            put(&mut b, 112 + i * 4, pos);
+            if i < 9 {
+                put(&mut b, 176 + i * 4, i as u32);
+            }
+            b.push(s.len() as u8);
+            b.extend(s.bytes());
+            b.push(0);
+        }
+        let mut code = HashMap::new();
+        for (i, &(owner, ret, params)) in methods.iter().enumerate() {
+            put(&mut b, 296 + i * 8, owner | ((i as u32) << 16));
+            put(&mut b, 300 + i * 8, 9 + i as u32);
+            put(&mut b, 216 + i * 12, ret);
+            if !params.is_empty() {
+                let list = 388 + i * 8;
+                put(&mut b, 220 + i * 12, list as u32);
+                put(&mut b, list, 2);
+                put(
+                    &mut b,
+                    list + 4,
+                    params[0] as u32 | ((params[1] as u32) << 16),
+                );
+            }
+            let at = b.len().next_multiple_of(4);
+            code.insert((OWNER.into(), strings[9 + i].into()), at);
+            b.resize(at + 16, 0);
+            let count = 1 + params.len() as u32;
+            put(&mut b, at, count | (count << 16));
+            put(&mut b, at + 4, count);
+            put(&mut b, at + 12, if ret == 7 { 4 } else { 5 });
+            let op = if i == 0 { 0x6e } else { 0x72 };
+            let regs = if count == 3 { 0x210 } else { 0 };
+            for word in [op | ((count as u16) << 12), i as u16, regs] {
+                b.extend(word.to_le_bytes());
+            }
+            match ret {
+                7 => b.extend([0xe, 0]),
+                8 => b.extend([0xa, 0, 0xf, 0]),
+                _ => b.extend([0xc, 0, 0x11, 0]),
+            }
+        }
+        let dexes = [Dex(crate::Storage::Heap(b))];
+        let mut app = App::load(&dexes, OWNER.into()).unwrap();
+        app.code = code;
+        (app, dexes)
+    }
+
+    #[test]
+    fn named_preferences_snapshot_isolates_each_restore_and_preserves_aliases() {
+        let (mut app, dexes) = named_fixture();
+        let call = |app: &mut App, name: &str, args: &[Reg]| {
+            app.exec(&dexes, OWNER, name, args, 0, &mut 20, None)
+                .unwrap()
+        };
+        let open = |app: &mut App| {
+            call(
+                app,
+                "getSharedPreferences",
+                &[Reg::This, Reg::Text("alpha".into()), Reg::Int(0)],
+            )
+        };
+        let prefs = open(&mut app);
+        let editor = call(&mut app, "edit", std::slice::from_ref(&prefs));
+        let put = |app: &mut App, editor: &Reg, key: &str, value| {
+            call(
+                app,
+                "putBoolean",
+                &[editor.clone(), Reg::Text(key.into()), Reg::Int(value)],
+            );
+        };
+        let read = |app: &mut App, prefs: &Reg, key: &str| {
+            matches!(
+                call(
+                    app,
+                    "getBoolean",
+                    &[prefs.clone(), Reg::Text(key.into()), Reg::Int(0)]
+                ),
+                Reg::Int(1)
+            )
+        };
+        put(&mut app, &editor, "published", 1);
+        call(&mut app, "commit", std::slice::from_ref(&editor));
+        put(&mut app, &editor, "pending", 1);
+        let mut caller = app.clone();
+        caller.objects.insert(1, editor.clone());
+        app.objects.insert(
+            2,
+            radio_object(OWNER, HashMap::from([(0, editor.clone()), (1, prefs)])),
+        );
+        caller.objects.insert(2, app.objects[&2].clone());
+        let saved = device::clone_activities(&app, &Some((caller, Images::new(), 42)));
+        put(&mut app, &editor, "published", 0);
+        call(&mut app, "commit", &[editor]);
+
+        for _ in 0..2 {
+            let (mut active, caller) = device::clone_activities(&saved.0, &saved.1);
+            let (mut caller, _, _) = caller.unwrap();
+            let (Reg::Object(child), Reg::Object(parent)) =
+                (&active.objects[&2], &caller.objects[&2])
+            else {
+                panic!("missing shared object");
+            };
+            assert!(Rc::ptr_eq(child, parent));
+            assert!(Rc::ptr_eq(&active.preferences, &caller.preferences));
+            assert!(!child.borrow().fields.contains_key(&3));
+            child.borrow_mut().fields.insert(3, Reg::Nil);
+            let prefs = object_field(&active.objects[&2], 1).unwrap();
+            let nested = object_field(&active.objects[&2], 0).unwrap();
+            assert!(read(&mut active, &prefs, "published"));
+            assert!(!read(&mut active, &prefs, "pending"));
+            put(&mut active, &nested, "published", 0);
+            let alias = caller.objects[&1].clone();
+            call(&mut caller, "commit", &[alias]);
+            let reopened = open(&mut caller);
+            for store in [prefs, reopened, open(&mut active)] {
+                assert!(read(&mut active, &store, "pending"));
+                assert!(!read(&mut active, &store, "published"));
+            }
+            put(&mut active, &nested, "pending", 0);
+        }
+    }
+
+    #[test]
+    fn named_preferences_publish_only_to_the_selected_store() {
+        let (mut app, dexes) = named_fixture();
+        let mut call =
+            |name: &str, args: &[Reg]| app.exec(&dexes, OWNER, name, args, 0, &mut 20, None);
+        let open = "getSharedPreferences";
+        let a = [Reg::This, Reg::Text("alpha".into()), Reg::Int(0)];
+        let prefs = call(open, &a).unwrap();
+        let editor = call("edit", std::slice::from_ref(&prefs)).unwrap();
+        let key = Reg::Text("flag".into());
+        let chained = call("putBoolean", &[editor.clone(), key.clone(), Reg::Int(1)]).unwrap();
+        let read = |p| [p, key.clone(), Reg::Int(0)];
+        assert!(matches!(
+            call("getBoolean", &read(prefs.clone())),
+            Some(Reg::Int(0))
+        ));
+        assert!(matches!(call("commit", &[chained]), Some(Reg::Int(1))));
+        let again = call(open, &[Reg::Context, a[1].clone(), Reg::Int(0)]).unwrap();
+        assert!(matches!(
+            call("getBoolean", &read(again)),
+            Some(Reg::Int(1))
+        ));
+        let other = call(open, &[Reg::This, Reg::Text("beta".into()), Reg::Int(0)]).unwrap();
+        assert!(matches!(
+            call("getBoolean", &read(other)),
+            Some(Reg::Int(0))
+        ));
+        call("putBoolean", &[editor.clone(), key.clone(), Reg::Int(0)]).unwrap();
+        call("apply", &[editor]).unwrap();
+        assert!(matches!(
+            call("getBoolean", &[prefs, key, Reg::Int(1)]),
+            Some(Reg::Int(0))
+        ));
+    }
+
+    #[test]
+    fn named_preferences_reject_invalid_calls() {
+        let (mut app, dexes) = named_fixture();
+        let mut call =
+            |name: &str, args: &[Reg]| app.exec(&dexes, OWNER, name, args, 0, &mut 20, None);
+        let open = "getSharedPreferences";
+        let name = Reg::Text("example".into());
+        for args in [
+            [Reg::Nil, name.clone(), Reg::Int(0)],
+            [Reg::This, Reg::Nil, Reg::Int(0)],
+            [Reg::Context, Reg::Text("a/b".into()), Reg::Int(0)],
+            [Reg::This, name.clone(), Reg::Int(1)],
+            [Reg::This, name.clone(), Reg::Nil],
+        ] {
+            assert!(call(open, &args).is_none());
+        }
+        let prefs = call(open, &[Reg::This, name.clone(), Reg::Int(0)]).unwrap();
+        let editor = call("edit", std::slice::from_ref(&prefs)).unwrap();
+        assert!(call("clear", std::slice::from_ref(&editor)).is_none());
+        assert!(call("putBoolean", &[editor, name.clone(), Reg::Int(2)]).is_none());
+        assert!(call("commit", &[prefs]).is_none());
+        let wrong = radio_object(OWNER, HashMap::new());
+        assert!(call("getBoolean", &[wrong, name, Reg::Int(0)]).is_none());
+    }
 
     // Synthetic method reference: SharedPreferences.getLong(String, long): long.
     fn pref_long(default: Reg, invoke: u16, registers: u16) -> Option<Reg> {
