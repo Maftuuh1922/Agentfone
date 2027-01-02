@@ -16,6 +16,7 @@ gawai print-args [--guest ARCH] [--display] [--adb]
 gawai run [--guest ARCH] [--display] [--adb]
 gawai write-usb SRC.apk DEST.img [MONITOR.apk]
 gawai install APK
+gawai sync-apps
 gawai logcat
 gawai mcp
 gawai smoke"
@@ -54,6 +55,43 @@ fn adb_command() -> Command {
     let mut cmd = Command::new("adb");
     cmd.args(["-s", &adb_serial()]);
     cmd
+}
+
+fn sync_shared_apps() -> Result<(), String> {
+    let dir = env::var_os("AGENTFONE_APPS")
+        .map(PathBuf::from)
+        .ok_or_else(|| "AGENTFONE_APPS is not set".to_string())?;
+    let script = sync_script();
+    let status = Command::new("python3")
+        .arg(&script)
+        .env("AGENTFONE_APPS", &dir)
+        .status()
+        .map_err(|err| err.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("shared APK sync failed".into())
+    }
+}
+
+fn sync_script() -> PathBuf {
+    if let Ok(path) = env::var("AGENTFONE_SYNC") {
+        return PathBuf::from(path);
+    }
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let local = cwd.join("scripts/sync_vm_apps.py");
+    if local.is_file() {
+        return local;
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let beside = dir.join("sync_vm_apps.py");
+            if beside.is_file() {
+                return beside;
+            }
+        }
+    }
+    PathBuf::from("scripts/sync_vm_apps.py")
 }
 
 fn adb_install(apk: &Path) -> Result<(), String> {
@@ -129,7 +167,9 @@ fn main() {
             }
             if host.os == "macos" && host.arch == "aarch64" && guest == "aarch64" {
                 println!("note  Apple Silicon can boot the ARM64 virt guest with Virtualization.framework EFI");
-                println!("note  prepare media with python3 native/lineage24/prepare_arm64.py --download");
+                println!(
+                    "note  prepare media with python3 native/lineage24/prepare_arm64.py --download"
+                );
             }
             match &host.qemu {
                 Some(bin) => println!(
@@ -196,14 +236,29 @@ fn main() {
                 eprintln!("Set GW_FORCE_QEMU=1 to launch the shared QEMU backend instead.");
                 process::exit(3);
             }
-            match plan(&guest, &launch_from(&args)) {
+            let mut launch = launch_from(&args);
+            if env::var_os("AGENTFONE_APPS").is_some() {
+                launch.adb = true;
+            }
+            match plan(&guest, &launch) {
                 Ok((host, qemu_args)) => {
                     let bin = host.qemu.expect("qemu");
-                    let status = Command::new(bin).args(qemu_args).status();
-                    match status {
-                        Ok(code) => process::exit(code.code().unwrap_or(1)),
+                    let mut child = match Command::new(bin).args(qemu_args).spawn() {
+                        Ok(child) => child,
                         Err(err) => {
                             eprintln!("failed to start QEMU: {err}");
+                            process::exit(1);
+                        }
+                    };
+                    if env::var_os("AGENTFONE_APPS").is_some() {
+                        if let Err(err) = sync_shared_apps() {
+                            eprintln!("app sync: {err}");
+                        }
+                    }
+                    match child.wait() {
+                        Ok(code) => process::exit(code.code().unwrap_or(1)),
+                        Err(err) => {
+                            eprintln!("QEMU wait failed: {err}");
                             process::exit(1);
                         }
                     }
@@ -222,6 +277,12 @@ fn main() {
             if let Err(err) =
                 gawai_apk::write_usb(Path::new(&args[1]), Path::new(&args[2]), monitor)
             {
+                eprintln!("{err}");
+                process::exit(1);
+            }
+        }
+        "sync-apps" => {
+            if let Err(err) = sync_shared_apps() {
                 eprintln!("{err}");
                 process::exit(1);
             }

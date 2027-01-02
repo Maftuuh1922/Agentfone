@@ -1,0 +1,17 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:orientation="vertical"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:padding="8dp">
+    <TextView
+        android:id="@+id/status"
+        android:layout_width="match_parent"
+        android:layout_height="28dp"
+        android:text="ready" />
+    <Button
+        android:id="@+id/boom"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:onClick="boom"
+        android:text="Boom" />
+</LinearLayout>

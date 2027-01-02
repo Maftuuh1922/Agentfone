@@ -193,7 +193,11 @@ fn build_virtio_x86_args(
             accel.to_string()
         },
         "-cpu".into(),
-        if accel == "tcg" { "max".into() } else { "host".into() },
+        if accel == "tcg" {
+            "max".into()
+        } else {
+            "host".into()
+        },
         "-smp".into(),
         launch.cpus.to_string(),
         "-m".into(),
@@ -298,7 +302,7 @@ pub fn kernel_cmdline(guest_arch: &str, adb: bool) -> String {
          androidboot.vendor.apex.org.lineageos.device.graphics.vulkan=org.lineageos.device.graphics.vulkan.swiftshader.apex"
     );
     if adb {
-            line.push_str(&format!(" androidboot.adb.tcp.port={}", adb_port()));
+        line.push_str(&format!(" androidboot.adb.tcp.port={}", adb_port()));
     }
     line
 }
@@ -536,8 +540,12 @@ mod tests {
         fs::write(dir.join("efi_vars.fd"), b"vars").unwrap();
         match build_args("aarch64", "tcg", &root, &Launch::default()) {
             Ok(args) => {
-                assert!(args.windows(2).any(|w| w[0] == "-machine" && w[1] == "virt"));
-                assert!(args.windows(2).any(|w| w[0] == "-accel" && w[1] == "tcg,thread=multi"));
+                assert!(args
+                    .windows(2)
+                    .any(|w| w[0] == "-machine" && w[1] == "virt"));
+                assert!(args
+                    .windows(2)
+                    .any(|w| w[0] == "-accel" && w[1] == "tcg,thread=multi"));
                 assert!(args.windows(2).any(|w| w[0] == "-nic" && w[1] == "none"));
                 assert!(!args.iter().any(|a| a.contains("hostfwd")));
                 assert!(!args.iter().any(|a| a.contains("permissive")));

@@ -7,6 +7,7 @@
 #import <Cocoa/Cocoa.h>
 #import <Virtualization/Virtualization.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -1202,9 +1203,58 @@ static BOOL keyForASCII(unichar ch, unsigned short *code, BOOL *shift) {
 }
 @end
 
+static NSString *mediaRoot(void) {
+    const char *override=getenv("AGENTFONE_VM_IMAGE");
+    if(override && override[0]){
+        NSString *path=[NSString stringWithUTF8String:override];
+        BOOL dir=NO;
+        if([[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&dir] && !dir)
+            path=[path stringByDeletingLastPathComponent];
+        return path;
+    }
+    return [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Gawai/native/lineage24"];
+}
 static NSURL *asset(NSString *name) {
-    NSString *root=[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Gawai/native/lineage24"];
-    return [NSURL fileURLWithPath:[root stringByAppendingPathComponent:name]];
+    return [NSURL fileURLWithPath:[mediaRoot() stringByAppendingPathComponent:name]];
+}
+static void syncSharedApps(void) {
+    const char *apps=getenv("AGENTFONE_APPS");
+    if(!apps || !apps[0])return;
+    NSString *dir=[NSString stringWithUTF8String:apps];
+    NSString *adb=@"/usr/bin/adb";
+    if(![[NSFileManager defaultManager] isExecutableFileAtPath:adb])adb=@"/opt/homebrew/bin/adb";
+    if(![[NSFileManager defaultManager] isExecutableFileAtPath:adb])return;
+    for(int attempt=0; attempt<60; attempt++){
+        NSTask *connect=[NSTask new];
+        connect.executableURL=[NSURL fileURLWithPath:adb];
+        connect.arguments=@[@"connect",@"127.0.0.1:5555"];
+        connect.standardOutput=[NSPipe pipe];
+        connect.standardError=[NSPipe pipe];
+        if([connect launchAndReturnError:nil])[connect waitUntilExit];
+        NSTask *state=[NSTask new];
+        state.executableURL=[NSURL fileURLWithPath:adb];
+        state.arguments=@[@"-s",@"127.0.0.1:5555",@"get-state"];
+        NSPipe *pipe=[NSPipe pipe];
+        state.standardOutput=pipe;
+        state.standardError=[NSPipe pipe];
+        if([state launchAndReturnError:nil]){
+            [state waitUntilExit];
+            NSString *text=[[NSString alloc] initWithData:[pipe.fileHandleForReading readDataToEndOfFile] encoding:NSUTF8StringEncoding]?:@"";
+            if([text containsString:@"device"])break;
+        }
+        [NSThread sleepForTimeInterval:2];
+        if(attempt==59)return;
+    }
+    NSArray *names=[[NSFileManager defaultManager] contentsOfDirectoryAtPath:dir error:nil]?:@[];
+    for(NSString *name in names){
+        if(![name.lowercaseString hasSuffix:@".apk"])continue;
+        NSTask *install=[NSTask new];
+        install.executableURL=[NSURL fileURLWithPath:adb];
+        install.arguments=@[@"-s",@"127.0.0.1:5555",@"install",@"-r",[dir stringByAppendingPathComponent:name]];
+        install.standardOutput=[NSPipe pipe];
+        install.standardError=[NSPipe pipe];
+        if([install launchAndReturnError:nil])[install waitUntilExit];
+    }
 }
 static BOOL validMedia(void){
     NSURL *folder=asset(@"preview5");
@@ -1343,7 +1393,7 @@ static int bootPhone(BOOL check,GWProfile profile){
     [controls addItemWithTitle:@"Kontrol lainnya" action:nil keyEquivalent:@""].submenu=nav.toolsMenu;
     phone.submenu=controls; NSApp.mainMenu=bar;
     [NSNotificationCenter.defaultCenter addObserverForName:NSWindowWillCloseNotification object:window queue:nil usingBlock:^(NSNotification *n){ (void)n; if(nav.closeApproved)[NSApp terminate:nil]; }];
-    [vm startWithCompletionHandler:^(NSError *e){if(e){NSLog(@"%@",e);exit(3);}[nav syncPower];fprintf(stderr,"started window=%ld\n",(long)window.windowNumber);}];
+    [vm startWithCompletionHandler:^(NSError *e){if(e){NSLog(@"%@",e);exit(3);}[nav syncPower];fprintf(stderr,"started window=%ld\n",(long)window.windowNumber);dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{syncSharedApps();});}];
     return 0;
 }
 

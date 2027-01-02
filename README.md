@@ -112,6 +112,12 @@ Intel Mac app:
 - ARM64 first boot on TCG is slow. Native AArch64 KVM is the supported fast path.
 - Host unit tests do not prove Home, GPS, or Files performance.
 
+## Launcher
+
+This branch also contains the Agentfone launcher in [`runtime`](runtime/README.md).
+`agentfone` can start LITE, or start the VM when the VM launcher and the downloaded
+image are both present. The shared APK folder is `~/.agentfone/apps`.
+
 ## License
 
 Apache License 2.0 for Gawai source. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
