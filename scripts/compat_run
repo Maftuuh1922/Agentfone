@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Download the compatibility APKs and run each one through the lite MCP runtime."""
+import base64
 import hashlib
 import json
 import os
@@ -58,17 +59,33 @@ class Mcp:
         if not line:
             err = self.proc.stderr.read()
             raise RuntimeError(err.strip() or "runtime exited")
-        return json.loads(line)
+        reply = json.loads(line)
+        if not isinstance(reply, dict) or reply.get("jsonrpc") != "2.0":
+            raise RuntimeError("invalid JSON-RPC reply")
+        if "error" in reply:
+            error = reply["error"]
+            raise RuntimeError(f"JSON-RPC {error['code']}: {error['message']}")
+        if reply.get("id") != self.n or not isinstance(reply.get("result"), dict):
+            raise RuntimeError("invalid JSON-RPC id or result")
+        return reply
 
     def call(self, name, arguments=None):
         reply = self.rpc(
             "tools/call",
             {"name": name, "arguments": arguments or {}, "_meta": META},
         )
-        result = reply.get("result") or {}
+        result = reply["result"]
+        data = result.get("structuredContent")
+        text = (result.get("content") or [{}])[0].get("text")
+        if data is None and text and not result.get("isError"):
+            data = result["structuredContent"] = json.loads(text)
+        # Back replaces the previous action's effects, so inspect each reply.
+        if data is not None:
+            exception = data.get("effects", {}).get("exception") or data.get("exception")
+            if exception:
+                raise RuntimeError(exception)
         if result.get("isError"):
-            text = (result.get("content") or [{}])[0].get("text", "error")
-            raise RuntimeError(text)
+            raise RuntimeError(text or f"{name} failed")
         return result
 
     def close(self):
@@ -91,28 +108,40 @@ def exercise(package, apk):
             json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n"
         )
         phone.proc.stdin.flush()
-        phone.call("launch_app", {"package": package})
-        phone.call("screenshot")
-        dump = phone.call("dump_ui")
-        text = (dump.get("content") or [{}])[0].get("text", "{}")
-        tree = json.loads(text)
-        tapped = 0
+        launch = phone.call("launch_app", {"package": package})
+        if launch.get("structuredContent", {}).get("foreground") != package:
+            raise RuntimeError("launch did not foreground the requested package")
+        capture = phone.call("screenshot")
+        if not any(item.get("type") == "image" and item.get("mimeType") == "image/png"
+                   and base64.b64decode(item.get("data", ""), validate=True).startswith(
+                       b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+                   for item in capture.get("content", [])):
+            raise RuntimeError("missing PNG screenshot")
+        tree = phone.call("dump_ui")["structuredContent"]
+        if tree.get("foreground") != package:
+            raise RuntimeError("UI dump belongs to a different foreground package")
+        attempted = tapped = 0
         try:
             for root in tree.get("roots") or []:
                 stack = [root]
-                while stack and tapped < 3:
+                while stack and attempted < 3:
                     node = stack.pop()
                     stack.extend(node.get("children") or [])
                     if node.get("clickable") and node.get("enabled", True):
                         b = node["bounds"]
-                        phone.call(
+                        attempted += 1
+                        hit = phone.call(
                             "tap",
                             {
                                 "x": b["x"] + b["width"] // 2,
                                 "y": b["y"] + b["height"] // 2,
                             },
-                        )
-                        tapped += 1
+                        )["structuredContent"]
+                        effects = hit.get("effects", {})
+                        diff = effects.get("ui_diff", {})
+                        changed = any(diff.get(k) for k in ("appeared", "disappeared", "changed"))
+                        if hit.get("target") and (changed or effects.get("state")):
+                            tapped += 1
             phone.call("press_key", {"key": "back"})
         except Exception as exc:
             return "sebagian", str(exc).splitlines()[-1][:180], None

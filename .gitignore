@@ -140,6 +140,7 @@
 !/docs/COMPAT.md
 !/docs/PHONE_HOME.md
 !/scripts/compat_run
+!/scripts/test_compat_run.py
 !/scripts/compat_apps.json
 !/docs/VM_RELEASE.md
 !/scripts/build_vm_manifest
