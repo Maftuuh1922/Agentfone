@@ -215,6 +215,48 @@ fn index(dexes: &[Dex], owner: &str) -> Option<Index> {
     }
     Some((code, homes))
 }
+// DEX field indices are local; references across DEX files share this identity.
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct StaticField {
+    owner: String,
+    name: String,
+    ty: String,
+}
+
+fn static_field(d: &Dex, id: usize) -> Option<StaticField> {
+    let field = d.row(80, 8, id)?;
+    Some(StaticField {
+        owner: d.ty(d.u16(field)?)?.into(),
+        name: d.string(d.u32(field + 4)?)?.into(),
+        ty: d.ty(d.u16(field + 2)?)?.into(),
+    })
+}
+
+// Outside <clinit>, only write a mutable reference declared by the executing class.
+fn mutable_static_reference(d: &Dex, class: &str, id: usize) -> Option<StaticField> {
+    let field = static_field(d, id)?;
+    if field.owner != class || !field.ty.starts_with(['L', '[']) {
+        return None;
+    }
+    let mut p = d.u32(d.definition(class)? + 24)?;
+    if p == 0 {
+        return None;
+    }
+    let count = d.leb(&mut p)?;
+    for _ in 0..3 {
+        d.leb(&mut p)?;
+    }
+    let mut index = 0usize;
+    for _ in 0..count {
+        index = index.checked_add(d.leb(&mut p)?)?;
+        let flags = d.leb(&mut p)?;
+        if index >= id {
+            return (index == id && flags & 0x18 == 0x08).then_some(field);
+        }
+    }
+    None
+}
+
 // Decode encoded_array_item entries in static field order, not field-id order.
 fn static_values(d: &Dex, offset: usize, ids: &[usize]) -> Option<HashMap<usize, Reg>> {
     let mut p = offset;
@@ -306,7 +348,7 @@ struct App {
     instance_ids: Vec<usize>,
     bar: Option<u32>,
     fab: Option<u32>,
-    statics: HashMap<usize, Reg>,
+    statics: HashMap<StaticField, Reg>,
     incoming: Intent,
     launch: Option<(Intent, i32)>,
     reply: Option<(Intent, i32)>,
@@ -399,7 +441,10 @@ impl App {
             instance_ids,
             bar: None,
             fab: None,
-            statics: { static_values(d, d.u32(c + 28)?, &ids)? },
+            statics: static_values(d, d.u32(c + 28)?, &ids)?
+                .into_iter()
+                .map(|(id, value)| Some((static_field(d, id)?, value)))
+                .collect::<Option<_>>()?,
             incoming: Intent::default(),
             launch: None,
             reply: None,
@@ -935,20 +980,18 @@ impl App {
                 0x1a => *r.get_mut(a)? = Reg::Text(d.string(word()?)?.into()),
                 0x1c => *r.get_mut(a)? = Reg::Class(d.ty(word()?)?.into()),
                 0x60..=0x66 => {
-                    let id = word()?;
+                    let field = static_field(d, word()?)?;
                     let v = self
                         .statics
-                        .get(&id)
+                        .get(&field)
                         .cloned()
-                        .or_else(|| {
-                            let field = d.row(80, 8, id)?;
-                            let class = d.ty(d.u16(field)?)?;
-                            let name = d.string(d.u32(field + 4)?)?;
-                            framework_static(class, name)
-                        })
+                        .or_else(|| framework_static(&field.owner, &field.name))
                         .unwrap_or(if op == 0x62 { Reg::Nil } else { Reg::Int(0) });
                     if (op == 0x62)
-                        != matches!(v, Reg::Text(_) | Reg::Nil | Reg::Object(_) | Reg::Class(_))
+                        != matches!(
+                            v,
+                            Reg::Text(_) | Reg::Nil | Reg::Object(_) | Reg::Class(_) | Reg::This
+                        )
                         || (op == 0x61) != matches!(v, Reg::Wide(_))
                         || (op == 0x61 && a + 1 >= n)
                     {
@@ -957,7 +1000,18 @@ impl App {
                     *r.get_mut(a)? = v;
                 }
                 0x67 | 0x69..=0x6d if name == "<clinit>" => {
-                    *self.statics.get_mut(&word()?)? = r.get(a)?.clone();
+                    *self.statics.get_mut(&static_field(d, word()?)?)? = r.get(a)?.clone();
+                }
+                0x69 => {
+                    let field = mutable_static_reference(d, class, word()?)?;
+                    let value = match r.get(a)? {
+                        Reg::Int(0) | Reg::Nil => Reg::Nil,
+                        v @ (Reg::Object(_) | Reg::This | Reg::Class(_) | Reg::Text(_)) => {
+                            v.clone()
+                        }
+                        _ => return None,
+                    };
+                    self.statics.insert(field, value);
                 }
                 0x32..=0x37 => {
                     let delta = word()? as i16;
@@ -3528,6 +3582,129 @@ mod static_encoding {
             Some(Reg::Nil)
         ));
         assert!(getter("J", &[], 0x1054, 0x11).is_none());
+    }
+
+    const HELPER: &str = "Ltest/StaticCache;";
+
+    fn static_fixture(class: u8, flags: u8, fields: &[(u8, u8, u8)], words: &[u16]) -> Dex {
+        let mut bytes = vec![0u8; 272];
+        for (at, value) in [
+            (56, 5u32),
+            (60, 112),
+            (64, 3),
+            (68, 216),
+            (80, fields.len() as u32),
+            (84, 228),
+            (96, 1),
+            (100, 140),
+            (220, 1),
+            (224, 2),
+            (140, class as u32),
+            (164, 172),
+        ] {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        if flags != 0 {
+            bytes[172..178].copy_from_slice(&[1, 0, 0, 0, 0, flags]);
+        }
+        for (i, &(owner, ty, name)) in fields.iter().enumerate() {
+            let at = 228 + 8 * i;
+            bytes[at] = owner;
+            bytes[at + 2] = ty;
+            bytes[at + 4] = name;
+        }
+        bytes[180] = 2;
+        bytes[182] = 1;
+        bytes[192] = words.len() as u8;
+        for (i, word) in words.iter().enumerate() {
+            let at = 196 + 2 * i;
+            bytes[at..at + 2].copy_from_slice(&word.to_le_bytes());
+        }
+        for (i, text) in [ACT, OWNER, HELPER, "cached", "other"].iter().enumerate() {
+            let at = 112 + 4 * i;
+            let offset = bytes.len() as u32;
+            bytes[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+            bytes.push(text.len() as u8);
+            bytes.extend_from_slice(text.as_bytes());
+            bytes.push(0);
+        }
+        Dex(crate::Storage::Heap(bytes))
+    }
+
+    fn cross_dex_read(fields: &[(u8, u8, u8)], id: u16, same_field: bool) {
+        let dexes = [
+            static_fixture(1, 8, &[(1, 1, 3)], &[0x169, 0, 0x111]),
+            static_fixture(2, 0, fields, &[0x62, id, 0x11]),
+        ];
+        let mut app = App::load(&dexes, OWNER.into()).unwrap();
+        let obj = std::rc::Rc::new(std::cell::RefCell::new(Object {
+            class: OWNER.into(),
+            fields: HashMap::new(),
+        }));
+        let desc = format!("cache({OWNER}){OWNER}");
+        let mut call = |class: &str, input| {
+            app.code.insert((class.into(), desc.clone()), 180);
+            app.exec(&dexes, class, &desc, &[input], 0, &mut 10, None)
+        };
+        assert!(matches!(
+            call(OWNER, Reg::Object(obj.clone())),
+            Some(Reg::Object(_))
+        ));
+        let result = call(HELPER, Reg::Nil);
+        if same_field {
+            assert!(
+                matches!(result, Some(Reg::Object(saved)) if std::rc::Rc::ptr_eq(&obj, &saved))
+            );
+        } else {
+            assert!(matches!(result, Some(Reg::Nil)));
+        }
+    }
+
+    #[test]
+    fn cross_dex_equal_index() {
+        cross_dex_read(&[(1, 1, 3)], 0, true);
+    }
+
+    #[test]
+    fn cross_dex_different_index() {
+        cross_dex_read(&[(1, 0, 3), (1, 1, 3)], 1, true);
+    }
+
+    #[test]
+    fn cross_dex_unrelated_fields_do_not_alias() {
+        // Change exactly one of declaring class, type or name at the same index.
+        for field in [(2, 1, 3), (1, 0, 3), (1, 1, 4)] {
+            cross_dex_read(&[field], 0, false);
+        }
+    }
+
+    #[test]
+    fn helper_static_reference_round_trip() {
+        // Both DEX files use field #0. A helper write must not alter the activity.
+        let round_trip = |flags, value| {
+            let dexes = [
+                static_fixture(1, 8, &[(1, 1, 3)], &[0x62, 0, 0x11]),
+                static_fixture(2, flags, &[(2, 2, 3)], &[0x169, 0, 0x62, 0, 0x11]),
+            ];
+            let mut app = App::load(&dexes, OWNER.into()).unwrap();
+            let mut call = |class: &str, input| {
+                let desc = format!("cache({class}){class}");
+                app.code.insert((class.into(), desc.clone()), 180);
+                app.exec(&dexes, class, &desc, &[input], 0, &mut 10, None)
+            };
+            let result = call(HELPER, value)?;
+            assert!(matches!(call(OWNER, Reg::Nil), Some(Reg::Nil)));
+            Some(result)
+        };
+        let obj = std::rc::Rc::new(std::cell::RefCell::new(Object {
+            class: HELPER.into(),
+            fields: HashMap::new(),
+        }));
+        assert!(matches!(round_trip(10, Reg::Object(obj.clone())),
+            Some(Reg::Object(saved)) if std::rc::Rc::ptr_eq(&obj, &saved)));
+        assert!(round_trip(26, Reg::Object(obj.clone())).is_none()); // final
+        assert!(round_trip(2, Reg::Object(obj)).is_none()); // not static
+        assert!(round_trip(10, Reg::Int(7)).is_none());
     }
 
     // Minimal DEX tables and a getter for a static or instance field.
