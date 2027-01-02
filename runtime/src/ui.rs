@@ -1118,6 +1118,15 @@ impl App {
                 }
                 0x1f if matches!(r.get(a)?, Reg::Pending(_)) => {
                     match d.ty(word()?)? {
+                        "Landroid/widget/ScrollView;" => {
+                            let Reg::Pending(id) = r.get(a)? else {
+                                return None;
+                            };
+                            let (_, root) = read_layout(apk.as_deref_mut()?, self.layout?)?;
+                            if !unique_scroll_view(&root, *id) {
+                                return None;
+                            }
+                        }
                         RECYCLER => {
                             let Reg::Pending(id) = r.get(a)? else {
                                 return None;
@@ -1125,8 +1134,7 @@ impl App {
                             self.recycler = Some(*id);
                             // onCreate runs before inflation. Require an exact XML match.
                             let z = apk.as_deref_mut()?;
-                            let res = Resources::parse(&entry(z, "resources.arsc")?)?;
-                            let root = resources::xml(&entry(z, res.string(self.layout?)?)?)?;
+                            let (res, root) = read_layout(z, self.layout?)?;
                             let inner = included_content(&root, &res, z)?;
                             let mut matches = inner
                                 .children
@@ -1522,6 +1530,10 @@ impl App {
                      (0x6e,o,"finish()V",1,Reg::This,_,_) if o==self.owner=>{self.finished=true;continue},
                      (0x6f,o,"onActivityResult(IILandroid/content/Intent;)V",4,Reg::This,Reg::Int(_),Reg::Int(_)) if o==self.parent && matches!(r.get(args>>12)?,Reg::Intent(_)|Reg::Nil)=>continue,
                      (0x6e,"Landroid/widget/EditText;","getText()Landroid/text/Editable;",1,Reg::View(i),_,_)=>{result=Some(Reg::Text(self.widgets.get(*i)?.text.clone()));continue},
+                     (0x6e,"Ljava/lang/String;","isEmpty()Z",1,Reg::Text(text),_,_)=>{
+                         result=Some(Reg::Int(i32::from(text.is_empty())));
+                         continue
+                     },
                      (0x6e,"Ljava/lang/Object;","toString()Ljava/lang/String;",1,Reg::Text(_),_,_)=>{result=Some(first);continue},
                      (0x71,"Landroid/preference/PreferenceManager;","getDefaultSharedPreferences(Landroid/content/Context;)Landroid/content/SharedPreferences;",1,Reg::This,_,_)=>{result=Some(Reg::Object(std::rc::Rc::new(std::cell::RefCell::new(Object{class:"Landroid/content/SharedPreferences;".into(),fields:HashMap::new()}))));continue},
                      (0x72,"Landroid/content/SharedPreferences;","getBoolean(Ljava/lang/String;Z)Z",3,Reg::Object(_),Reg::Text(_),Reg::Int(default))=>{result=Some(Reg::Int(default));continue},
@@ -2244,6 +2256,30 @@ pub enum Mode {
     Mcp,
 }
 type Images = HashMap<String, Vec<u8>>;
+fn read_layout(z: &mut ZipArchive<File>, id: u32) -> Option<(Resources, Node)> {
+    let res = Resources::parse(&entry(z, "resources.arsc")?)?;
+    let root = resources::xml(&entry(z, res.string(id)?)?)?;
+    Some((res, root))
+}
+fn unique_scroll_view(root: &Node, id: u32) -> bool {
+    let mut nodes = vec![root];
+    let mut found = false;
+    while let Some(node) = nodes.pop() {
+        if node.attrs.get("id") == Some(&Value::Ref(id)) {
+            if found
+                || !matches!(
+                    node.name.as_str(),
+                    "ScrollView" | "android.widget.ScrollView"
+                )
+            {
+                return false;
+            }
+            found = true;
+        }
+        nodes.extend(&node.children);
+    }
+    found
+}
 fn included_content(root: &Node, res: &Resources, z: &mut ZipArchive<File>) -> Option<Node> {
     let include = root.children.iter().find(|n| n.name == "include")?;
     let Value::Ref(id) = include.attrs.get("layout")? else {
@@ -2913,6 +2949,14 @@ fn create(
         if ty == RECYCLER && app.recycler == Some(*id) && app.linear && app.adapter.is_some() {
             continue;
         }
+        if ty == "Landroid/widget/ScrollView;" {
+            if !unique_scroll_view(&root, *id)
+                || !layout::scroll_field(&app.tree, &app.widgets, *id)
+            {
+                return None;
+            }
+            continue;
+        }
         let view = app.widgets.iter().find(|v| v.id == *id)?;
         if *ty != format!("Landroid/widget/{};", view.kind)
             && *ty != FAB
@@ -3314,6 +3358,56 @@ mod static_encoding {
     }
 
     #[test]
+    fn string_is_empty_checks_receiver() {
+        let mut bytes = vec![0u8; 246];
+        for (at, value) in [
+            (56, 5u32),
+            (60, 112),
+            (64, 4),
+            (68, 136),
+            (72, 1),
+            (76, 156),
+            (88, 1),
+            (92, 168),
+            (96, 1),
+            (100, 176),
+            (168, 2),
+            (172, 4),
+            (176, 3),
+            (184, 1),
+            (200, 216),
+            (220, 1 | (1 << 16)),
+            (224, 1),
+            (232, 5),
+        ] {
+            bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for (i, s) in ["Z", ACT, "Ljava/lang/String;", OWNER, "isEmpty"]
+            .iter()
+            .enumerate()
+        {
+            let at = 112 + 4 * i;
+            let offset = bytes.len() as u32;
+            bytes[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+            if i < 4 {
+                bytes[136 + 4 * i] = i as u8;
+            }
+            bytes.push(s.len() as u8);
+            bytes.extend_from_slice(s.as_bytes());
+            bytes.push(0);
+        }
+        bytes[236..246].copy_from_slice(&[0x6e, 0x10, 0, 0, 0, 0, 0x0a, 0, 0x0f, 0]);
+        let dexes = [Dex(crate::Storage::Heap(bytes))];
+        let mut app = App::load(&dexes, OWNER.into()).unwrap();
+        let desc = "empty(Ljava/lang/String;)Z";
+        app.code.insert((OWNER.into(), desc.into()), 220);
+        let mut run = |r| app.exec(&dexes, OWNER, desc, &[r], 0, &mut 10, None);
+        assert!(matches!(run(Reg::Text(String::new())), Some(Reg::Int(1))));
+        assert!(matches!(run(Reg::Text("…".into())), Some(Reg::Int(0))));
+        assert!(run(Reg::Nil).is_none());
+    }
+
+    #[test]
     fn find_view_zero_returns_null_before_inflation() {
         // Synthetic Activity with a single method reference: findViewById(I)View.
         let mut bytes = vec![0u8; 246];
@@ -3376,6 +3470,48 @@ mod static_encoding {
         };
         assert!(matches!(lookup(7), Some(Reg::Pending(7))));
         assert!(matches!(lookup(0), Some(Reg::Nil)));
+    }
+
+    fn xml_view(name: &str, id: u32, children: Vec<Node>) -> Node {
+        Node {
+            name: name.into(),
+            attrs: HashMap::from([("id".into(), Value::Ref(id))]),
+            children,
+        }
+    }
+
+    #[test]
+    fn deferred_scroll_cast_accepts_unique_nested_id() {
+        for name in ["ScrollView", "android.widget.ScrollView"] {
+            let scroll = xml_view(name, 7, vec![]);
+            let group = xml_view("FrameLayout", 2, vec![scroll]);
+            let root = xml_view("LinearLayout", 1, vec![group]);
+            assert!(unique_scroll_view(&root, 7));
+        }
+    }
+
+    #[test]
+    fn deferred_scroll_cast_rejects_wrong_type_or_missing_id() {
+        let root = xml_view("ScrollView", 8, vec![]);
+        assert!(!unique_scroll_view(&root, 7));
+        for name in [
+            "TextView",
+            "WebView",
+            "custom.ScrollView",
+            "HorizontalScrollView",
+        ] {
+            let root = xml_view(name, 7, vec![xml_view("ScrollView", 8, vec![])]);
+            assert!(!unique_scroll_view(&root, 7));
+        }
+    }
+
+    #[test]
+    fn deferred_scroll_cast_rejects_duplicate_ids_even_with_different_types() {
+        for name in ["ScrollView", "TextView"] {
+            let nested = xml_view("FrameLayout", 8, vec![xml_view(name, 7, vec![])]);
+            let root = xml_view("ScrollView", 7, vec![nested]);
+            assert!(!unique_scroll_view(&root, 7));
+        }
     }
 
     #[test]

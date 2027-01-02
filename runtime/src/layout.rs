@@ -96,6 +96,25 @@ impl Port {
         Some([x - self.shift[0], y - self.shift[1], w, h])
     }
 }
+pub fn scroll_field(tree: &[Branch], widgets: &[Widget], id: u32) -> bool {
+    let mut found = false;
+    for branch in tree {
+        let view = match &branch.view {
+            Shape::Container(w) => w,
+            Shape::Painted(i) => match widgets.get(*i) {
+                Some(w) => w,
+                None => return false,
+            },
+        };
+        if view.id == id {
+            if found || id == 0 || view.kind != "ScrollView" {
+                return false;
+            }
+            found = true;
+        }
+    }
+    found
+}
 impl Screen {
     fn add(&mut self, parent: Option<usize>, enabled: bool, view: Shape) -> Option<usize> {
         self.tree.push(Branch {
@@ -789,6 +808,23 @@ mod tests {
         ];
         assert_eq!(shape, expected);
         assert!(matches!(&s.tree[1].view, Shape::Container(w) if w.rect == [0, 0, 50, 20]));
+    }
+    #[test]
+    fn deferred_scroll_field_survives_unpainted_container() {
+        let root = node(
+            "ScrollView",
+            &[("id", Ref(7))],
+            vec![node("TextView", &[], vec![])],
+        );
+        let s = screen(&root).unwrap();
+        assert!(!s.widgets.iter().any(|w| w.id == 7));
+        assert!(scroll_field(&s.tree, &s.widgets, 7));
+        assert!(!scroll_field(&s.tree, &s.widgets, 8));
+        let wrong = screen(&node("FrameLayout", &[("id", Ref(7))], vec![])).unwrap();
+        assert!(!scroll_field(&wrong.tree, &wrong.widgets, 7));
+        let mut duplicate = s.tree.clone();
+        duplicate.push(s.tree[0].clone());
+        assert!(!scroll_field(&duplicate, &s.widgets, 7));
     }
     #[test]
     fn scrolled_content_is_clipped_and_shifted() {
