@@ -72,6 +72,12 @@
 !/native/lineage24/enforcing/devfix/finger_image.py
 !/native/lineage24/enforcing/devfix/test_finger.c
 !/native/lineage24/enforcing/probe.py
+!/native/lineage24/home/AndroidManifest.xml
+!/native/lineage24/home/Main.java
+!/native/lineage24/home/Model.java
+!/native/lineage24/home/ModelTest.java
+!/native/lineage24/home/README.md
+!/native/lineage24/home/build.sh
 !/native/lineage24/gps/AndroidManifest.xml
 !/native/lineage24/gps/Main.java
 !/native/lineage24/gps/README.md
