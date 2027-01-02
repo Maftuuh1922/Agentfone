@@ -3032,8 +3032,20 @@ fn load_dexes(z: &mut ZipArchive<File>) -> Option<Vec<Dex>> {
     }
     (!dexes.is_empty()).then_some(dexes)
 }
+#[test]
+fn android_12_version_fields() {
+    let owner = "Landroid/os/Build$VERSION;";
+    assert!(matches!(
+        framework_static(owner, "SDK_INT"),
+        Some(Reg::Int(31))
+    ));
+    assert!(matches!(framework_static(owner, "RELEASE"), Some(Reg::Text(s)) if s.as_str() == "12"));
+    assert!(framework_static("Lfixture/Build;", "SDK_INT").is_none());
+}
 fn framework_static(class: &str, name: &str) -> Option<Reg> {
     let text = match (class, name) {
+        ("Landroid/os/Build$VERSION;", "SDK_INT") => return Some(Reg::Int(31)),
+        ("Landroid/os/Build$VERSION;", "RELEASE") => "12",
         ("Landroid/location/LocationManager;", "GPS_PROVIDER") => "gps",
         ("Landroid/location/LocationManager;", "NETWORK_PROVIDER") => "network",
         ("Landroid/location/LocationManager;", "PASSIVE_PROVIDER") => "passive",
@@ -4586,7 +4598,7 @@ mod trampoline_tests {
         assert!(start(FORWARD, &CONTENT[..CONTENT.len() - 1]).is_none());
     }
     #[test]
-    #[ignore = "requires local API 37 FRAMEWORK"]
+    #[ignore = "requires local API 31 FRAMEWORK"]
     fn result_request_cannot_follow_splash() {
         let jar = std::path::PathBuf::from(std::env::var_os("FRAMEWORK").unwrap());
         let getter = Rc::new(platform(&jar).unwrap());
@@ -4603,7 +4615,7 @@ mod trampoline_tests {
         assert_eq!(session.app.owner, PAGE);
     }
     #[test]
-    #[ignore = "requires local API 37 FRAMEWORK"]
+    #[ignore = "requires local API 31 FRAMEWORK"]
     fn no_splash_caller_on_back() {
         let jar = std::path::PathBuf::from(std::env::var_os("FRAMEWORK").unwrap());
         let getter = Rc::new(platform(&jar).unwrap());

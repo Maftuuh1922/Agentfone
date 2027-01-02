@@ -60,10 +60,14 @@ impl Framework {
             if !jar.file_names().any(|s| s == name) {
                 break;
             }
-            // The pinned API 37 r6 jar stores Activity in 1, LayoutInflater
-            // and the widgets in 4. Require the definitions below; never
-            // substitute a method when a different image changes this split.
-            if ui && !matches!(n, 1 | 4) {
+            // Android 12 r5 stores Activity in 1 and UI definitions in 3.
+            // Keep the previous five-DEX fixture usable for comparisons.
+            let widgets = if jar.file_names().any(|s| s == "classes5.dex") {
+                4
+            } else {
+                3
+            };
+            if ui && n != 1 && n != widgets {
                 continue;
             }
             let entry = jar.by_name(&name).ok()?;
@@ -298,7 +302,7 @@ impl Framework {
     }
 }
 #[test]
-#[ignore = "requires real API 37 framework"]
+#[ignore = "requires real API 31 framework"]
 fn sparse_lookup() {
     let path = std::env::var_os("FRAMEWORK").unwrap();
     crate::DECODES.with(|n| n.set(0));

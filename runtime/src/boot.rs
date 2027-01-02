@@ -1,4 +1,4 @@
-//! API 37 straight-line no-arg constructor subset. Object is the host root.
+//! API 31 straight-line no-arg constructor subset. Object is the host root.
 use super::{Dex, File, Read, ZipArchive};
 use std::collections::HashMap;
 #[derive(Clone)]
@@ -147,7 +147,7 @@ pub fn construct(ty: &str) -> Option<Instance> {
     Some(obj)
 }
 #[test]
-#[ignore = "requires API 37 PHONE_BOOT"]
+#[ignore = "requires API 31 PHONE_BOOT"]
 fn boot_collections() {
     for name in ["LinkedList", "ArrayList", "HashMap", "LinkedHashMap"] {
         let o = construct(&format!("Ljava/util/{name};")).expect(name);

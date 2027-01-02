@@ -190,7 +190,11 @@ pub fn framework() -> Option<PathBuf> {
             return Some(path);
         }
     }
-    let path = data_dir().join("framework.jar");
+    // Keep the native Android 12 profile separate from legacy framework files.
+    let root = data_dir();
+    #[cfg(feature = "blood-dex")]
+    let root = root.join("api31");
+    let path = root.join("framework.jar");
     path.is_file().then_some(path)
 }
 
@@ -401,7 +405,7 @@ pub fn vm_badge(busy: Option<u64>) -> Badge {
 
 fn card_spec(engine: Engine) -> String {
     match engine {
-        Engine::Lite => format!("{LITE_RAM} · jendela 23 ms"),
+        Engine::Lite => format!("Android 12 · {LITE_RAM}"),
         Engine::Vm if vm::image_ready() && vm_binary().is_some() => {
             "Android 17 · gambar siap".into()
         }

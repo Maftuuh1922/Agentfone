@@ -47,6 +47,32 @@ jobs:
         run: |
           export RUSTFLAGS="-L native=$RUNNER_TEMP/blood -C link-arg=-Wl,-rpath,$RUNNER_TEMP/blood"
           cargo test --locked --features blood-dex --bins blood_dex::
+      - name: Exercise Android 12 framework and ART classes without booting a guest
+        if: runner.os == 'Linux'
+        working-directory: runtime
+        run: |
+          set -euo pipefail
+          export RUSTFLAGS="-L native=$RUNNER_TEMP/blood -C link-arg=-Wl,-rpath,$RUNNER_TEMP/blood"
+          export PHONE_BOOT="$RUNNER_TEMP/api31"
+          mkdir "$PHONE_BOOT"
+          export FRAMEWORK="$PHONE_BOOT/framework.jar"
+          (
+            cd "$PHONE_BOOT"
+            curl -fsSL --proto '=https' --proto-redir '=https' https://dl.google.com/android/repository/sys-img/android/x86_64-31_r05.zip -o sdk.zip
+            echo 'f77492768c6449a20d101a2fc0f32865a0aca6067dae6de4e94073fbceda9bca  sdk.zip' | sha256sum -c -
+            unzip -q sdk.zip x86_64/system.img
+            debugfs -R 'dump /system/framework/framework.jar framework.jar' 'x86_64/system.img?offset=3145728'
+            debugfs -R 'dump /system/apex/com.android.art.capex art.capex' 'x86_64/system.img?offset=3145728'
+            unzip -p art.capex original_apex > art.apex
+            unzip -p art.apex apex_payload.img > art.img
+            debugfs -R 'dump /javalib/core-oj.jar core-oj.jar' art.img
+            debugfs -R 'dump /javalib/core-libart.jar core-libart.jar' art.img
+            echo '68c3becb53a9431cd34dc0861506a846be8bed129efb1a4d8fa3b25fe9744041  framework.jar' | sha256sum -c -
+            echo 'ddb5286af618b4045a384fa8ec503aff5dc636bdc11badd11e921878bb29983b  core-oj.jar' | sha256sum -c -
+            echo 'ea84a52c1f40d3245891e6a726007e40141d97b14f96b3e46bc168f2f96aa05c  core-libart.jar' | sha256sum -c -
+          )
+          cargo test --locked --features blood-dex --bins android_12_version_fields
+          cargo test --locked --features blood-dex --bins -- --ignored sparse_lookup boot_collections trampoline_tests
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
