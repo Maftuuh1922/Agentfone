@@ -55,11 +55,11 @@ class Preview(unittest.TestCase):
             self.assertTrue(k in src,k)
     def test_select_derived_media(self):
         src=Path('preview.m').read_text()
-        self.assertEqual(src.count('phone-vz-v3.iso'),2)
+        self.assertEqual(src.count('phone-vz-v4.iso'),2)
         self.assertTrue('vz_pins.h' in src and 'phone-touch-v1.iso' not in src)
         self.assertTrue('androidboot.lcd_density=' in src)
         self.assertTrue('4364271ff57970bbef0a211f0af9ceb58bbca053c72390ebeb855a976a674dd9' in Path('media_pins.h').read_text())
-        self.assertIn('87ca0359ed25bf0aa5443d9d5d8477eab3ca541538acab05adf35aab342c0c7d',Path('vz_pins.h').read_text())
+        self.assertIn('e46f949edbfe4f4afc330ea8b5c5fd2f359bec9824e3ecc6cf44e3c0b8e1031c',Path('vz_pins.h').read_text())
         self.assertIn('verifyPhoneISO(media)',src)
         self.assertIn('initWithURL:media readOnly:YES',src)
     def test_start_is_responsive(self):

@@ -1,11 +1,11 @@
 """Regenerate only when the trusted phone ISO changes; never learn pins at app launch."""
 import hashlib
 from phone_image import BASE
-ISO_SHA="87ca0359ed25bf0aa5443d9d5d8477eab3ca541538acab05adf35aab342c0c7d"
+ISO_SHA="e46f949edbfe4f4afc330ea8b5c5fd2f359bec9824e3ecc6cf44e3c0b8e1031c"
 PART=192*1024**2
 if __name__=='__main__':
     whole=hashlib.sha256();pins=[];size=0
-    with (BASE/'preview5/phone-vz-v3.iso').open('rb') as src:
+    with (BASE/'preview5/phone-vz-v4.iso').open('rb') as src:
         while True:
             part=hashlib.sha256();n=0
             while n<PART:

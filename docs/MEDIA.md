@@ -37,7 +37,7 @@ Default root, overridable with `GW_MEDIA_ROOT`:
   live.iso
   kernel
   preview5/phone-vz-v2.iso  (intermediate / QEMU)
-  preview5/phone-vz-v3.iso  (Intel Mac VZ)
+  preview5/phone-vz-v4.iso  (Intel Mac VZ)
   preview5/phone-init-v1.img
   preview5/driver.img
   preview5/seed.img

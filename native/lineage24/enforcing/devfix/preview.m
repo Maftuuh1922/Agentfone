@@ -1209,7 +1209,7 @@ static NSURL *asset(NSString *name) {
 static BOOL validMedia(void){
     NSURL *folder=asset(@"preview5");
     NSURL *rd=[folder URLByAppendingPathComponent:@"phone-init-v1.img"];
-    NSURL *media=[folder URLByAppendingPathComponent:@"phone-vz-v3.iso"];
+    NSURL *media=[folder URLByAppendingPathComponent:@"phone-vz-v4.iso"];
     NSURL *gfx=[folder URLByAppendingPathComponent:@"driver.img"]; if(!matches(gfx,@"fa0c5aa6d9d1eeb4a53a4e8b6eb256cc4415e095658d2b6a97a7ff6c4c962985"))return NO;
     if(!matches(asset(@"kernel"),@"4a34545b753ed120acbcbedf3004aa8939512856cc3c1f1f0cf52de01f1aea1b") || !matches(rd,@"8371955fa2e7e780d94348a85fb173c73d3d7cbab079b835997312f3348eb98d") || !verifyPhoneISO(media)) return NO;
     return YES;
@@ -1245,7 +1245,7 @@ static int bootPhone(BOOL check,GWProfile profile){
         if(volumeFreeBytes(phone)<512*1024*1024)return 9;
     }
     NSURL *rd=[folder URLByAppendingPathComponent:@"phone-init-v1.img"];
-    NSURL *media=[folder URLByAppendingPathComponent:@"phone-vz-v3.iso"];
+    NSURL *media=[folder URLByAppendingPathComponent:@"phone-vz-v4.iso"];
 
     VZVirtualMachineConfiguration *c=[VZVirtualMachineConfiguration new];
     VZLinuxBootLoader *boot=[[VZLinuxBootLoader alloc] initWithKernelURL:asset(@"kernel")];

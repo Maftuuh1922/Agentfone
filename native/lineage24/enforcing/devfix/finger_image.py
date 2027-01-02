@@ -11,7 +11,7 @@ from phone_image import digest
 from vz_profile import DST as SOURCE, PIN as SOURCE_SHA
 from vz_pins import ISO_SHA
 
-DEST = SOURCE.with_name('phone-vz-v3.iso')
+DEST = SOURCE.with_name('phone-vz-v4.iso')
 OFFSET = 2539384832
 BLOCK_SHA = '6f18cc16ca41a743944ac34e0ded633c338d5bdc94c0f8e5c38b7056eac98e44'
 ELF_SHA = '260e7e26b4fbd288ed4ef4a037e0261b18026a35df536f605db05721e711f119'
@@ -35,6 +35,23 @@ def transform(fn, data):
     n = fn(out, len(out), data, len(data), None, 0x101)  # raw LZ4
     require(n, 'compression failed')
     return out.raw[:n]
+
+
+# Pinned system aconfigd rc on Intel VZ. Reclaim indentation only; Android
+# init tokenizes commands independently of leading whitespace. Avoid blocking
+# boot completion on the software renderer's shader warm-up.
+RC_OFFSET = 993733420
+RC_SIZE = 514
+RC_SHA = 'bd3ebe62c03a8dbe7c6c806f57730f0a11ba7a6b55a74685ccda51311df176f4'
+
+
+def boot_config(raw):
+    require(hashlib.sha256(raw).hexdigest() == RC_SHA, 'unexpected init config')
+    trigger = b'on early-init\n'
+    result = raw.replace(b'\n    ', b'\n').replace(
+        trigger, trigger + b'setprop service.sf.prime_shader_cache 0\n', 1)
+    require(len(result) == RC_SIZE, 'init config length changed')
+    return result
 
 
 def build():
@@ -66,6 +83,10 @@ def build():
             require(hashlib.sha256(f.read(4096)).hexdigest() == BLOCK_SHA, 'wrong cluster')
             f.seek(OFFSET)
             f.write(packed.rjust(4096, b'\0'))
+            f.seek(RC_OFFSET)
+            config = boot_config(f.read(RC_SIZE))
+            f.seek(RC_OFFSET)
+            f.write(config)
             f.flush()
             os.fsync(f.fileno())
             f.seek(OFFSET)
