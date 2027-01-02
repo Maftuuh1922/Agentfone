@@ -40,7 +40,7 @@ jobs:
           if [[ $RUNNER_OS == macOS ]]; then
             mkdir "$root/intel"
             "$compiler" build dexcore --target macos-x64 --release --emit cdylib --emit-header "$root/intel/dex.h" -o "$root/intel/libphone_dex.dylib"
-            lipo -verify_arch x86_64 "$root/intel/libphone_dex.dylib"
+            lipo "$root/intel/libphone_dex.dylib" -verify_arch x86_64
           fi
       - name: Test both native entry points
         working-directory: runtime
